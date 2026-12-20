@@ -24,7 +24,7 @@ pub fn noise(x: f32, z: f32) -> f32 {
 }
 pub fn height(x: f32, z: f32) -> f32 {
     let d = (x - river(z)).abs() - 3.45 + noise(x * 0.55, z * 0.55) * 0.56;
-    let bank = d * 0.31 + noise(x * 1.7, z * 1.7) * 0.045;
+    let bank = d * if d < 0. { 0.16 } else { 0.31 } + noise(x * 1.7, z * 1.7) * 0.045;
     let hill = (d - 4.).max(0.) * (0.17 + 0.11 * noise(x * 0.09, z * 0.09));
     let rise = ((-z - 13.) * 0.36).max(0.);
     let mix = ((x.abs().max(z.abs()) - 28.8) / 25.).clamp(0., 1.);
@@ -36,7 +36,10 @@ pub fn height(x: f32, z: f32) -> f32 {
     let home = bank
         .min(0.83 + hill + 0.33 * noise(x * 0.29, z * 0.29) + 0.09 * noise(x * 1.2, z * 1.2))
         + rise;
-    home * (1. - mix) + wild * mix
+    let bed = home * (1. - mix) + wild * mix;
+    let pool = ((-d - 1.35) * 0.65).clamp(0., 1.) * (0.5 + 0.5 * (z * 0.13).cos());
+    let basin = (noise(x * 0.019, z * 0.019) - 0.49).max(0.) * 25.;
+    bed - 1.65 * pool * mix - mix * basin * (d / 14.).clamp(0., 1.)
 }
 pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     #[cfg(feature = "firstone")]
@@ -66,7 +69,7 @@ pub fn spawn(
 ) {
     let materials = [
         "coast_sand_rocks_02.png",
-        "forest_ground_04.png",
+        "grass_ground.png",
         "rock_face_03.png",
         "needles.png",
     ]
@@ -181,6 +184,7 @@ pub fn spawn(
         let h = height(x, z);
         let size = 0.075 + 0.47 * (t * 1.87).sin().abs().powi(6);
         c.spawn((
+            crate::avatar::Prop { fern: false },
             SceneRoot(assets.load("rocks/boulder_01/stone.gltf#Scene0")),
             Transform::from_xyz(x, h - size * 0.24, z)
                 .with_scale(Vec3::new(size * 1.5, size * 0.78, size))
@@ -197,6 +201,7 @@ pub fn spawn(
         (2., -8., 1.9),
     ] {
         c.spawn((
+            crate::avatar::Prop { fern: false },
             SceneRoot(assets.load("rocks/boulder_01/ledge.gltf#Scene0")),
             Transform::from_xyz(x, height(x, z) - size * 0.27, z)
                 .with_scale(Vec3::splat(size))
@@ -208,6 +213,7 @@ pub fn spawn(
         let x = river(z)
             + if i % 2 == 0 { 1. } else { -1. } * (5.3 + 2.4 * (i as f32 * 1.16).sin().abs());
         c.spawn((
+            crate::avatar::Prop { fern: true },
             SceneRoot(assets.load("rocks/fern_02/fern_02.gltf#Scene0")),
             Transform::from_xyz(x, height(x, z) - 0.04, z)
                 .with_rotation(Quat::from_rotation_y(z))

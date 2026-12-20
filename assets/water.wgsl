@@ -25,6 +25,7 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
     return vec3(mix(lo, hi, u.y), du.x*mix(b-a, d-c, u.y), du.y*(hi-lo));
 }
 
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> wake: vec4<f32>;
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
@@ -40,7 +41,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let q = p - drift + 0.13*long_wave.yz;
     let ripples = swell(q * vec2(3.8, 7.3) + vec2(0.21, 0.32)*t);
     let detail = swell(turn * q * vec2(12.0, 21.0) - vec2(0.6, 0.3)*t);
-    let slope = transpose(turn)*long_wave.yz*0.036
+    let offset=p-wake.xy;
+    let radius=length(offset);
+    let ring=sin(radius*20.-t*9.)*wake.z*(1.-smoothstep(0.12,2.1,radius));
+    let slope = offset/max(radius,0.1)*ring*0.16 + transpose(turn)*long_wave.yz*0.036
         + ripples.yz*0.045*(1.0-smoothstep(0.035, 0.26, footprint))
         + transpose(turn)*detail.yz*0.029*(1.0-smoothstep(0.008, 0.08, footprint));
     let normal = normalize(vec3(slope.x, mix(0.76, 1.35, inland), slope.y));
@@ -57,6 +61,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv=vec2(screen.x,1.0-screen.y)+slope*vec2(0.095,0.18);
     let reflection=textureSample(mirror_map,mirror_map_sampler,clamp(uv,vec2(0.002),vec2(0.998))).rgb;
     let body=vec3(0.019,0.046,0.031);
-    let color=mix(body,reflection,0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3;
+    let color=mix(body*lighting.w,reflection,0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3*lighting.w+vec3(0.055)*max(ring,0.);
     return vec4(color,0.76+0.23*fresnel);
 }

@@ -1,14 +1,16 @@
-# Nēsos 0.3.0 · Daylight
+# Nēsos 0.4.0 · Crossing
 
-[Windows x64](https://github.com/rajofearth/Nesos/releases/download/v0.3.0/Nesos-0.3.0-x64.exe) · [Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.3.0/Nesos-0.3.0-ARM64.exe) · [Release notes and test route](docs/releases/v0.3.0.md)
+[Windows x64](https://github.com/rajofearth/Nesos/releases/download/v0.4.0/Nesos-0.4.0-x64.exe) · [Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.4.0/Nesos-0.4.0-ARM64.exe) · [Release notes and test route](docs/releases/v0.4.0.md)
 
-Use x64 on Intel and AMD Windows PCs, including those with NVIDIA GPUs. Use ARM64 on Snapdragon. Both require Vulkan. Each standalone executable extracts the same assets to %LOCALAPPDATA%/Nesos/0.3.0.
+Use x64 on Intel and AMD Windows PCs, including those with NVIDIA GPUs. Use ARM64 on Snapdragon. Both require Vulkan. Each standalone executable extracts the same assets to %LOCALAPPDATA%/Nesos/0.4.0.
 
-WASD walks, Shift sprints and the mouse looks around. Esc opens Settings through the pause menu. F1 cycles the HUD, F2 visits the grove, F3 returns home, F4 switches window size and F5 visits the bend. The game captures its own window automatically and writes a ZIP to %LOCALAPPDATA%/Nesos/logs when you quit normally.
+WASD walks, Shift sprints and the mouse looks around. Esc opens Settings through the pause menu. F1 cycles the HUD, F2 visits the grove, F3 returns home, F11 toggles fullscreen, F4 cycles display modes and F5 visits the bend. The game captures its own window automatically and writes a ZIP to %LOCALAPPDATA%/Nesos/logs when you quit normally.
 
-![Upper river in the 0.3.0 build](docs/daylight-bend.png)
+[Rendering notes and voxel experiment](docs/rendering-study.md)
 
-[Forest slope](docs/daylight-slope.png) · [Outer forest at sunset](docs/daylight-wild.png) · [Settings](docs/daylight-settings.png) · [Video and terrain notebook](docs/rendering-study.md)
+## Current view
+
+Crossing ships in first person. The prototype character was removed after animation tests.
 
 ## Build and test
 

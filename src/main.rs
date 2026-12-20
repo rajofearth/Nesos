@@ -1,4 +1,5 @@
 #![cfg_attr(feature = "portable", windows_subsystem = "windows")]
+mod avatar;
 mod cover;
 mod forest;
 mod horizon;
@@ -32,6 +33,8 @@ use std::io::Write;
 struct Water {
     #[uniform(0)]
     lighting: Vec4,
+    #[uniform(3)]
+    wake: Vec4,
     #[texture(1)]
     #[sampler(2)]
     reflection: Handle<Image>,
@@ -75,6 +78,7 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let run_dir = dir.clone();
     App::new()
+        .init_resource::<avatar::Body>()
         .add_plugins(menu::plugin)
         .insert_resource(Session {
             seen: default(),
@@ -141,8 +145,11 @@ fn main() {
         .add_systems(
             Update,
             (
+                forest::soften_boundary,
+                forest::filter_pines,
                 diagnostics,
                 walk,
+                avatar::pose,
                 stream::update,
                 cover::update,
                 sync_mirror,
@@ -166,16 +173,6 @@ fn setup(
     mut session: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    commands.spawn((
-        stream::Follow,
-        bevy::light::FogVolume {
-            density_factor: 0.004,
-            scattering: 0.18,
-            absorption: 0.14,
-            ..default()
-        },
-        Transform::from_xyz(0., 5., 0.).with_scale(Vec3::new(58., 15., 58.)),
-    ));
     world::spawn(&mut commands, &mut meshes, &mut mats, &assets);
     session.trees = forest::spawn(&mut commands, &mut meshes, &mut mats, &assets, &mut wind);
     let reflection = images.add(Image::new_target_texture(
@@ -205,6 +202,7 @@ fn setup(
         RenderLayers::layer(1),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
         MeshMaterial3d(water.add(Water {
+            wake: Vec4::ZERO,
             lighting: Vec4::Y,
             reflection,
         })),
@@ -212,7 +210,6 @@ fn setup(
     ));
     commands.spawn((
         RenderLayers::layer(0).with(1).with(2),
-        bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 9200.,
             shadows_enabled: true,
@@ -221,8 +218,9 @@ fn setup(
         },
         CascadeShadowConfigBuilder {
             num_cascades: 2,
-            first_cascade_far_bound: 10.,
-            maximum_distance: 36.,
+            first_cascade_far_bound: 17.,
+            overlap_proportion: 0.22,
+            maximum_distance: 54.,
             ..default()
         }
         .build(),
@@ -237,11 +235,7 @@ fn setup(
         RenderLayers::layer(0).with(1),
         Camera3d::default(),
         bevy::render::view::Hdr,
-        bevy::light::VolumetricFog {
-            step_count: 9,
-            ambient_intensity: 0.16,
-            ..default()
-        },
+        bevy::anti_alias::fxaa::Fxaa::default(),
         bevy::post_process::bloom::Bloom {
             intensity: 0.065,
             ..bevy::post_process::bloom::Bloom::NATURAL
@@ -296,7 +290,7 @@ fn setup(
     }
     let _ = writeln!(
         session.file,
-        "start water.wgsl brook canopy breeze spatial loops | MSAA off | shadows 2 cascades 36m | fog exp 0.015"
+        "start water.wgsl brook canopy breeze spatial loops | MSAA off | shadows 2 cascades 54m | fog exp 0.015"
     );
 }
 // Export only the current session. No uploaded data or desktop captures.
@@ -375,6 +369,8 @@ fn diagnostics(
     }
 }
 fn walk(
+    mut body: ResMut<avatar::Body>,
+    obstacles: Query<(&Transform, &avatar::Prop), Without<Player>>,
     trunks: Res<Trunks>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
@@ -390,15 +386,18 @@ fn walk(
     if keys.just_pressed(KeyCode::F2)
         || (session.smoke && session.samples == 17 && std::env::args().any(|a| a == "--grove"))
     {
+        body.pos = None;
         **cam = grove_view(&trunks);
         return;
     }
     if keys.just_pressed(KeyCode::F5) || (session.smoke && std::env::args().any(|a| a == "--reach"))
     {
+        body.pos = None;
         **cam = reach_view();
         return;
     }
     if keys.just_pressed(KeyCode::F3) {
+        body.pos = None;
         **cam = river_view();
         return;
     }
@@ -421,18 +420,37 @@ fn walk(
         cam.translation = Vec3::new(x, world::height(x, 17.) + 1.56, 17.);
         return;
     }
-    if !win.focused || session.smoke {
+    if session.smoke && std::env::args().any(|a| a == "--cross") {
+        let z = 0.;
+        let x = world::river(z) + (time.elapsed_secs() - 16.) * 0.48;
+        body.pos = Some(Vec3::new(x, world::height(x, z).max(-1.24), z));
+
+        body.speed = 1.5;
+        **cam = Transform::from_xyz(
+            x - 2.7,
+            world::height(x - 2.7, z + 2.).max(0.) + 1.95,
+            z + 2.,
+        )
+        .looking_at(
+            Vec3::new(x, world::height(x, z).max(-0.75) + 0.92, z),
+            Vec3::Y,
+        );
+        return;
+    }
+    if (!win.focused || session.smoke)
+        && !(session.smoke && std::env::args().any(|a| a == "--hiker"))
+    {
         return;
     }
     let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
-    let yaw = yaw - mouse.delta.x * menu.sensitivity();
-    cam.rotation = Quat::from_euler(
-        EulerRot::YXZ,
-        yaw,
-        (pitch - mouse.delta.y * menu.sensitivity()).clamp(-1.52, 1.52),
-        0.,
-    );
-    let down = |k| keys.pressed(k) as u8 as f32;
+    let delta = if session.smoke {
+        Vec2::ZERO
+    } else {
+        mouse.delta * menu.sensitivity()
+    };
+    let yaw = yaw - delta.x;
+    cam.rotation = Quat::from_euler(EulerRot::YXZ, yaw, (pitch - delta.y).clamp(-1.5, 1.5), 0.);
+    let down = |k| (!session.smoke && keys.pressed(k)) as u8 as f32;
     let dir = Vec3::new(
         down(KeyCode::KeyD) - down(KeyCode::KeyA),
         0.,
@@ -444,7 +462,28 @@ fn walk(
     } else {
         3.4
     };
-    let mut p = cam.translation + Quat::from_rotation_y(yaw) * dir * speed * time.delta_secs();
+    let start = body.pos.unwrap_or(cam.translation);
+    let motion = Quat::from_rotation_y(yaw) * dir;
+    let mut p = start
+        + motion
+            * speed
+            * time.delta_secs()
+            * if world::height(start.x, start.z) < -0.5 {
+                0.46
+            } else {
+                1.
+            };
+    for (tr, prop) in &obstacles {
+        if !prop.fern && tr.scale.x > 0.48 {
+            let d = p.xz() - tr.translation.xz();
+            let r = 0.22 + tr.scale.x * 0.38;
+            if d.length() < r {
+                let v = tr.translation.xz() + d.normalize_or(Vec2::X) * r;
+                p.x = v.x;
+                p.z = v.y;
+            }
+        }
+    }
 
     for &(x, z) in &trunks.0 {
         let delta = Vec2::new(p.x - x, p.z - z);
@@ -456,7 +495,10 @@ fn walk(
     }
     let h = world::height(p.x, p.z);
     {
-        p.y = h.max(-0.75) + 1.18 + 0.38 * ((-p.x - 10.) / 4.).clamp(0., 1.);
+        p.y = h.max(-1.55);
+        body.pos = Some(p);
+        body.speed = p.xz().distance(start.xz()) / time.delta_secs().max(0.001);
+        p.y = (p.y + 1.62).max(0.32);
         cam.translation = p;
     }
 }
@@ -733,7 +775,7 @@ fn grove_view(trunks: &Trunks) -> Transform {
 fn profile(
     s: Res<Session>,
     mut last: Local<u32>,
-    mut fog: Single<&mut bevy::light::VolumetricFog>,
+
     mut sun: Single<&mut DirectionalLight>,
     mut objects: Query<(&Name, &mut Visibility)>,
 ) {
@@ -742,8 +784,6 @@ fn profile(
     }
     *last = s.samples;
     match s.samples {
-        17 => fog.step_count = 1,
-        23 => fog.step_count = 9,
         24 => sun.shadows_enabled = false,
         30 => sun.shadows_enabled = true,
         31 | 37 | 38 | 44 | 45 | 51 => {

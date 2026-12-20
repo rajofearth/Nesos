@@ -71,7 +71,10 @@ pub fn spawn(
         .map(|h| {
             wind.add(crate::meadow::Grass {
                 base: mats.get(h).unwrap().clone(),
-                extension: crate::meadow::Wind { strength: -1. },
+                extension: crate::meadow::Wind {
+                    contact: Vec2::ZERO,
+                    strength: -1.,
+                },
             })
         })
         .collect::<Vec<_>>();
@@ -79,38 +82,17 @@ pub fn spawn(
     if cfg!(feature = "firstone") {
         let mut far = mats.get(&mat_handles[1]).unwrap().clone();
         far.base_color_texture = Some(assets.load("embedded://nesos/firstone/distant.png"));
-        far.alpha_mode = AlphaMode::Mask(0.22);
+        far.alpha_mode = AlphaMode::Mask(0.32);
         variants.push(wind.add(crate::meadow::Grass {
             base: far,
-            extension: crate::meadow::Wind { strength: -1. },
+            extension: crate::meadow::Wind {
+                contact: Vec2::ZERO,
+                strength: -1.,
+            },
         }));
     }
     commands.insert_resource(crate::stream::Pines(variants));
     flush(commands, meshes, &foliage, batch);
-    // Opaque bough silhouettes avoid sampling thousands of alpha masks per shadow cascade.
-    let mut shade = MeshBuilder::new(0., 0.);
-    for &(x, z) in &tree_spots {
-        let h = crate::world::height(x, z);
-        let radius = if x < -10. { 1.12 } else { 1.73 };
-        for i in 0..20 {
-            let t = i as f32 * 0.05;
-            let a = i as f32 * 2.399 + x;
-            let dir = Vec3::new(a.cos(), 0., a.sin());
-            let side = Vec3::new(dir.z, 0., -dir.x) * radius * (0.48 - 0.24 * t);
-            let origin = Vec3::new(x, h + 7.5 + 8. * t, z);
-            let tip = origin + dir * radius * (1.6 - t) - Vec3::Y * 0.9;
-            shade.tri(origin - side, tip, origin + side, Vec3::Y);
-        }
-    }
-    commands.spawn((
-        Name::new("Pine shadow hulls"),
-        bevy::camera::visibility::RenderLayers::layer(2),
-        Mesh3d(meshes.add(shade.into_mesh(0))),
-        MeshMaterial3d(mats.add(StandardMaterial {
-            cull_mode: None,
-            ..default()
-        })),
-    ));
     let count = tree_spots.len();
     commands.insert_resource(crate::Trunks(tree_spots));
     count
@@ -196,6 +178,7 @@ impl MeshBuilder {
     }
 
     #[inline]
+    #[cfg(not(feature = "firstone"))]
     fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, n: Vec3) {
         self.push(a, n);
         self.push(b, n);
@@ -273,7 +256,17 @@ fn flush(
         let chunk = idx / MAT_COUNT;
         let ox = WORLD_MIN + (chunk % CHUNK_COUNT) as f32 * CHUNK_SIZE;
         let oz = WORLD_MIN + (chunk / CHUNK_COUNT) as f32 * CHUNK_SIZE;
-        let mesh = meshes.add(builder.into_mesh(mat));
+        let raw = builder.into_mesh(mat);
+        if mat != MAT_BARK {
+            crown(
+                commands,
+                &raw,
+                meshes,
+                Vec3::new(ox, 0., oz),
+                &mat_handles[0],
+            );
+        }
+        let mesh = meshes.add(raw);
         let mut entity = commands.spawn((
             Name::new(MAT_NAMES[mat]),
             Mesh3d(mesh),
@@ -579,4 +572,144 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         );
         bytes = &bytes[ni * 2..];
     }
+}
+
+// Keep the sampled branches at the same coordinates as their visible foliage.
+pub fn crown(
+    c: &mut Commands,
+    mesh: &Mesh,
+    meshes: &mut Assets<Mesh>,
+    origin: Vec3,
+    material: &Handle<crate::meadow::Grass>,
+) -> Entity {
+    let coords = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    let ids = mesh.indices().unwrap().iter().collect::<Vec<_>>();
+    let mut hull = MeshBuilder::new(0., 0.);
+    for face in ids.chunks_exact(3).step_by(9) {
+        for &i in face {
+            hull.push(Vec3::from(coords[i]), Vec3::Y);
+        }
+    }
+    c.spawn((
+        Name::new("Crown shade"),
+        bevy::camera::visibility::RenderLayers::layer(2),
+        Mesh3d(meshes.add(hull.into_mesh(0))),
+        MeshMaterial3d(material.clone()),
+        Transform::from_translation(origin),
+    ))
+    .id()
+}
+
+// Alpha-weighted box filtering avoids black fringes from transparent atlas texels.
+pub fn filter_pines(
+    pines: Res<crate::stream::Pines>,
+    materials: Res<Assets<crate::meadow::Grass>>,
+    mut images: ResMut<Assets<Image>>,
+    mut complete: Local<bool>,
+) {
+    if *complete {
+        return;
+    }
+    let mut ready = true;
+    for h in &pines.0 {
+        let Some(tex) = materials
+            .get(h)
+            .and_then(|m| m.base.base_color_texture.as_ref())
+        else {
+            continue;
+        };
+        let Some(image) = images.get(tex) else {
+            ready = false;
+            continue;
+        };
+        if image.texture_descriptor.mip_level_count > 1 {
+            continue;
+        }
+        use bevy::render::render_resource::TextureFormat;
+        if !matches!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
+        ) {
+            continue;
+        }
+        let (mut w, mut h) = (image.width() as usize, image.height() as usize);
+        let img = images.get_mut(tex).unwrap();
+        let Some(data) = img.data.as_mut() else {
+            continue;
+        };
+        let mut start = 0;
+        while w >= 8 && h >= 8 && w % 2 == 0 && h % 2 == 0 {
+            let end = data.len();
+            data.reserve(w * h);
+            for y in (0..h).step_by(2) {
+                for x in (0..w).step_by(2) {
+                    let mut rgb = [0u32; 3];
+                    let mut a = 0;
+                    for offset in [0, 1, w, w + 1] {
+                        let i = start + 4 * (x + y * w + offset);
+                        let alpha = data[i + 3] as u32;
+                        a += alpha;
+                        for k in 0..3 {
+                            rgb[k] += alpha * data[i + k] as u32;
+                        }
+                    }
+                    data.extend(rgb.map(|v| (v / a.max(1)) as u8));
+                    data.push(((a + 2) / 4) as u8);
+                }
+            }
+            start = end;
+            w /= 2;
+            h /= 2;
+            img.texture_descriptor.mip_level_count += 1;
+        }
+        use bevy::image::{ImageFilterMode, ImageSampler};
+        if let ImageSampler::Descriptor(desc) = &mut img.sampler {
+            desc.mipmap_filter = ImageFilterMode::Linear;
+            desc.min_filter = ImageFilterMode::Linear;
+        } else {
+            img.sampler = ImageSampler::linear();
+        }
+    }
+    *complete = ready;
+}
+
+// Bevy 0.17 blends between cascades, but returns full light immediately past the last.
+// Patch only this pinned WGSL module, leaving the shared Cargo registry untouched.
+pub fn soften_boundary(mut shaders: ResMut<Assets<Shader>>, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    use bevy::shader::Source;
+    let Some(id) = shaders.iter().find_map(|(id, s)| match &s.source {
+        Source::Wgsl(src)
+            if src.starts_with("#define_import_path bevy_pbr::shadows")
+                && src.contains("fn fetch_directional_shadow(") =>
+        {
+            Some(id)
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    *done = true;
+    let Source::Wgsl(src) = &mut shaders.get_mut(id).unwrap().source else {
+        return;
+    };
+    if src.matches("return shadow;").count() != 1 {
+        warn!("Check shadow fade against the installed Bevy version");
+        return;
+    }
+    *src = src
+        .replace(
+            "return shadow;",
+            r#"
+    let limit = (*light).cascades[(*light).num_cascades - 1u].far_bound;
+    return mix(shadow, 1.0, smoothstep(limit * 0.66, limit, -view_z));"#,
+        )
+        .into();
+    info!("Directional shadow fade installed");
 }

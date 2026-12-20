@@ -1,6 +1,5 @@
 use super::{Player, Session};
 use bevy::{
-    light::VolumetricFog,
     post_process::bloom::Bloom,
     prelude::*,
     render::view::ColorGrading,
@@ -22,19 +21,19 @@ pub struct Menu {
     smoke: bool,
 }
 const OPTIONS: [(&str, &[&str]); 11] = [
-    ("Window size", &["1280 x 800", "1920 x 1200"]),
-    ("Shadows", &["Off", "Standard", "Soft"]),
-    ("Light shafts", &["Off", "Low", "High"]),
+    ("Display", &["1280 x 800", "1920 x 1200", "Fullscreen"]),
+    ("Shadows", &["Off", "On"]),
+    ("Anti-aliasing", &["FXAA", "4x MSAA", "Off"]),
     ("Bloom", &["Off", "On"]),
     ("Colour", &["Natural", "Cinema"]),
-    ("Look speed", &["Slow", "Normal", "Fast"]),
+    ("Mouse sensitivity", &["Slow", "Normal", "Fast"]),
     ("Volume", &["Muted", "25%", "50%", "75%", "100%"]),
     ("HUD", &["Off", "FPS", "Full"]),
     (
         "Quality preset",
         &["Balanced", "Ultra", "Performance", "Custom"],
     ),
-    ("Daylight", &["Morning", "Noon", "Sunset"]),
+    ("Time", &["Day", "Night"]),
     ("Render scale", &["100%", "80%", "67%"]),
 ];
 const DEFAULT: [usize; 11] = [0, 1, 0, 1, 1, 1, 4, 1, 0, 0, 0];
@@ -77,16 +76,18 @@ pub fn plugin(app: &mut App) {
 fn preset(v: &mut [usize; 11], level: usize) {
     v[8] = level;
     v[10] = if level == 2 { 1 } else { 0 };
+    let display = v[0];
     v[..5].copy_from_slice(&match level {
-        1 => [1, 2, 2, 1, 1],
+        1 => [1, 1, 1, 1, 1],
         2 => [0, 0, 0, 0, 0],
         _ => [0, 1, 0, 1, 1],
     });
+    v[0] = display;
 }
 fn setup(mut c: Commands, session: Res<Session>, mut fonts: ResMut<Assets<Font>>) {
     let mut values = DEFAULT;
     if !session.smoke {
-        if let Ok(s) = std::fs::read_to_string("settings-v2.txt") {
+        if let Ok(s) = std::fs::read_to_string("settings-v3.txt") {
             for (i, v) in s.split_whitespace().take(11).enumerate() {
                 if let Ok(n) = v.parse::<usize>() {
                     if n < OPTIONS[i].1.len() {
@@ -105,11 +106,8 @@ fn setup(mut c: Commands, session: Res<Session>, mut fonts: ResMut<Assets<Font>>
     if std::env::args().any(|a| a == "--ultra") {
         preset(&mut values, 1);
     }
-    if std::env::args().any(|a| a == "--noon") {
+    if std::env::args().any(|a| a == "--night") {
         values[9] = 1;
-    }
-    if std::env::args().any(|a| a == "--sunset") {
-        values[9] = 2;
     }
     if std::env::args().any(|a| a == "--scaled") {
         values[10] = 1;
@@ -268,7 +266,9 @@ fn input(
     if keys.just_pressed(KeyCode::F1) {
         action = Some(Action::Option(7))
     }
-    if keys.just_pressed(KeyCode::F4) {
+    if keys.just_pressed(KeyCode::F11) {
+        menu.values[0] = if menu.values[0] == 2 { 0 } else { 2 };
+    } else if keys.just_pressed(KeyCode::F4) {
         action = Some(Action::Option(0))
     }
     if session.smoke && session.samples != *last && std::env::args().any(|a| a == "--menu") {
@@ -277,7 +277,9 @@ fn input(
             5 => Some(Action::Open),
             7 => Some(Action::Settings),
             9 => Some(Action::Option(9)),
-            11 => Some(Action::Option(2)),
+            11 => Some(Action::Option(0)),
+            13 => Some(Action::Option(0)),
+            16 => Some(Action::Option(0)),
             17 => Some(Action::Back),
             19 => Some(Action::Resume),
             _ => None,
@@ -301,7 +303,7 @@ fn input(
         }
         Action::Option(i) => {
             menu.values[i] = (menu.values[i] + 1) % OPTIONS[i].1.len();
-            if i < 5 || i == 10 {
+            if (1..5).contains(&i) || i == 10 {
                 menu.values[8] = 3;
             }
         }
@@ -309,7 +311,7 @@ fn input(
     }
     if !menu.smoke && matches!(action, Action::Option(_) | Action::Defaults) {
         let data = menu.values.map(|v| v.to_string()).join(" ");
-        if let Err(e) = std::fs::write("settings-v2.txt", data) {
+        if let Err(e) = std::fs::write("settings-v3.txt", data) {
             warn!("Settings save failed {e}");
         }
     }
@@ -321,12 +323,11 @@ fn apply(
     mut win: Single<(&mut Window, &mut CursorOptions)>,
     mut clock: ResMut<Time<Virtual>>,
     mut hud: Single<(&mut Visibility, &mut Hud)>,
-    mut sun: Single<(&mut DirectionalLight, &mut Transform)>,
-    mut skies: ResMut<Assets<super::horizon::Sky>>,
+
     mut waters: ResMut<Assets<super::Water>>,
     mut images: ResMut<Assets<Image>>,
     mut shadow: ResMut<bevy::light::DirectionalLightShadowMap>,
-    mut ambient: ResMut<AmbientLight>,
+
     mut session: ResMut<Session>,
     mut cam: Single<(Entity, &mut ColorGrading, &mut Bloom), With<Player>>,
     mut c: Commands,
@@ -376,8 +377,25 @@ fn apply(
     if !menu.is_changed() {
         return;
     }
-    let (w, h) = if v[0] == 0 { (1280, 800) } else { (1920, 1200) };
-    if win.0.physical_width() != w {
+    let (w, h) = match v[0] {
+        0 => (1280, 800),
+        1 => (1920, 1200),
+        _ => (
+            win.0.physical_width().max(4),
+            win.0.physical_height().max(4),
+        ),
+    };
+    use bevy::window::{MonitorSelection, WindowMode};
+    let mode = if v[0] == 2 {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if win.0.mode != mode {
+        win.0.mode = mode;
+    }
+    if v[0] != 2 && win.0.resolution.physical_size() != UVec2::new(w, h) {
+        win.0.set_maximized(false);
         win.0.resolution.set_physical_resolution(w, h);
     }
     hud.1.0 = v[7] == 2;
@@ -386,37 +404,7 @@ fn apply(
     } else {
         Visibility::Hidden
     };
-    let (dir, lux, tint, fill) = match v[9] {
-        1 => (
-            Vec3::new(-24., 85., -18.),
-            8800.,
-            Color::srgb(1., 0.99, 0.97),
-            740.,
-        ),
-        2 => (
-            Vec3::new(-60., 13., 24.),
-            6800.,
-            Color::srgb(1., 0.76, 0.57),
-            620.,
-        ),
-        _ => (
-            Vec3::new(18., 25., -75.),
-            9000.,
-            Color::srgb(1., 0.94, 0.84),
-            610.,
-        ),
-    };
-    sun.0.shadows_enabled = v[1] != 0;
-    sun.0.illuminance = lux;
-    sun.0.color = tint;
-    *sun.1 = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
-    ambient.brightness = fill;
-    let lighting = dir.normalize().extend(v[9] as f32);
-    for (_, sky) in skies.iter_mut() {
-        sky.lighting = lighting;
-    }
     for (_, water) in waters.iter_mut() {
-        water.lighting = lighting;
         let divisor = if v[8] == 1 { 2 } else { 4 };
         if let Some(image) = images.get(&water.reflection) {
             let size = bevy::render::render_resource::Extent3d {
@@ -432,7 +420,13 @@ fn apply(
     let ultra = v[8] == 1;
     shadow.size = if ultra { 4096 } else { 1024 };
     c.entity(cam.0)
-        .insert(if ultra { Msaa::Sample4 } else { Msaa::Off });
+        .insert(if v[2] == 1 { Msaa::Sample4 } else { Msaa::Off });
+    if v[2] == 0 {
+        c.entity(cam.0)
+            .insert(bevy::anti_alias::fxaa::Fxaa::default());
+    } else {
+        c.entity(cam.0).remove::<bevy::anti_alias::fxaa::Fxaa>();
+    }
     use std::io::Write;
     let settings = OPTIONS
         .iter()
@@ -445,23 +439,14 @@ fn apply(
         "paused={} {settings} | shadow_size={} msaa={} textures=source",
         menu.stopped(),
         shadow.size,
-        if ultra { 4 } else { 1 }
+        if v[2] == 1 { 4 } else { 1 }
     );
     use bevy::light::ShadowFilteringMethod;
-    c.entity(cam.0).insert(if v[1] == 2 {
+    c.entity(cam.0).insert(if v[1] == 1 {
         ShadowFilteringMethod::Gaussian
     } else {
         ShadowFilteringMethod::Hardware2x2
     });
-    if v[2] == 0 {
-        c.entity(cam.0).remove::<VolumetricFog>();
-    } else {
-        c.entity(cam.0).insert(VolumetricFog {
-            step_count: if v[2] == 1 { 16 } else { 40 },
-            ambient_intensity: 0.16,
-            ..default()
-        });
-    }
     cam.2.intensity = if v[3] == 1 { 0.065 } else { 0. };
     *cam.1 = if v[4] == 1 {
         super::stream::grade()
@@ -531,18 +516,51 @@ fn scale_view(
     *presentation = Some((camera, node));
 }
 
-fn atmosphere(menu: Res<Menu>, mut views: Query<&mut DistanceFog>) {
-    if !menu.is_changed() {
-        return;
+fn atmosphere(
+    mut menu: ResMut<Menu>,
+    time: Res<Time>,
+    mut phase: Local<Option<f32>>,
+    mut views: Query<&mut DistanceFog>,
+    mut sun: Single<(&mut DirectionalLight, &mut Transform)>,
+    mut skies: ResMut<Assets<super::horizon::Sky>>,
+    mut waters: ResMut<Assets<super::Water>>,
+    mut ambient: ResMut<AmbientLight>,
+) {
+    let t = phase.get_or_insert(if std::env::args().any(|a| a == "--sunset") {
+        0.425
+    } else {
+        0.25
+    });
+    if (*t >= 0.5) as usize != menu.values[9] {
+        *t = if menu.values[9] == 1 { 0.75 } else { 0.25 };
     }
-    let (color, density, focus) = match menu.values[9] {
-        1 => (Color::srgb(0.57, 0.72, 0.85), 0.011, 0.025),
-        2 => (Color::srgb(0.72, 0.52, 0.49), 0.021, 0.085),
-        _ => (Color::srgb(0.69, 0.76, 0.79), 0.016, 0.045),
-    };
+    if !menu.stopped() {
+        *t = (*t + time.delta_secs() / 600.).fract();
+    }
+    if (*t >= 0.5) as usize != menu.values[9] {
+        menu.values[9] = (*t >= 0.5) as usize;
+    }
+    let a = *t * std::f32::consts::TAU;
+    let day = ((a.sin() + 0.12) / 0.28).clamp(0., 1.);
+    let elevation = a.sin().abs();
+    let dir = Vec3::new(a.cos(), 0.26 + elevation * 0.95, -0.73).normalize();
+    sun.0.illuminance = 220. + day * (4200. + 4000. * elevation);
+    sun.0.color = Color::srgb(
+        0.49 + day * 0.51,
+        0.68 + day * (0.09 + 0.21 * elevation),
+        1. - day * 0.38 * (1. - elevation),
+    );
+    *sun.1 = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
+    ambient.brightness = 215. + day * 1300.;
+    for (_, sky) in skies.iter_mut() {
+        sky.lighting = dir.extend(day);
+    }
+    for (_, w) in waters.iter_mut() {
+        w.lighting = dir.extend(day);
+    }
     for mut fog in &mut views {
-        fog.color = color;
-        fog.directional_light_color = Color::srgba(1., 0.84, 0.62, focus);
-        fog.falloff = FogFalloff::Exponential { density };
+        fog.color = Color::srgb(0.06 + day * 0.59, 0.10 + day * 0.63, 0.18 + day * 0.62);
+        fog.directional_light_color = Color::NONE;
+        fog.falloff = FogFalloff::Exponential { density: 0.015 };
     }
 }

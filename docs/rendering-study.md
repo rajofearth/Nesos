@@ -27,3 +27,21 @@ The eight MP4s, descriptions and available subtitles are local under target/stud
 ## Building with Firstone
 
 Run python tools/firstone.py P:/Unity-Projects/firstone with NumPy and Pillow. The importer reads the local Unity 6000.7 cache layout for Pine A, B and D LOD2. It also prepares the baked billboard, bark and terrain maps. It writes private build inputs under src/firstone. Build with --features portable,firstone. Use only with the corresponding licensed demo. The default source build uses procedural pines and fallback ground maps. Never commit the Unity cache or standalone art files.
+
+## 0.4.0 field notes
+
+### Camera and character tests
+
+This release uses first person. Two prototype models were rejected for mismatched proportions and gait. The next third-person test needs a realistically proportioned adult in everyday clothing, matched locomotion clips and clearance checks against trees, banks and boulders.
+
+### Shadows and distance
+
+The original 36 m cutoff and trunk-only outer shadows produced long lines with abrupt ends. [Microsoft's cascade explanation](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) describes blending adjacent regions. Bevy 0.17.3 stops at the last one. The app adjusts the loaded directional shadow function to fade from 35.6 to 54 m. Check the startup log for "Directional shadow fade installed" on engine upgrades. The two cascades overlap by 22%. Crown shadows sample one in nine actual foliage triangles. This approximation misses some branch detail.
+
+Early tests on the Adreno X1-45 slope at 1280 × 800 saw 17–18 FPS with three cascades to 96 m and full crown masks. Two cascades with sampled crowns reached about 29 FPS at 78 m and 32 FPS at 64 m. These were development runs with several variables changing. Treat them as observations, not isolated GPU timings.
+
+The [grass distance technique](https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-1-toward-photorealism-virtual-botany) inspired distance-based suppression of motion and blade contrast. Wind now falls away between 4 and 12 m. Pine maps get alpha-weighted mip levels. The 55–67 m dither transition produced visible checkerboards. Detailed trees now switch to atlas cards at 69 m. This can still pop.
+
+### Voxel test
+
+Run `python tools/voxel_probe.py` after importing Firstone. This CPU experiment samples alpha-masked triangles into surface voxels and renders 64 orthographic views per variant. At 64 cells high, A, B and D used 1,218, 741 and 2,048 occupied cells. At 128 they used 4,828, 2,786 and 7,970. These samples test the silhouette and storage cost. They do not benchmark a GPU voxel renderer. The game still draws four triangles per distant pine.

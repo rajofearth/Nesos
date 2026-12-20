@@ -20,7 +20,7 @@ fn fragment(in:VertexOutput)->@location(0) vec4<f32>{
  let clouds=smoothstep(0.48,0.73,f)*smoothstep(0.,0.18,up);
  let blue=mix(vec3(0.62,0.75,0.86),vec3(0.042,0.18,0.42),sqrt(up));
  let sky=mix(blue,mix(vec3(1.1,1.06,1.),vec3(0.57,0.65,0.73),clouds),clouds);
- let dusk=step(1.5,lighting.w);
+ let dusk=1.-smoothstep(0.10,0.48,lighting.y);
  let tint=mix(sky,sky*vec3(0.76,0.53,0.52)+vec3(0.32,0.09,0.02)*pow(1.-up,4.),dusk);
- return vec4(tint+vec3(1.,0.77,0.44)*(0.12*pow(sun,12.)+0.62*pow(sun,220.)+9.*smoothstep(0.99988,0.99996,sun)),1.);
+ return vec4(mix(vec3(0.005,0.012,0.033)+vec3(0.7)*smoothstep(0.99965,0.9999,sun),tint+vec3(1.,0.77,0.44)*(0.12*pow(sun,12.)+0.62*pow(sun,220.)+9.*smoothstep(0.99988,0.99996,sun)),lighting.w),1.);
 }

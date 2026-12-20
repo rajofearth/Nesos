@@ -22,7 +22,8 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  let turf=textureSample(turf_map,ground_sampler,p.xz*0.21).rgb;
  let moss=textureSample(moss_map,ground_sampler,p.xz*0.39).rgb;
  let soil=mix(mix(pbr.material.base_color.rgb,turf*0.71,0.48),needles*0.51,in.color.b*0.68);
- let surface=mix(mix(soil,bank*0.53,wet),mix(rock*0.59,moss*0.72,in.color.b),slope);
+ let meadow=mix(soil,turf*vec3(0.66,0.84,0.48),smoothstep(0.22,0.65,p.y)*(0.44+0.22*sin(p.x*0.35+p.z*0.4)));
+ let surface=mix(mix(meadow,bank*0.53,wet),mix(rock*0.59,moss*0.72,in.color.b),slope);
  pbr.material.base_color=vec4(surface*(1.-0.43*wet),1.);
  pbr.material.perceptual_roughness=0.96-0.42*wet;
  var out:FragmentOutput;

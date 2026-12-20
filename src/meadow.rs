@@ -1,4 +1,4 @@
-use crate::world::{height, noise, river};
+use crate::world::{height, noise};
 use bevy::{
     asset::RenderAssetUsages,
     light::NotShadowCaster,
@@ -12,6 +12,8 @@ use bevy::{
 pub struct Wind {
     #[uniform(100)]
     pub strength: f32,
+    #[uniform(101)]
+    pub contact: Vec2,
 }
 impl MaterialExtension for Wind {
     fn vertex_shader() -> ShaderRef {
@@ -28,7 +30,10 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             reflectance: 0.08,
             ..default()
         },
-        extension: Wind { strength: 1. },
+        extension: Wind {
+            contact: Vec2::ZERO,
+            strength: 1.,
+        },
     });
     c.insert_resource(crate::stream::Blades(mat.clone()));
     let mut seed = 71932u32;
@@ -48,11 +53,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             let x = ((tile % 10) as f32 + rand()) * 5. - 25.;
             let z = ((tile / 10) as f32 + rand()) * 5. - 25.;
             let y = height(x, z);
-            let dist = (x - river(z)).abs();
-            if x < -11. && rand() > 0.24 + 0.32 * noise(x * 0.8, z * 0.8) {
-                continue;
-            }
-            if y < 0.045 || (x > -11. && (dist > 13. || y > 2.6)) {
+            if y < 0.045 || (x.abs() > 12. && rand() > 0.52 + 0.25 * noise(x * 0.35, z * 0.35)) {
                 continue;
             }
             let patch = noise(x * 0.76, z * 0.76);
@@ -61,7 +62,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             }
             let dry = (0.37 + noise(x * 0.46, z * 0.46) * 0.53 + rand() * 0.28).clamp(0., 1.);
             let h = if x < -11. {
-                0.10 + rand() * 0.19
+                0.20 + rand() * 0.25
             } else {
                 (0.23 + 0.14 * patch + rand() * 0.18) * if y < 0.28 { 1.65 } else { 1. }
             };
@@ -84,9 +85,9 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                         0.15 + rand() * 0.68
                     };
                 let w = if seed_head {
-                    0.002
+                    0.005
                 } else {
-                    0.004 + rand() * 0.006
+                    0.008 + rand() * 0.007
                 };
                 let first = pos.len() as u32;
                 for (k, t) in [0.0f32, 0.46, 0.79, 1.].into_iter().enumerate() {
@@ -107,7 +108,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                 }
 
                 // Far ribbons retain root width and bend but skip the middle rings and seeds.
-                distant.extend([first, first + 1, first + 5]);
+                distant.extend([first, first + 1, first + 7]);
                 count += 1;
                 if seed_head {
                     let tip = root + Vec3::Y * length * 0.83 + dir * lean;
@@ -120,7 +121,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                             + Vec3::Y * 0.026
                             + dir * 0.012;
                         let k = pos.len() as u32;
-                        for pt in [start - side * 0.003, start + side * 0.003, end] {
+                        for pt in [start - side * 0.006, start + side * 0.006, end] {
                             pos.push(pt.to_array());
                             normals.push([0., 1., 0.]);
                             colors.push([0.58, 0.405, 0.14, 1.]);
@@ -151,7 +152,12 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         let mut far_uv = vec![];
         for index in distant {
             let j = index as usize;
-            far_pos.push(pos[j]);
+            let mut pt = Vec3::from(pos[j]);
+            if uv[j][0] == 0. {
+                let mid = Vec3::from(pos[if uv[j][1] < 0. { j + 1 } else { j - 1 }]);
+                pt += (pt - mid) * 0.85;
+            }
+            far_pos.push(pt.to_array());
             far_normals.push(normals[j]);
             far_colors.push(colors[j]);
             far_uv.push(uv[j]);
@@ -173,7 +179,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(Indices::U32(indices));
-        for (mesh, start, end) in [(mesh, 0., 15.), (far, 15., 46.)] {
+        for (mesh, start, end) in [(mesh, 0., 12.), (far, 12., 66.)] {
             c.spawn((
                 Name::new(format!("Meadow {tile} / {count} blades")),
                 Transform::from_translation(center),

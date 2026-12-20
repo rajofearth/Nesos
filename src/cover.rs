@@ -99,7 +99,7 @@ pub fn update(
                 i + 5,
             ]);
         };
-    for _ in 0..860 {
+    for _ in 0..1120 {
         let Vec2 { x, y: z } = o + Vec2::new(r(), r()) * CELL;
         let y = height(x, z);
         let patch = noise(x * 0.36, z * 0.36) * 0.68 + noise(x * 1.7, z * 1.7) * 0.32;
@@ -110,7 +110,7 @@ pub fn update(
                 > if bank {
                     0.68 + patch
                 } else if home {
-                    0.28 + patch * 0.46
+                    0.55 + patch * 0.39
                 } else {
                     0.88 + patch * 0.48
                 }
@@ -189,6 +189,7 @@ pub fn update(
         let s = 0.12 + r().powi(3) * 0.65;
         ids.push(
             c.spawn((
+                crate::avatar::Prop { fern: false },
                 SceneRoot(assets.load("rocks/boulder_01/stone.gltf#Scene0")),
                 Transform::from_xyz(x, height(x, z) - s * 0.22, z)
                     .with_rotation(Quat::from_rotation_y(r() * 6.28))
@@ -197,7 +198,7 @@ pub fn update(
             .id(),
         );
     }
-    for _ in 0..3 {
+    for _ in 0..5 {
         let a = o + Vec2::new(r(), r()) * CELL;
         if a.abs().max_element() < 29. || height(a.x, a.y) < 0.03 {
             continue;
@@ -222,6 +223,7 @@ pub fn update(
             };
             ids.push(
                 c.spawn((
+                    crate::avatar::Prop { fern },
                     SceneRoot(assets.load(path)),
                     Transform::from_xyz(p.x, h - if fern { 0.04 } else { s * 0.23 }, p.y)
                         .with_rotation(Quat::from_rotation_y(r() * 6.283185))

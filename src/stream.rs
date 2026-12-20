@@ -238,12 +238,12 @@ fn build(k: IVec2) -> Tile {
     let mut colors = vec![];
     let mut uv = vec![];
     let mut indices = vec![];
-    for _ in 0..4100 {
+    for _ in 0..5350 {
         let x = o.x + rand() * SIZE;
         let z = o.y + rand() * SIZE;
         let h = height(x, z);
         let patch = noise(x * 0.36, z * 0.36);
-        if h < 0.1 || rand() > 0.72 + patch * 0.51 {
+        if h < 0.1 || rand() > 0.83 + patch * 0.37 {
             continue;
         }
         let dry = (0.32 + noise(x * 0.15, z * 0.15) * 0.52 + rand() * 0.2).clamp(0., 1.);
@@ -252,8 +252,8 @@ fn build(k: IVec2) -> Tile {
             let angle = rand() * 6.283185;
             let d = Vec3::new(angle.cos(), 0., angle.sin());
             let base = Vec3::new(x, h - 0.044, z) + d * 0.09;
-            let w = Vec3::new(-d.z, 0., d.x) * 0.012;
-            let len = 0.16 + rand() * 0.24 + patch * 0.1;
+            let w = Vec3::new(-d.z, 0., d.x) * 0.038;
+            let len = 0.24 + rand() * 0.33 + patch * 0.1;
             let i = pos.len() as u32;
             indices.extend([i, i + 1, i + 2]);
             for (pt, t) in [
@@ -365,7 +365,7 @@ pub fn update(
                     NotShadowCaster,
                     bevy::camera::visibility::VisibilityRange {
                         start_margin: 0.0..0.0,
-                        end_margin: 42.0..52.0,
+                        end_margin: 68.0..68.0,
                         use_aabb: true,
                     },
                 ))
@@ -376,6 +376,15 @@ pub fn update(
             let center = (k.as_vec2() + Vec2::splat(0.5)) * SIZE;
             let origin = Vec3::new(center.x, 0., center.y);
             mesh.translate_by(Vec3::new(-30., 0., -30.) - origin);
+            if (1..4).contains(&i) {
+                entities.push(forest::crown(
+                    &mut c,
+                    &mesh,
+                    &mut meshes,
+                    origin,
+                    &pines.0[0],
+                ));
+            }
             let mut tree = c.spawn((
                 Name::new(format!("Pines {k:?}")),
                 Mesh3d(meshes.add(mesh)),
@@ -386,14 +395,14 @@ pub fn update(
                 use bevy::camera::visibility::VisibilityRange;
                 tree.insert(if i == 4 {
                     VisibilityRange {
-                        start_margin: 60.0..60.0,
+                        start_margin: 69.0..69.0,
                         end_margin: 150.0..150.0,
                         use_aabb: false,
                     }
                 } else {
                     VisibilityRange {
                         start_margin: 0.0..0.0,
-                        end_margin: 60.0..60.0,
+                        end_margin: 69.0..69.0,
                         use_aabb: false,
                     }
                 });
