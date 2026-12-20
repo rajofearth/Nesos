@@ -10,11 +10,11 @@ Install Rust, Visual Studio C++ ARM64 build tools and the Windows SDK. From the 
 
 ~~~powershell
 rustup target add aarch64-pc-windows-msvc
-$env:WGPU_BACKEND = "dx12"
+$env:WGPU_BACKEND = "vulkan"
 cargo run --locked --target aarch64-pc-windows-msvc --release
 ~~~
 
-Use WASD to walk, either Shift to sprint, the mouse to look and Esc to quit. Add `-- --smoke` to capture the opening view and exit automatically. Keep assets beside the working project when running through Cargo. Logs stay local.
+For a quicker development build run `.\play.ps1`, or `.\play.ps1 -Smoke` for an unattended launch check. Use WASD to walk, either Shift to sprint, the mouse to look and Esc to quit. Add `-- --smoke` to capture the opening view and exit automatically. Keep assets beside the working project when running through Cargo. Logs stay local.
 
 ## Field notes
 
@@ -26,3 +26,9 @@ Use WASD to walk, either Shift to sprint, the mouse to look and Esc to quit. Add
 This is an early procedural prototype. Building, people, wildlife, the mimic, weather, a full day cycle and the arrival sequence are future milestones. No survival stats are decided. The images below are targets supplied by the creator.
 
 ![Target forest at sunrise](docs/references/valley.png)
+
+## Prototype capture
+
+![Native ARM64 debug capture](docs/shoreline-prototype.png)
+
+This is the rendered shoreline, separate from the reference above. The stationary Vulkan debug run measured about 6 FPS at 1920 × 1200 on the X1-45 with 1,458 trees generated. No sustained release benchmark yet. Run .\verify.ps1 for terrain tests and an automated capture.
