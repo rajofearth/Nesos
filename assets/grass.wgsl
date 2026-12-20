@@ -8,13 +8,21 @@ fn vertex(v:Vertex)->VertexOutput{
  let gust=sin(dot(p.xz,vec2(0.81,0.48))-t*1.9)+0.46*sin(dot(p.xz,vec2(2.9,-1.2))-t*3.1);
  let away=p.xz-view.world_position.xz;
  let push=away*(1.-smoothstep(0.08,0.81,length(away)));
- let bend=v.uv.x*v.uv.x*v.uv.y*strength;
+ let bend=v.uv.x*v.uv.x*abs(v.uv.y)*strength;
  let delta=bend*(vec2(0.13,0.044)*gust+push*1.9);
  if strength<0. {
  let crown=smoothstep(1.5,19.,p.y);
  let sway=sin(t*1.36-dot(p.xz,vec2(0.17,0.09)))*0.23+gust*0.067;
  p+=vec3(sway,gust*0.026,sway*0.44)*crown;
- }else{p+=vec3(delta.x,-length(delta)*0.25,delta.y);}
+ }else{
+ // Restore some projected width as a ribbon turns edge-on.
+ let facing = v.normal.xz;
+ let eye = away * inverseSqrt(max(dot(away,away),0.0001));
+ let alignment = dot(facing,eye)*inverseSqrt(max(dot(facing,facing),0.0001));
+ let edge = (1.-abs(alignment))*smoothstep(0.01,0.04,dot(facing,facing));
+ let offset = vec2(eye.y,-eye.x)*sign(alignment)*sign(v.uv.y)*edge*0.005*(1.-v.uv.x*v.uv.x);
+ p+=vec3(delta.x+offset.x,-length(delta)*0.25,delta.y+offset.y);
+ }
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
  out.world_normal=v.normal;

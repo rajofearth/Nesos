@@ -2,6 +2,7 @@
 mod cover;
 mod forest;
 mod horizon;
+mod menu;
 #[cfg(feature = "portable")]
 mod portable;
 mod stream;
@@ -67,6 +68,7 @@ fn main() {
         .unwrap()
         .as_millis();
     App::new()
+        .add_plugins(menu::plugin)
         .insert_resource(Session {
             file: std::fs::File::create(format!("logs/{id}.log")).unwrap(),
             trees: 0,
@@ -133,7 +135,6 @@ fn main() {
                 sync_mirror,
                 mix_surf,
                 report,
-                toggle_hud,
             )
                 .chain(),
         )
@@ -245,8 +246,9 @@ fn setup(
         },
     ));
     commands.spawn((
+        menu::Hud(false),
         Visibility::Visible,
-        Text::new("NĒSOS   /   RIVER MEADOW"),
+        Text::new(""),
         TextFont {
             font_size: 15.,
             ..default()
@@ -270,7 +272,7 @@ fn setup(
     ));
     let _ = writeln!(
         session.file,
-        "start water.wgsl surf.ogg loop requested | MSAA off | shadows 2 cascades 36m | fog exp 0.034"
+        "start water.wgsl surf.ogg loop requested | MSAA off | shadows 2 cascades 36m | fog exp 0.024"
     );
 }
 fn walk(
@@ -281,10 +283,10 @@ fn walk(
     mut cam: Single<&mut Transform, With<Player>>,
     win: Single<&Window>,
     session: Res<Session>,
-    mut exit: MessageWriter<AppExit>,
+    menu: Res<menu::Menu>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) {
-        exit.write(AppExit::Success);
+    if menu.stopped() || keys.pressed(KeyCode::AltLeft) {
+        return;
     }
     if keys.just_pressed(KeyCode::F2)
         || (session.smoke && session.samples == 17 && std::env::args().any(|a| a == "--grove"))
@@ -301,6 +303,11 @@ fn walk(
         **cam = river_view();
         return;
     }
+    if session.smoke && std::env::args().any(|a| a == "--slope") {
+        **cam = Transform::from_xyz(-26.2, 6.1, 39.5)
+            .looking_to(Vec3::new(0.55, -0.12, -0.83), Vec3::Y);
+        return;
+    }
     if session.smoke && std::env::args().any(|a| a == "--roam") {
         let t = time.elapsed_secs();
         let x = -7.
@@ -314,11 +321,11 @@ fn walk(
         return;
     }
     let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
-    let yaw = yaw - mouse.delta.x * 0.002;
+    let yaw = yaw - mouse.delta.x * menu.sensitivity();
     cam.rotation = Quat::from_euler(
         EulerRot::YXZ,
         yaw,
-        (pitch - mouse.delta.y * 0.002).clamp(-1.52, 1.52),
+        (pitch - mouse.delta.y * menu.sensitivity()).clamp(-1.52, 1.52),
         0.,
     );
     let down = |k| keys.pressed(k) as u8 as f32;
@@ -349,12 +356,16 @@ fn walk(
         cam.translation = p;
     }
 }
-fn mix_surf(cam: Single<&Transform, With<Player>>, mut sinks: Query<&mut AudioSink>) {
+fn mix_surf(
+    menu: Res<menu::Menu>,
+    cam: Single<&Transform, With<Player>>,
+    mut sinks: Query<&mut AudioSink>,
+) {
     let p = cam.translation;
     let shore = (1. - (p.x - world::river(p.z)).abs() / 22.).clamp(0., 1.);
     let gain = shore * shore * (3. - 2. * shore);
     for mut sink in &mut sinks {
-        sink.set_volume(bevy::audio::Volume::Linear(gain));
+        sink.set_volume(bevy::audio::Volume::Linear(gain * menu.volume()));
     }
 }
 fn sync_mirror(
@@ -387,7 +398,7 @@ fn report(
     cam: Single<&Transform, With<Player>>,
     win: Single<&Window>,
     view: Single<&bevy::camera::visibility::VisibleEntities, With<Player>>,
-    mut text: Single<&mut Text>,
+    mut text: Single<(&mut Text, &menu::Hud)>,
     objects: Query<(Entity, &Mesh3d, &ViewVisibility, Option<&Name>)>,
     meshes: Res<Assets<Mesh>>,
     mats: Res<Assets<StandardMaterial>>,
@@ -442,7 +453,7 @@ fn report(
         })
         .count();
     let label = format!(
-        "NĒSOS    {:.0} FPS   {:.1} ms    {} × {}\n{}\nXYZ  {:.1}  {:.1}  {:.1}\nTrunks in view cone {framed} / {}    meshes {}    materials {}\nvisible {} / {}    {:.2} M triangles    surf sinks {}",
+        "NESOS    {:.0} FPS   {:.1} ms    {} x {}\n{}\nXYZ  {:.1}  {:.1}  {:.1}\nTrunks in view cone {framed} / {}    meshes {}    materials {}\nvisible {} / {}    {:.2} M triangles    surf sinks {}",
         fps,
         1000. / fps,
         win.physical_width(),
@@ -460,7 +471,11 @@ fn report(
         audio.iter().count()
     );
     let label = format!("{label}\n{}", stream.status());
-    text.0 = label.clone();
+    text.0.0 = if text.1.0 {
+        label.clone()
+    } else {
+        format!("{fps:.0} FPS")
+    };
     let _ = writeln!(
         s.file,
         "t={now:.2} {} forward={:?} surf_gain={:?} visible=[{ids}]",
@@ -468,6 +483,11 @@ fn report(
         cam.forward(),
         audio.iter().next().map(|sink| sink.volume())
     );
+    if s.smoke && s.samples == 6 && std::env::args().any(|a| a == "--menu") {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk("pause.png"));
+    }
     if s.smoke && s.samples == 16 {
         commands
             .spawn(Screenshot::primary_window())
@@ -510,27 +530,6 @@ mod tests {
             let z = i as f32;
             assert!(world::height(world::river(z), z) < 0.);
         }
-    }
-}
-
-fn toggle_hud(
-    mut win: Single<&mut Window>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut hud: Single<&mut Visibility, With<Text>>,
-) {
-    if keys.just_pressed(KeyCode::F4) {
-        if win.physical_width() > 1400 {
-            win.resolution.set_physical_resolution(1280, 800);
-        } else {
-            win.resolution.set_physical_resolution(1920, 1200);
-        }
-    }
-    if keys.just_pressed(KeyCode::F1) {
-        **hud = if **hud == Visibility::Hidden {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
     }
 }
 

@@ -1,4 +1,13 @@
-# Nēsos · Wildwater
+# Nēsos | Upper Reach
+
+[Download the settings build for Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/upper-reach-settings/Nesos-Settings-ARM64.exe)
+
+Esc opens the pause menu. Choose Settings and click a row to change it. Esc goes back. Hold left Alt to show a clickable Pause button. [Controls, forest profiling and sources](docs/forest-study.md) | [Firstone notes](docs/upper-reach.md)
+
+![Settings](docs/settings.png)
+
+## Earlier builds
+
 
 [Download Wildwater for Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.2.0-wildwater/Nesos-Wildwater-ARM64.exe) · [Original bounded meadow](https://github.com/rajofearth/Nesos/releases/tag/v0.1.0-meadow)
 
@@ -6,7 +15,7 @@ The single unsigned executable needs Vulkan. It extracts its assets to %LOCALAPP
 
 ![River meadow in the exploration build](docs/wildwater.png)
 
-WASD walks, Shift sprints and the mouse looks around. F1 toggles diagnostics. F2 takes you to the grove and F3 returns to the river. F4 toggles the requested window size between 1280 × 800 and 1920 × 1200. Windows may constrain the larger window. Esc quits.
+WASD walks, Shift sprints and the mouse looks around. F1 cycles FPS, full diagnostics and hidden. F2 takes you to the grove and F3 returns to the river. F4 toggles the requested window size between 1280 × 800 and 1920 × 1200. Windows may constrain the larger window. F5 visits the upper river. Quit from the pause menu.
 
 ## Exploring
 

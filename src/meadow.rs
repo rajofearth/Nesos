@@ -43,6 +43,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         let mut indices = vec![];
         let mut uv = vec![];
         let mut count = 0;
+        let mut distant = Vec::new();
         for _ in 0..1800 {
             let x = ((tile % 10) as f32 + rand()) * 5. - 25.;
             let z = ((tile / 10) as f32 + rand()) * 5. - 25.;
@@ -96,7 +97,8 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                         pos.push((p + side * w * sign * (1. - t * t)).to_array());
                         normals.push(n.to_array());
                         colors.push(tint.extend(1.).to_array());
-                        uv.push([t, length]);
+                        // Sign encodes the blade edge for view-dependent widening.
+                        uv.push([t, length * sign]);
                     }
                     if k > 0 {
                         let a = first + (k as u32 - 1) * 2;
@@ -104,6 +106,8 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                     }
                 }
 
+                // Far ribbons retain root width and bend but skip the middle rings and seeds.
+                distant.extend([first, first + 1, first + 5]);
                 count += 1;
                 if seed_head {
                     let tip = root + Vec3::Y * length * 0.83 + dir * lean;
@@ -131,6 +135,35 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             continue;
         }
 
+        // Both levels use the same local origin for distance tests.
+        let center = Vec3::new(
+            (tile % 10) as f32 * 5. - 22.5,
+            0.,
+            (tile / 10) as f32 * 5. - 22.5,
+        );
+        let center = center.with_y(height(center.x, center.z));
+        for p in &mut pos {
+            *p = (Vec3::from_array(*p) - center).to_array();
+        }
+        let mut far_pos = vec![];
+        let mut far_normals = vec![];
+        let mut far_colors = vec![];
+        let mut far_uv = vec![];
+        for index in distant {
+            let j = index as usize;
+            far_pos.push(pos[j]);
+            far_normals.push(normals[j]);
+            far_colors.push(colors[j]);
+            far_uv.push(uv[j]);
+        }
+        let far = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, far_pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, far_normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, far_colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, far_uv);
         let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -140,12 +173,20 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(Indices::U32(indices));
-        c.spawn((
-            Name::new(format!("Meadow {tile} / {count} blades")),
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(mat.clone()),
-            bevy::camera::visibility::RenderLayers::layer(1),
-            NotShadowCaster,
-        ));
+        for (mesh, start, end) in [(mesh, 0., 15.), (far, 15., 46.)] {
+            c.spawn((
+                Name::new(format!("Meadow {tile} / {count} blades")),
+                Transform::from_translation(center),
+                bevy::camera::visibility::VisibilityRange {
+                    start_margin: start..start,
+                    end_margin: end..end,
+                    use_aabb: false,
+                },
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(mat.clone()),
+                bevy::camera::visibility::RenderLayers::layer(1),
+                NotShadowCaster,
+            ));
+        }
     }
 }
