@@ -1,5 +1,8 @@
+#![cfg_attr(feature = "portable", windows_subsystem = "windows")]
 mod forest;
 mod horizon;
+#[cfg(feature = "portable")]
+mod portable;
 use bevy::camera::visibility::RenderLayers;
 #[derive(Component)]
 struct Player;
@@ -50,6 +53,11 @@ struct Session {
     smoke: bool,
 }
 fn main() {
+    #[cfg(feature = "portable")]
+    let folder = portable::install().expect("Cannot unpack Nēsos assets");
+    #[cfg(not(feature = "portable"))]
+    let folder = "assets".to_string();
+
     let smoke = std::env::args().any(|a| a == "--smoke");
     std::fs::create_dir_all("logs").unwrap();
     let id = std::time::SystemTime::now()
@@ -74,6 +82,10 @@ fn main() {
         })
         .add_plugins((
             DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: folder,
+                    ..default()
+                })
                 .set(bevy::render::RenderPlugin {
                     render_creation: bevy::render::settings::WgpuSettings {
                         backends: Some(

@@ -1,0 +1,92 @@
+use std::{fs, io, path::PathBuf};
+
+/// Keep the downloaded executable independent of its working directory.
+pub fn install() -> io::Result<String> {
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
+        .join("Nesos");
+    let folder = root.join(env!("CARGO_PKG_VERSION"));
+    let files: &[(&str, &[u8])] = &[
+        (
+            "assets/bark_brown_02.png",
+            include_bytes!("../assets/bark_brown_02.png"),
+        ),
+        ("assets/bough.png", include_bytes!("../assets/bough.png")),
+        (
+            "assets/coast_sand_rocks_02.png",
+            include_bytes!("../assets/coast_sand_rocks_02.png"),
+        ),
+        (
+            "assets/forest_ground_04.png",
+            include_bytes!("../assets/forest_ground_04.png"),
+        ),
+        ("assets/grass.wgsl", include_bytes!("../assets/grass.wgsl")),
+        (
+            "assets/needles.png",
+            include_bytes!("../assets/needles.png"),
+        ),
+        (
+            "assets/rock_face_03.png",
+            include_bytes!("../assets/rock_face_03.png"),
+        ),
+        (
+            "assets/rocks/boulder_01/ledge.bin",
+            include_bytes!("../assets/rocks/boulder_01/ledge.bin"),
+        ),
+        (
+            "assets/rocks/boulder_01/ledge.gltf",
+            include_bytes!("../assets/rocks/boulder_01/ledge.gltf"),
+        ),
+        (
+            "assets/rocks/boulder_01/stone.bin",
+            include_bytes!("../assets/rocks/boulder_01/stone.bin"),
+        ),
+        (
+            "assets/rocks/boulder_01/stone.gltf",
+            include_bytes!("../assets/rocks/boulder_01/stone.gltf"),
+        ),
+        (
+            "assets/rocks/boulder_01/textures/boulder_01_arm_1k.png",
+            include_bytes!("../assets/rocks/boulder_01/textures/boulder_01_arm_1k.png"),
+        ),
+        (
+            "assets/rocks/boulder_01/textures/boulder_01_diff_1k.png",
+            include_bytes!("../assets/rocks/boulder_01/textures/boulder_01_diff_1k.png"),
+        ),
+        (
+            "assets/rocks/boulder_01/textures/boulder_01_nor_gl_1k.png",
+            include_bytes!("../assets/rocks/boulder_01/textures/boulder_01_nor_gl_1k.png"),
+        ),
+        (
+            "assets/rocks/fern_02/fern_02.bin",
+            include_bytes!("../assets/rocks/fern_02/fern_02.bin"),
+        ),
+        (
+            "assets/rocks/fern_02/fern_02.gltf",
+            include_bytes!("../assets/rocks/fern_02/fern_02.gltf"),
+        ),
+        (
+            "assets/rocks/fern_02/textures/fern_02_arm_1k.png",
+            include_bytes!("../assets/rocks/fern_02/textures/fern_02_arm_1k.png"),
+        ),
+        (
+            "assets/rocks/fern_02/textures/fern_02_diff_1k.png",
+            include_bytes!("../assets/rocks/fern_02/textures/fern_02_diff_1k.png"),
+        ),
+        (
+            "assets/rocks/fern_02/textures/fern_02_nor_gl_1k.png",
+            include_bytes!("../assets/rocks/fern_02/textures/fern_02_nor_gl_1k.png"),
+        ),
+        ("assets/surf.ogg", include_bytes!("../assets/surf.ogg")),
+        ("assets/water.wgsl", include_bytes!("../assets/water.wgsl")),
+    ];
+    for &(name, data) in files {
+        let path = folder.join(name);
+        if fs::read(&path).is_ok_and(|b| b == data) {
+            continue;
+        }
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, data)?;
+    }
+    std::env::set_current_dir(&root)?;
+    Ok(folder.join("assets").to_string_lossy().into_owned())
+}
