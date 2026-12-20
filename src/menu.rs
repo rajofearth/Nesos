@@ -18,20 +18,26 @@ enum Page {
 #[derive(Resource)]
 pub struct Menu {
     page: Page,
-    values: [usize; 8],
+    values: [usize; 11],
     smoke: bool,
 }
-const OPTIONS: [(&str, &[&str]); 8] = [
+const OPTIONS: [(&str, &[&str]); 11] = [
     ("Window size", &["1280 x 800", "1920 x 1200"]),
     ("Shadows", &["Off", "Standard", "Soft"]),
     ("Light shafts", &["Off", "Low", "High"]),
     ("Bloom", &["Off", "On"]),
     ("Colour", &["Natural", "Cinema"]),
     ("Look speed", &["Slow", "Normal", "Fast"]),
-    ("River audio", &["Muted", "25%", "50%", "75%", "100%"]),
+    ("Volume", &["Muted", "25%", "50%", "75%", "100%"]),
     ("HUD", &["Off", "FPS", "Full"]),
+    (
+        "Quality preset",
+        &["Balanced", "Ultra", "Performance", "Custom"],
+    ),
+    ("Daylight", &["Morning", "Noon", "Sunset"]),
+    ("Render scale", &["100%", "80%", "67%"]),
 ];
-const DEFAULT: [usize; 8] = [0, 1, 2, 1, 1, 1, 4, 1];
+const DEFAULT: [usize; 11] = [0, 1, 0, 1, 1, 1, 4, 1, 0, 0, 0];
 impl Menu {
     pub fn stopped(&self) -> bool {
         self.page != Page::Play
@@ -61,14 +67,27 @@ enum Action {
 struct Value(usize);
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup)
-        .add_systems(Update, (input, apply).chain().before(super::walk));
+    app.add_systems(Startup, setup).add_systems(
+        Update,
+        (input, apply, atmosphere, scale_view)
+            .chain()
+            .before(super::walk),
+    );
+}
+fn preset(v: &mut [usize; 11], level: usize) {
+    v[8] = level;
+    v[10] = if level == 2 { 1 } else { 0 };
+    v[..5].copy_from_slice(&match level {
+        1 => [1, 2, 2, 1, 1],
+        2 => [0, 0, 0, 0, 0],
+        _ => [0, 1, 0, 1, 1],
+    });
 }
 fn setup(mut c: Commands, session: Res<Session>, mut fonts: ResMut<Assets<Font>>) {
     let mut values = DEFAULT;
     if !session.smoke {
-        if let Ok(s) = std::fs::read_to_string("settings-v1.txt") {
-            for (i, v) in s.split_whitespace().take(8).enumerate() {
+        if let Ok(s) = std::fs::read_to_string("settings-v2.txt") {
+            for (i, v) in s.split_whitespace().take(11).enumerate() {
                 if let Ok(n) = v.parse::<usize>() {
                     if n < OPTIONS[i].1.len() {
                         values[i] = n;
@@ -82,6 +101,18 @@ fn setup(mut c: Commands, session: Res<Session>, mut fonts: ResMut<Assets<Font>>
     }
     if std::env::args().any(|a| a == "--compact") {
         values[0] = 0
+    }
+    if std::env::args().any(|a| a == "--ultra") {
+        preset(&mut values, 1);
+    }
+    if std::env::args().any(|a| a == "--noon") {
+        values[9] = 1;
+    }
+    if std::env::args().any(|a| a == "--sunset") {
+        values[9] = 2;
+    }
+    if std::env::args().any(|a| a == "--scaled") {
+        values[10] = 1;
     }
     c.insert_resource(Menu {
         page: Page::Play,
@@ -163,7 +194,7 @@ fn setup(mut c: Commands, session: Res<Session>, mut fonts: ResMut<Assets<Font>>
                             a,
                             Node {
                                 width: percent(100),
-                                height: px(if play { 32. } else { 40. }),
+                                height: px(if play { 32. } else { 34. }),
                                 align_items: AlignItems::Center,
                                 justify_content: if matches!(a, Action::Option(_)) {
                                     JustifyContent::SpaceBetween
@@ -245,7 +276,7 @@ fn input(
         action = match *last {
             5 => Some(Action::Open),
             7 => Some(Action::Settings),
-            9 => Some(Action::Option(2)),
+            9 => Some(Action::Option(9)),
             11 => Some(Action::Option(2)),
             17 => Some(Action::Back),
             19 => Some(Action::Resume),
@@ -260,12 +291,25 @@ fn input(
         Action::Quit => {
             exit.write(AppExit::Success);
         }
-        Action::Option(i) => menu.values[i] = (menu.values[i] + 1) % OPTIONS[i].1.len(),
+        Action::Option(8) => {
+            let next = if menu.values[8] >= 2 {
+                0
+            } else {
+                menu.values[8] + 1
+            };
+            preset(&mut menu.values, next);
+        }
+        Action::Option(i) => {
+            menu.values[i] = (menu.values[i] + 1) % OPTIONS[i].1.len();
+            if i < 5 || i == 10 {
+                menu.values[8] = 3;
+            }
+        }
         Action::Defaults => menu.values = DEFAULT,
     }
     if !menu.smoke && matches!(action, Action::Option(_) | Action::Defaults) {
         let data = menu.values.map(|v| v.to_string()).join(" ");
-        if let Err(e) = std::fs::write("settings-v1.txt", data) {
+        if let Err(e) = std::fs::write("settings-v2.txt", data) {
             warn!("Settings save failed {e}");
         }
     }
@@ -277,7 +321,13 @@ fn apply(
     mut win: Single<(&mut Window, &mut CursorOptions)>,
     mut clock: ResMut<Time<Virtual>>,
     mut hud: Single<(&mut Visibility, &mut Hud)>,
-    mut sun: Single<&mut DirectionalLight>,
+    mut sun: Single<(&mut DirectionalLight, &mut Transform)>,
+    mut skies: ResMut<Assets<super::horizon::Sky>>,
+    mut waters: ResMut<Assets<super::Water>>,
+    mut images: ResMut<Assets<Image>>,
+    mut shadow: ResMut<bevy::light::DirectionalLightShadowMap>,
+    mut ambient: ResMut<AmbientLight>,
+    mut session: ResMut<Session>,
     mut cam: Single<(Entity, &mut ColorGrading, &mut Bloom), With<Player>>,
     mut c: Commands,
     keys: Res<ButtonInput<KeyCode>>,
@@ -312,7 +362,16 @@ fn apply(
     }
     let v = menu.values;
     for (i, mut t) in &mut labels {
-        t.0 = format!("{}  >", OPTIONS[i.0].1[v[i.0]]);
+        t.0 = if i.0 == 6 {
+            format!(
+                "{}{}  {}%",
+                "|".repeat(v[6] * 2),
+                ".".repeat(8 - v[6] * 2),
+                v[6] * 25
+            )
+        } else {
+            format!("{}  >", OPTIONS[i.0].1[v[i.0]])
+        };
     }
     if !menu.is_changed() {
         return;
@@ -327,7 +386,67 @@ fn apply(
     } else {
         Visibility::Hidden
     };
-    sun.shadows_enabled = v[1] != 0;
+    let (dir, lux, tint, fill) = match v[9] {
+        1 => (
+            Vec3::new(-24., 85., -18.),
+            8800.,
+            Color::srgb(1., 0.99, 0.97),
+            740.,
+        ),
+        2 => (
+            Vec3::new(-60., 13., 24.),
+            6800.,
+            Color::srgb(1., 0.76, 0.57),
+            620.,
+        ),
+        _ => (
+            Vec3::new(18., 25., -75.),
+            9000.,
+            Color::srgb(1., 0.94, 0.84),
+            610.,
+        ),
+    };
+    sun.0.shadows_enabled = v[1] != 0;
+    sun.0.illuminance = lux;
+    sun.0.color = tint;
+    *sun.1 = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
+    ambient.brightness = fill;
+    let lighting = dir.normalize().extend(v[9] as f32);
+    for (_, sky) in skies.iter_mut() {
+        sky.lighting = lighting;
+    }
+    for (_, water) in waters.iter_mut() {
+        water.lighting = lighting;
+        let divisor = if v[8] == 1 { 2 } else { 4 };
+        if let Some(image) = images.get(&water.reflection) {
+            let size = bevy::render::render_resource::Extent3d {
+                width: w / divisor,
+                height: h / divisor,
+                depth_or_array_layers: 1,
+            };
+            if image.texture_descriptor.size != size {
+                images.get_mut(&water.reflection).unwrap().resize(size);
+            }
+        }
+    }
+    let ultra = v[8] == 1;
+    shadow.size = if ultra { 4096 } else { 1024 };
+    c.entity(cam.0)
+        .insert(if ultra { Msaa::Sample4 } else { Msaa::Off });
+    use std::io::Write;
+    let settings = OPTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, choices))| format!("{name}={}", choices[v[i]]))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let _ = writeln!(
+        session.file,
+        "paused={} {settings} | shadow_size={} msaa={} textures=source",
+        menu.stopped(),
+        shadow.size,
+        if ultra { 4 } else { 1 }
+    );
     use bevy::light::ShadowFilteringMethod;
     c.entity(cam.0).insert(if v[1] == 2 {
         ShadowFilteringMethod::Gaussian
@@ -338,7 +457,7 @@ fn apply(
         c.entity(cam.0).remove::<VolumetricFog>();
     } else {
         c.entity(cam.0).insert(VolumetricFog {
-            step_count: if v[2] == 1 { 5 } else { 9 },
+            step_count: if v[2] == 1 { 16 } else { 40 },
             ambient_intensity: 0.16,
             ..default()
         });
@@ -349,4 +468,81 @@ fn apply(
     } else {
         default()
     };
+}
+
+// When scaled, present the smaller 3D target through a full-size UI camera.
+fn scale_view(
+    menu: Res<Menu>,
+    win: Single<&Window>,
+    mut player: Single<(Entity, &mut Camera), With<Player>>,
+    mut images: ResMut<Assets<Image>>,
+    mut c: Commands,
+    mut previous: Local<Option<(UVec2, usize)>>,
+    mut presentation: Local<Option<(Entity, Entity)>>,
+) {
+    let size = win.resolution.physical_size();
+    let scale = menu.values[10];
+    if size.min_element() == 0 || *previous == Some((size, scale)) {
+        return;
+    }
+    *previous = Some((size, scale));
+    if let Some((camera, node)) = presentation.take() {
+        c.entity(camera).despawn();
+        c.entity(node).despawn();
+    }
+    if scale == 0 {
+        player.1.target = default();
+        c.entity(player.0).insert(IsDefaultUiCamera);
+        return;
+    }
+    let dims = size * [100, 80, 67][scale] / 100;
+    let source = images.add(Image::new_target_texture(
+        dims.x.max(1),
+        dims.y.max(1),
+        bevy::render::render_resource::TextureFormat::bevy_default(),
+    ));
+    player.1.target = source.clone().into();
+    c.entity(player.0).remove::<IsDefaultUiCamera>();
+    let camera = c
+        .spawn((
+            Camera2d,
+            Camera {
+                order: 1,
+                ..default()
+            },
+            IsDefaultUiCamera,
+            bevy::camera::visibility::RenderLayers::none(),
+            Msaa::Off,
+        ))
+        .id();
+    let node = c
+        .spawn((
+            ImageNode::new(source),
+            GlobalZIndex(-100),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            },
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .id();
+    *presentation = Some((camera, node));
+}
+
+fn atmosphere(menu: Res<Menu>, mut views: Query<&mut DistanceFog>) {
+    if !menu.is_changed() {
+        return;
+    }
+    let (color, density, focus) = match menu.values[9] {
+        1 => (Color::srgb(0.57, 0.72, 0.85), 0.011, 0.025),
+        2 => (Color::srgb(0.72, 0.52, 0.49), 0.021, 0.085),
+        _ => (Color::srgb(0.69, 0.76, 0.79), 0.016, 0.045),
+    };
+    for mut fog in &mut views {
+        fog.color = color;
+        fog.directional_light_color = Color::srgba(1., 0.84, 0.62, focus);
+        fog.falloff = FogFalloff::Exponential { density };
+    }
 }

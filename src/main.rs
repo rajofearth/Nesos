@@ -31,7 +31,7 @@ use std::io::Write;
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Water {
     #[uniform(0)]
-    _scale: f32,
+    lighting: Vec4,
     #[texture(1)]
     #[sampler(2)]
     reflection: Handle<Image>,
@@ -49,6 +49,8 @@ struct Trunks(Vec<(f32, f32)>);
 #[derive(Resource)]
 struct Session {
     file: std::fs::File,
+    seen: std::collections::HashSet<Entity>,
+    dir: std::path::PathBuf,
     trees: usize,
     frames: u32,
     last: f64,
@@ -67,10 +69,17 @@ fn main() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join(format!("logs/run-{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run_dir = dir.clone();
     App::new()
         .add_plugins(menu::plugin)
         .insert_resource(Session {
-            file: std::fs::File::create(format!("logs/{id}.log")).unwrap(),
+            seen: default(),
+            file: std::fs::File::create(dir.join("session.log")).unwrap(),
+            dir,
             trees: 0,
             frames: 0,
             last: 0.,
@@ -114,7 +123,10 @@ fn main() {
                     }),
                     ..default()
                 }),
+            #[cfg(feature = "firstone")]
+            firstone_assets,
             MaterialPlugin::<Water>::default(),
+            MaterialPlugin::<stream::Terrain>::default(),
             MaterialPlugin::<horizon::Sky>::default(),
             MaterialPlugin::<meadow::Grass>::default(),
         ))
@@ -129,6 +141,7 @@ fn main() {
         .add_systems(
             Update,
             (
+                diagnostics,
                 walk,
                 stream::update,
                 cover::update,
@@ -139,6 +152,7 @@ fn main() {
                 .chain(),
         )
         .run();
+    archive_run(&run_dir);
 }
 fn setup(
     mut commands: Commands,
@@ -155,8 +169,8 @@ fn setup(
     commands.spawn((
         stream::Follow,
         bevy::light::FogVolume {
-            density_factor: 0.019,
-            scattering: 0.32,
+            density_factor: 0.004,
+            scattering: 0.18,
             absorption: 0.14,
             ..default()
         },
@@ -181,7 +195,7 @@ fn setup(
         bevy::render::view::NoIndirectDrawing,
         DistanceFog {
             color: Color::srgb(0.68, 0.76, 0.8),
-            falloff: FogFalloff::Exponential { density: 0.024 },
+            falloff: FogFalloff::Exponential { density: 0.015 },
             ..default()
         },
     ));
@@ -191,7 +205,7 @@ fn setup(
         RenderLayers::layer(1),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
         MeshMaterial3d(water.add(Water {
-            _scale: 1.,
+            lighting: Vec4::Y,
             reflection,
         })),
         NotShadowCaster,
@@ -218,6 +232,7 @@ fn setup(
         Player,
         stream::grade(),
         bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
+        SpatialListener::new(0.7),
         IsDefaultUiCamera,
         RenderLayers::layer(0).with(1),
         Camera3d::default(),
@@ -240,9 +255,9 @@ fn setup(
         river_view(),
         DistanceFog {
             color: Color::linear_rgb(0.61, 0.72, 0.8),
-            directional_light_color: Color::srgba(1., 0.86, 0.64, 0.55),
+            directional_light_color: Color::srgba(1., 0.86, 0.64, 0.08),
             directional_light_exponent: 12.,
-            falloff: FogFalloff::Exponential { density: 0.024 },
+            falloff: FogFalloff::Exponential { density: 0.015 },
         },
     ));
     commands.spawn((
@@ -266,14 +281,98 @@ fn setup(
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;
     }
-    commands.spawn((
-        AudioPlayer::new(assets.load("surf.ogg")),
-        PlaybackSettings::LOOP,
-    ));
+    for (id, file) in ["brook.ogg", "canopy.ogg", "breeze.ogg"]
+        .into_iter()
+        .enumerate()
+    {
+        commands.spawn((
+            Sound(id),
+            AudioPlayer::new(assets.load(file)),
+            PlaybackSettings::LOOP
+                .with_spatial(true)
+                .with_volume(bevy::audio::Volume::Linear(0.)),
+            Transform::default(),
+        ));
+    }
     let _ = writeln!(
         session.file,
-        "start water.wgsl surf.ogg loop requested | MSAA off | shadows 2 cascades 36m | fog exp 0.024"
+        "start water.wgsl brook canopy breeze spatial loops | MSAA off | shadows 2 cascades 36m | fog exp 0.015"
     );
+}
+// Export only the current session. No uploaded data or desktop captures.
+fn archive_run(dir: &std::path::Path) {
+    let Some(root) = std::env::var_os("SystemRoot").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let mut tar = std::process::Command::new(root.join("System32/tar.exe"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar.creation_flags(0x08000000);
+    }
+    let archive = dir.with_extension("zip");
+    if !tar
+        .args(["-a", "-cf"])
+        .arg(archive)
+        .arg("-C")
+        .arg(dir)
+        .arg(".")
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        warn!("Archive failed. Raw session folder retained.");
+    }
+}
+fn diagnostics(
+    mut s: ResMut<Session>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    mut c: Commands,
+    mut once: Local<bool>,
+    mut shot: Local<u32>,
+) {
+    if !*once {
+        *once = true;
+        let modes = std::env::args()
+            .filter(|a| {
+                matches!(
+                    a.as_str(),
+                    "--profile"
+                        | "--slope"
+                        | "--roam"
+                        | "--smoke"
+                        | "--reach"
+                        | "--menu"
+                        | "--grove"
+                        | "--wild"
+                )
+            })
+            .collect::<Vec<_>>();
+        let _ = writeln!(
+            s.file,
+            "Nesos {} {} seed=710239 tests={modes:?}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::ARCH
+        );
+        if let Some(a) = adapter {
+            let _ = writeln!(
+                s.file,
+                "gpu={} backend={:?} driver={} info={}",
+                a.name, a.backend, a.driver, a.driver_info
+            );
+        }
+    }
+    let due = match *shot {
+        0 => 2,
+        1 => 12,
+        n => 12 + (n - 1) * 45,
+    };
+    if s.samples >= due && *shot < 40 {
+        *shot += 1;
+        let name = format!("view-{}-{}.png", s.samples, *shot);
+        let _ = writeln!(s.file, "screenshot={name}");
+        c.spawn(Screenshot::primary_window())
+            .observe(save_to_disk(s.dir.join(name)));
+    }
 }
 fn walk(
     trunks: Res<Trunks>,
@@ -301,6 +400,11 @@ fn walk(
     }
     if keys.just_pressed(KeyCode::F3) {
         **cam = river_view();
+        return;
+    }
+    if session.smoke && std::env::args().any(|a| a == "--wild") {
+        **cam = Transform::from_xyz(-132., world::height(-132., 47.) + 1.56, 47.)
+            .looking_to(Vec3::new(0.5, -0.14, -0.85), Vec3::Y);
         return;
     }
     if session.smoke && std::env::args().any(|a| a == "--slope") {
@@ -356,16 +460,66 @@ fn walk(
         cam.translation = p;
     }
 }
+#[derive(Component)]
+struct Sound(usize);
 fn mix_surf(
     menu: Res<menu::Menu>,
     cam: Single<&Transform, With<Player>>,
-    mut sinks: Query<&mut AudioSink>,
+    trunks: Res<Trunks>,
+    time: Res<Time>,
+    mut sources: Query<(&Sound, &mut Transform, &mut SpatialAudioSink), Without<Player>>,
 ) {
     let p = cam.translation;
-    let shore = (1. - (p.x - world::river(p.z)).abs() / 22.).clamp(0., 1.);
-    let gain = shore * shore * (3. - 2. * shore);
-    for mut sink in &mut sinks {
-        sink.set_volume(bevy::audio::Volume::Linear(gain * menu.volume()));
+    // Integrate equal-length pieces of channel, avoiding abrupt flips at bends.
+    let mut closest = Vec2::ZERO;
+    let mut power = 0.;
+    let mut last = Vec2::new(world::river(p.z - 26.), p.z - 26.);
+    for i in -25..=26 {
+        let z = p.z + i as f32;
+        let point = Vec2::new(world::river(z), z);
+        let delta = (point + last) * 0.5 - p.xz();
+        let distance = delta.length();
+        let weight = (1. - distance / 25.).max(0.).powi(2) * point.distance(last)
+            / (distance * distance + 12.);
+        power += weight;
+        closest += delta.normalize_or_zero() * weight;
+        last = point;
+    }
+    let river = (power * 2.8).min(1.).sqrt();
+    let mut cover = 0.;
+    let mut tree = Vec2::splat(1000.);
+    for &(x, z) in &trunks.0 {
+        let d = Vec2::new(x, z) - p.xz();
+        cover += (1. - d.length() / 12.).max(0.);
+        if d.length_squared() < tree.length_squared() {
+            tree = d;
+        }
+    }
+    let canopy = (cover / 5.).min(1.);
+    let t = time.elapsed_secs();
+    for (sound, mut tr, mut sink) in &mut sources {
+        let (d, y, g) = match sound.0 {
+            0 => (closest.normalize_or_zero(), -0.32, river * river * 0.66),
+            1 => (tree.normalize_or_zero() * 0.52, 0.74, canopy * 0.29),
+            _ => (
+                Vec2::from_angle(t * 0.13) * 0.45,
+                0.53,
+                (1. - canopy * 0.85) * 0.19,
+            ),
+        };
+        let goal = p + Vec3::new(d.x, y, d.y);
+        tr.translation = if tr.translation.distance_squared(goal) > 5. {
+            goal
+        } else {
+            tr.translation.lerp(goal, (time.delta_secs() * 15.).min(1.))
+        };
+        let old = sink.volume().to_linear();
+        let gain = if menu.stopped() {
+            0.
+        } else {
+            old + (g * menu.volume() - old) * (time.delta_secs() * 5.).min(1.)
+        };
+        sink.set_volume(bevy::audio::Volume::Linear(gain));
     }
 }
 fn sync_mirror(
@@ -399,10 +553,16 @@ fn report(
     win: Single<&Window>,
     view: Single<&bevy::camera::visibility::VisibleEntities, With<Player>>,
     mut text: Single<(&mut Text, &menu::Hud)>,
-    objects: Query<(Entity, &Mesh3d, &ViewVisibility, Option<&Name>)>,
+    objects: Query<(
+        Entity,
+        &Mesh3d,
+        &ViewVisibility,
+        Option<&Name>,
+        &GlobalTransform,
+    )>,
     meshes: Res<Assets<Mesh>>,
     mats: Res<Assets<StandardMaterial>>,
-    audio: Query<&AudioSink>,
+    audio: Query<(&Sound, &SpatialAudioSink, &Transform)>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -418,17 +578,19 @@ fn report(
     s.samples += 1;
     let in_view: std::collections::HashSet<Entity> =
         view.entities.values().flatten().copied().collect();
+    s.seen.retain(|e| objects.contains(*e));
     let mut visible = 0;
     let mut indices = 0;
     let mut ids = String::new();
-    for (e, m, v, name) in &objects {
+    for (e, m, v, name, transform) in &objects {
         let Some(mesh) = meshes.get(&m.0) else {
             continue;
         };
-        if s.samples == 1 {
+        if s.seen.insert(e) {
             let _ = writeln!(
                 s.file,
-                "entity={e} name={name:?} mesh={:?} vertices={} indices={}",
+                "entity={e} name={name:?} xyz={:?} mesh={:?} vertices={} indices={}",
+                transform.translation(),
                 m.id(),
                 mesh.count_vertices(),
                 mesh.indices().map_or(0, |i| i.len())
@@ -453,7 +615,7 @@ fn report(
         })
         .count();
     let label = format!(
-        "NESOS    {:.0} FPS   {:.1} ms    {} x {}\n{}\nXYZ  {:.1}  {:.1}  {:.1}\nTrunks in view cone {framed} / {}    meshes {}    materials {}\nvisible {} / {}    {:.2} M triangles    surf sinks {}",
+        "NESOS    {:.0} FPS   {:.1} ms    {} x {}\n{}\nXYZ  {:.1}  {:.1}  {:.1}\nTrunks in view cone {framed} / {}    meshes {}    materials {}\nvisible {} / {}    {:.2} M triangles    audio sinks {}",
         fps,
         1000. / fps,
         win.physical_width(),
@@ -478,10 +640,13 @@ fn report(
     };
     let _ = writeln!(
         s.file,
-        "t={now:.2} {} forward={:?} surf_gain={:?} visible=[{ids}]",
+        "t={now:.2} {} forward={:?} sources={:?} visible=[{ids}]",
         label.replace('\n', " | "),
         cam.forward(),
-        audio.iter().next().map(|sink| sink.volume())
+        audio
+            .iter()
+            .map(|(sound, sink, tr)| (sound.0, sink.volume(), tr.translation))
+            .collect::<Vec<_>>()
     );
     if s.smoke && s.samples == 6 && std::env::args().any(|a| a == "--menu") {
         commands
@@ -599,4 +764,19 @@ fn profile(
         }
         _ => {}
     }
+}
+
+#[cfg(feature = "firstone")]
+fn firstone_assets(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "firstone/distant.png");
+    bevy::asset::embedded_asset!(app, "firstone/A.png");
+    bevy::asset::embedded_asset!(app, "firstone/B.png");
+    bevy::asset::embedded_asset!(app, "firstone/bark.png");
+    bevy::asset::embedded_asset!(app, "firstone/D.png");
+    bevy::asset::embedded_asset!(app, "firstone/gravel.png");
+    bevy::asset::embedded_asset!(app, "firstone/heather.png");
+    bevy::asset::embedded_asset!(app, "firstone/moss.png");
+    bevy::asset::embedded_asset!(app, "firstone/rock.png");
+    bevy::asset::embedded_asset!(app, "firstone/soil.png");
+    bevy::asset::embedded_asset!(app, "firstone/turf.png");
 }

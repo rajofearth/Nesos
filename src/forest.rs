@@ -12,8 +12,11 @@ const WORLD_SIZE: f32 = 60.0;
 const CHUNK_COUNT: usize = 6;
 const CHUNK_SIZE: f32 = WORLD_SIZE / CHUNK_COUNT as f32;
 const MAT_BARK: usize = 0;
+#[cfg(not(feature = "firstone"))]
 const MAT_NEEDLES_DEEP: usize = 1;
+#[cfg(not(feature = "firstone"))]
 const MAT_NEEDLES_MID: usize = 2;
+#[cfg(not(feature = "firstone"))]
 const MAT_NEEDLES_SUN: usize = 3;
 const MAT_COUNT: usize = 4;
 
@@ -40,6 +43,17 @@ pub fn spawn(
             0.83 + i as f32 * 0.05,
         );
         mat.base_color_texture = Some(assets.load("bough.png"));
+        #[cfg(feature = "firstone")]
+        {
+            mat.base_color_texture = Some(assets.load(
+                [
+                    "embedded://nesos/firstone/A.png",
+                    "embedded://nesos/firstone/B.png",
+                    "embedded://nesos/firstone/D.png",
+                ][i - 1],
+            ));
+            mat.base_color = Color::srgb(0.78, 0.82, 0.74);
+        }
         mat.alpha_mode = AlphaMode::Mask(0.35);
         mat.cull_mode = None;
         mat.double_sided = true;
@@ -61,7 +75,17 @@ pub fn spawn(
             })
         })
         .collect::<Vec<_>>();
-    commands.insert_resource(crate::stream::Pines(foliage.clone()));
+    let mut variants = foliage.clone();
+    if cfg!(feature = "firstone") {
+        let mut far = mats.get(&mat_handles[1]).unwrap().clone();
+        far.base_color_texture = Some(assets.load("embedded://nesos/firstone/distant.png"));
+        far.alpha_mode = AlphaMode::Mask(0.22);
+        variants.push(wind.add(crate::meadow::Grass {
+            base: far,
+            extension: crate::meadow::Wind { strength: -1. },
+        }));
+    }
+    commands.insert_resource(crate::stream::Pines(variants));
     flush(commands, meshes, &foliage, batch);
     // Opaque bough silhouettes avoid sampling thousands of alpha masks per shadow cascade.
     let mut shade = MeshBuilder::new(0., 0.);
@@ -146,6 +170,7 @@ impl Batch {
 struct MeshBuilder {
     ox: f32,
     oz: f32,
+    uv: Vec<[f32; 2]>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     indices: Vec<u32>,
@@ -156,6 +181,7 @@ impl MeshBuilder {
         Self {
             ox,
             oz,
+            uv: Vec::new(),
             positions: Vec::new(),
             normals: Vec::new(),
             indices: Vec::new(),
@@ -177,6 +203,7 @@ impl MeshBuilder {
     }
 
     #[inline]
+    #[cfg(not(feature = "firstone"))]
     fn tri_outward(&mut self, a: Vec3, b: Vec3, c: Vec3, interior: Vec3) -> Option<Vec3> {
         let (a, b, c, n) = orient_outward(a, b, c, interior)?;
         self.tri(a, b, c, n);
@@ -184,18 +211,21 @@ impl MeshBuilder {
     }
 
     fn into_mesh(self, mat: usize) -> Mesh {
-        let uvs: Vec<[f32; 2]> = self
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                if (1..=3).contains(&mat) {
-                    [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]][i % 6]
-                } else {
-                    [(p[0] + p[2]) * 0.58, p[1] * 0.31]
-                }
-            })
-            .collect();
+        let uvs: Vec<[f32; 2]> = if !self.uv.is_empty() {
+            self.uv
+        } else {
+            self.positions
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if (1..=3).contains(&mat) {
+                        [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]][i % 6]
+                    } else {
+                        [(p[0] + p[2]) * 0.58, p[1] * 0.31]
+                    }
+                })
+                .collect()
+        };
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -212,6 +242,7 @@ impl MeshBuilder {
 }
 
 #[inline]
+#[cfg(not(feature = "firstone"))]
 fn orient_outward(a: Vec3, b: Vec3, c: Vec3, interior: Vec3) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
     let n = (b - a).cross(c - a);
     let len = n.length();
@@ -304,8 +335,14 @@ fn plant_trees(batch: &mut Batch) -> Vec<(f32, f32)> {
     }
     spots
 }
+#[cfg(not(feature = "firstone"))]
 fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &mut Rng) {
-    let total_h = 11.0 + 11.3 * rng.next_f32().powf(1.3);
+    let young = x.abs().max(z.abs()) > 28.8 && crate::world::noise(x * 0.41, z * 0.41) > 0.08;
+    let total_h = if young {
+        3.2 + 6. * rng.next_f32()
+    } else {
+        11.0 + 11.3 * rng.next_f32().powf(1.3)
+    };
     let trunk_r = 0.10 + total_h * 0.0095;
     let base_y = ground - 0.25;
     let lean_x = rng.range(-0.032, 0.032) * total_h;
@@ -408,7 +445,11 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         }
     }
 
-    let start = rng.range(0.32, 0.63) + if x < -10. { 0.12 } else { 0. };
+    let start = if young {
+        rng.range(0.08, 0.24)
+    } else {
+        rng.range(0.27, 0.56) + if x < -10. { 0.1 } else { 0. }
+    };
     let radius = total_h * rng.range(0.125, 0.21);
     for i in 0..105 {
         let t = i as f32 / 105.;
@@ -426,7 +467,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         } else {
             MAT_NEEDLES_DEEP
         };
-        if i % 4 == 0 {
+        if i % 4 == 0 || (young && i % 3 != 0) {
             continue;
         }
         let b = batch.get(chunk, tint);
@@ -449,10 +490,93 @@ pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
     for &(x, z) in spots {
         add_tree(&mut batch, 0, x, z, crate::world::height(x, z), &mut rng);
     }
+    if cfg!(feature = "firstone") && !spots.is_empty() {
+        // Two intersecting atlas views per tree beyond the detailed mesh ring.
+        let mut proxy = MeshBuilder::new(-30., -30.);
+        let mut random = Rng::new(seed);
+        for &(x, z) in spots {
+            let kind = if crate::world::noise(x * 0.08, z * 0.08) + random.next_f32() > 0.99 {
+                2
+            } else if random.next_f32() > 0.49 {
+                1
+            } else {
+                0
+            };
+            let angle = random.range(0., TAU);
+            let scale = if random.next_f32() < 0.18 {
+                random.range(0.21, 0.45)
+            } else {
+                random.range(0.60, 0.95)
+            };
+            let h = [28., 27., 19.][kind] * scale;
+            let p = Vec3::new(x, crate::world::height(x, z) - 0.25, z);
+            for (offset, u) in [(0., 0.001), (TAU * 0.25, 0.251)] {
+                let d = Quat::from_rotation_y(angle + offset) * Vec3::X * h * 0.144;
+                let top = p + Vec3::Y * h;
+                for (v, uv) in [
+                    (p - d, [u, 0.999]),
+                    (p + d, [u + 0.123, 0.999]),
+                    (top - d, [u, 0.501]),
+                    (top - d, [u, 0.501]),
+                    (p + d, [u + 0.123, 0.999]),
+                    (top + d, [u + 0.123, 0.501]),
+                ] {
+                    proxy.push(v, Vec3::Y);
+                    proxy.uv.push(uv);
+                }
+            }
+        }
+        batch.builders[4] = Some(proxy);
+    }
     batch
         .builders
         .into_iter()
         .enumerate()
         .filter_map(|(i, b)| b.map(|v| (i, v.into_mesh(i))))
         .collect()
+}
+
+#[cfg(feature = "firstone")]
+fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &mut Rng) {
+    let kind = if crate::world::noise(x * 0.08, z * 0.08) + rng.next_f32() > 0.99 {
+        2
+    } else if rng.next_f32() > 0.49 {
+        1
+    } else {
+        0
+    };
+    let mut bytes: &[u8] = [
+        include_bytes!("firstone/A.bin").as_slice(),
+        include_bytes!("firstone/B.bin").as_slice(),
+        include_bytes!("firstone/D.bin").as_slice(),
+    ][kind];
+    let rot = Quat::from_rotation_y(rng.range(0., TAU));
+    let scale = if rng.next_f32() < 0.18 {
+        rng.range(0.21, 0.45)
+    } else {
+        rng.range(0.60, 0.95)
+    };
+    let origin = Vec3::new(x, ground - 0.05, z);
+    for material in [0, kind + 1] {
+        let dst = batch.get(chunk, material);
+        let base = dst.positions.len() as u32;
+        let nv = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let ni = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        bytes = &bytes[8..];
+        for vertex in bytes[..nv * 32].chunks_exact(32) {
+            let f = |i: usize| f32::from_le_bytes(vertex[i..i + 4].try_into().unwrap());
+            let p = origin + rot * Vec3::new(f(0), f(4), f(8)) * scale;
+            dst.positions.push([p.x - dst.ox, p.y, p.z - dst.oz]);
+            dst.normals
+                .push((rot * Vec3::new(f(12), f(16), f(20))).to_array());
+            dst.uv.push([f(24), f(28)]);
+        }
+        bytes = &bytes[nv * 32..];
+        dst.indices.extend(
+            bytes[..ni * 2]
+                .chunks_exact(2)
+                .map(|i| base + u16::from_le_bytes([i[0], i[1]]) as u32),
+        );
+        bytes = &bytes[ni * 2..];
+    }
 }

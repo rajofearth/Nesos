@@ -11,10 +11,35 @@ use bevy::{
     render::{render_resource::PrimitiveTopology, view::ColorGrading},
     tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future},
 };
+use bevy::{
+    pbr::{ExtendedMaterial, MaterialExtension},
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
+};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
 };
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct Soil {
+    #[texture(100)]
+    #[sampler(101)]
+    gravel: Handle<Image>,
+    #[texture(102)]
+    stone: Handle<Image>,
+    #[texture(103)]
+    litter: Handle<Image>,
+    #[texture(104)]
+    moss: Handle<Image>,
+    #[texture(105)]
+    turf: Handle<Image>,
+}
+impl MaterialExtension for Soil {
+    fn fragment_shader() -> ShaderRef {
+        "soil.wgsl".into()
+    }
+}
+pub type Terrain = ExtendedMaterial<StandardMaterial, Soil>;
 const SIZE: f32 = 28.8;
 const SEED: u64 = 710239;
 #[derive(Component)]
@@ -38,7 +63,7 @@ pub struct Map {
     active: HashMap<IVec2, Loaded>,
     jobs: HashMap<IVec2, Task<Tile>>,
     visited: HashSet<IVec2>,
-    material: Handle<StandardMaterial>,
+    material: Handle<Terrain>,
     center: IVec2,
     home: usize,
     queue: Vec<IVec2>,
@@ -64,7 +89,7 @@ pub fn grade() -> ColorGrading {
 }
 pub fn init(
     mut c: Commands,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<Terrain>>,
     assets: Res<AssetServer>,
     session: Res<Session>,
 ) {
@@ -94,10 +119,19 @@ pub fn init(
         queue: vec![],
         home: 0,
         center: IVec2::splat(-999),
-        material: mats.add(StandardMaterial {
-            base_color_texture: Some(texture(&assets, "forest_ground_04.png")),
-            perceptual_roughness: 0.96,
-            ..default()
+        material: mats.add(Terrain {
+            base: StandardMaterial {
+                base_color_texture: Some(texture(&assets, "forest_ground_04.png")),
+                perceptual_roughness: 0.96,
+                ..default()
+            },
+            extension: Soil {
+                gravel: texture(&assets, "coast_sand_rocks_02.png"),
+                stone: texture(&assets, "rocky_terrain_02.png"),
+                litter: texture(&assets, "forest_leaves_03.png"),
+                moss: texture(&assets, "mossy_rock.png"),
+                turf: texture(&assets, "grass_ground.png"),
+            },
         }),
     });
 }
@@ -129,11 +163,12 @@ fn build(k: IVec2) -> Tile {
                 .to_array(),
             );
             uv.push([x / 3., z / 3.]);
-            let v = 0.7 + noise(x * 0.16, z * 0.16) * 0.21;
+            let v = 0.76 + noise(x * 0.16, z * 0.16) * 0.24;
+            let litter = (noise(x * 0.095, z * 0.095) * 0.75 + 0.42).clamp(0.05, 0.94);
             colors.push(if h < 0.27 {
                 [v * 0.6, v * 0.54, v * 0.39, 1.]
             } else {
-                [v * 0.49, v * 0.73, v * 0.31, 1.]
+                [v * 0.59, v * 0.82, litter, 1.]
             });
             if i < N && j < N {
                 let a = j * (N + 1) + i;
@@ -188,26 +223,37 @@ fn build(k: IVec2) -> Tile {
             spots.push((x, z));
         }
     }
+    // Add younger stands on sheltered slopes, leaving the river corridor open.
+    for _ in 0..24 {
+        let x = o.x + rand() * SIZE;
+        let z = o.y + rand() * SIZE;
+        if height(x, z) > 0.42
+            && noise(x * 0.077, z * 0.077) + rand() > 0.56
+            && spots.iter().all(|&(a, b)| (a - x).hypot(b - z) > 2.7)
+        {
+            spots.push((x, z));
+        }
+    }
     let mut pos = vec![];
     let mut colors = vec![];
     let mut uv = vec![];
     let mut indices = vec![];
-    for _ in 0..2900 {
+    for _ in 0..4100 {
         let x = o.x + rand() * SIZE;
         let z = o.y + rand() * SIZE;
         let h = height(x, z);
         let patch = noise(x * 0.36, z * 0.36);
-        if h < 0.1 || rand() > 0.56 + patch * 0.72 {
+        if h < 0.1 || rand() > 0.72 + patch * 0.51 {
             continue;
         }
-        let dry = rand() * 0.54 + 0.22;
-        let tint = Vec3::new(0.09, 0.19, 0.035).lerp(Vec3::new(0.38, 0.32, 0.09), dry);
+        let dry = (0.32 + noise(x * 0.15, z * 0.15) * 0.52 + rand() * 0.2).clamp(0., 1.);
+        let tint = Vec3::new(0.046, 0.103, 0.021).lerp(Vec3::new(0.23, 0.185, 0.065), dry);
         for _ in 0..4 {
             let angle = rand() * 6.283185;
             let d = Vec3::new(angle.cos(), 0., angle.sin());
             let base = Vec3::new(x, h - 0.044, z) + d * 0.09;
-            let w = Vec3::new(-d.z, 0., d.x) * 0.021;
-            let len = 0.18 + rand() * 0.27 + patch * 0.1;
+            let w = Vec3::new(-d.z, 0., d.x) * 0.012;
+            let len = 0.16 + rand() * 0.24 + patch * 0.1;
             let i = pos.len() as u32;
             indices.extend([i, i + 1, i + 2]);
             for (pt, t) in [
@@ -240,6 +286,7 @@ fn build(k: IVec2) -> Tile {
 pub fn update(
     mut c: Commands,
     mut map: ResMut<Map>,
+    mut session: ResMut<Session>,
     pines: Res<Pines>,
     blades: Res<Blades>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -271,6 +318,7 @@ pub fn update(
             if near(*k) {
                 return true;
             }
+            let _ = writeln!(session.file, "unload {k:?}");
             for e in &tile.entities {
                 c.entity(*e).despawn();
             }
@@ -324,18 +372,43 @@ pub fn update(
                 .id(),
             );
         }
-        for (i, mesh) in tile.trees {
+        for (i, mut mesh) in tile.trees {
+            let center = (k.as_vec2() + Vec2::splat(0.5)) * SIZE;
+            let origin = Vec3::new(center.x, 0., center.y);
+            mesh.translate_by(Vec3::new(-30., 0., -30.) - origin);
             let mut tree = c.spawn((
                 Name::new(format!("Pines {k:?}")),
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(pines.0[i].clone()),
-                Transform::from_xyz(-30., 0., -30.),
+                Transform::from_translation(origin),
             ));
+            if cfg!(feature = "firstone") {
+                use bevy::camera::visibility::VisibilityRange;
+                tree.insert(if i == 4 {
+                    VisibilityRange {
+                        start_margin: 60.0..60.0,
+                        end_margin: 150.0..150.0,
+                        use_aabb: false,
+                    }
+                } else {
+                    VisibilityRange {
+                        start_margin: 0.0..0.0,
+                        end_margin: 60.0..60.0,
+                        use_aabb: false,
+                    }
+                });
+            }
             if i != 0 {
                 tree.insert(NotShadowCaster);
             }
             entities.push(tree.id());
         }
+        let _ = writeln!(
+            session.file,
+            "load {k:?} seed={} entities={entities:?} trees={:?}",
+            seed(k),
+            tile.spots
+        );
         map.active.insert(
             k,
             Loaded {

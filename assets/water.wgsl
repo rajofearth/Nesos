@@ -3,6 +3,7 @@
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var mirror_map:texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var mirror_map_sampler:sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> lighting: vec4<f32>;
 fn hash(p: vec2<f32>) -> f32 {
     let a = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
     let b = a + dot(a, a.yzx + 33.33);
@@ -46,7 +47,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let r = reflect(-v, normal);
     let facing = clamp(dot(v, normal), 0.0, 1.0);
     let fresnel = 0.021 + 0.979*pow(1.0-facing, 5.0);
-    let sun = normalize(vec3(-0.6, 0.45, -0.75));
+    let sun = lighting.xyz;
     let alignment = clamp(dot(r, sun), 0.0, 1.0);
     let warmth = vec3(1.0, 0.83, 0.57);
     let haze = vec3(0.59, 0.70, 0.78);

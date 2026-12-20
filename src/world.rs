@@ -39,6 +39,17 @@ pub fn height(x: f32, z: f32) -> f32 {
     home * (1. - mix) + wild * mix
 }
 pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
+    #[cfg(feature = "firstone")]
+    let path = match path {
+        "coast_sand_rocks_02.png" => "embedded://nesos/firstone/gravel.png",
+        "forest_ground_04.png" => "embedded://nesos/firstone/soil.png",
+        "rock_face_03.png" | "rocky_terrain_02.png" => "embedded://nesos/firstone/rock.png",
+        "needles.png" | "forest_leaves_03.png" => "embedded://nesos/firstone/heather.png",
+        "mossy_rock.png" => "embedded://nesos/firstone/moss.png",
+        "grass_ground.png" => "embedded://nesos/firstone/turf.png",
+        "bark_brown_02.png" => "embedded://nesos/firstone/bark.png",
+        _ => path,
+    };
     assets.load_with_settings(path, |s: &mut ImageLoaderSettings| {
         s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,

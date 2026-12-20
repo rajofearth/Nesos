@@ -61,16 +61,26 @@ pub fn update(
     let mut uv = vec![];
     let mut colors = vec![];
     let mut idx = vec![];
+    let mut normals = Vec::new();
     let mut ribbon =
         |p: Vec3, d: Vec3, w: f32, h: f32, bend: f32, color: Vec3, top: f32, stem: f32| {
             let side = Vec3::new(-d.z, 0., d.x) * w;
             let i = pos.len() as u32;
             for (t, width, light) in [(0., 1., 0.23), (0.58, 0.78, 0.86), (1., top, 1.34)] {
-                let pt = p + Vec3::Y * h * t + d * bend * t * t;
+                // Cubic control points keep the root upright and turn the tip outward.
+                let u = 1. - t;
+                let rise = 1.2 * u * u * t + 2.58 * u * t * t + t * t * t;
+                let lean = 1.05 * u * t * t + t * t * t;
+                let pt = p + Vec3::Y * h * rise + d * bend * lean;
                 for s in [-1., 1.] {
                     pos.push((pt + side * width * s).to_array());
+                    normals.push(
+                        (Vec3::Y + d * (0.48 + t * 0.38) + side.normalize_or_zero() * s * 0.32)
+                            .normalize()
+                            .to_array(),
+                    );
                     // Petals inherit the bending weight at the stem tip.
-                    uv.push(if stem > 0. { [1., stem] } else { [t, h] });
+                    uv.push(if stem > 0. { [1., stem] } else { [t, -s * h] });
                     colors.push((color * light).extend(1.).to_array());
                 }
             }
@@ -89,10 +99,10 @@ pub fn update(
                 i + 5,
             ]);
         };
-    for _ in 0..570 {
+    for _ in 0..860 {
         let Vec2 { x, y: z } = o + Vec2::new(r(), r()) * CELL;
         let y = height(x, z);
-        let patch = noise(x * 0.44, z * 0.44);
+        let patch = noise(x * 0.36, z * 0.36) * 0.68 + noise(x * 1.7, z * 1.7) * 0.32;
         let bank = y < 0.34;
         let home = x.abs().max(z.abs()) < 25.;
         if y < 0.012
@@ -112,12 +122,12 @@ pub fn update(
         let tint = if bank {
             Vec3::new(0.102, 0.225, 0.049)
         } else {
-            Vec3::new(0.076, 0.174, 0.024).lerp(Vec3::new(0.39, 0.325, 0.077), dry)
+            Vec3::new(0.052, 0.125, 0.026).lerp(Vec3::new(0.245, 0.205, 0.064), dry)
         };
         let len = if bank {
             0.47 + r() * 0.52
         } else {
-            0.19 + r() * 0.28 + patch * 0.12
+            0.21 + r() * 0.26 + patch * 0.19
         };
         let flower = !bank && noise(x * 0.28 + 60., z * 0.28) > 0.04 && r() < 0.24;
         for _ in 0..6 {
@@ -126,7 +136,7 @@ pub fn update(
             ribbon(
                 root + d * r() * 0.12,
                 d,
-                0.006 + r() * 0.006,
+                0.004 + r() * 0.005,
                 len * (0.55 + r() * 0.56),
                 len * r() * 0.72,
                 tint * (0.66 + r() * 0.49),
@@ -153,7 +163,7 @@ pub fn update(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0f32, 1., 0.]; pos.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)

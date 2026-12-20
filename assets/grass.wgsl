@@ -25,7 +25,7 @@ fn vertex(v:Vertex)->VertexOutput{
  }
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
- out.world_normal=v.normal;
+ out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),v.normal,strength<0.);
  out.color=v.color;
  out.uv=v.uv;
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX

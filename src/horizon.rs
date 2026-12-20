@@ -4,7 +4,7 @@ use bevy::{
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct Sky {
     #[uniform(0)]
-    intensity: f32,
+    pub lighting: Vec4,
 }
 impl Material for Sky {
     fn fragment_shader() -> ShaderRef {
@@ -25,7 +25,7 @@ pub fn spawn(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         crate::stream::Follow,
         Name::new("Sky"),
         Mesh3d(meshes.add(Sphere::new(500.).mesh().uv(48, 24))),
-        MeshMaterial3d(mats.add(Sky { intensity: 1. })),
+        MeshMaterial3d(mats.add(Sky { lighting: Vec4::Y })),
         NotShadowCaster,
     ));
 }

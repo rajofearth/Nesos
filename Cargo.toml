@@ -1,6 +1,6 @@
 [package]
 name = "nesos"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -8,3 +8,4 @@ bevy = "0.17.3"
 
 [features]
 portable = []
+firstone = []

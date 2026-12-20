@@ -1,10 +1,22 @@
-# Nēsos | Upper Reach
+# Nēsos 0.3.0 · Daylight
 
-[Download the settings build for Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/upper-reach-settings/Nesos-Settings-ARM64.exe)
+[Windows x64](https://github.com/rajofearth/Nesos/releases/download/v0.3.0/Nesos-0.3.0-x64.exe) · [Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.3.0/Nesos-0.3.0-ARM64.exe) · [Release notes and test route](docs/releases/v0.3.0.md)
 
-Esc opens the pause menu. Choose Settings and click a row to change it. Esc goes back. Hold left Alt to show a clickable Pause button. [Controls, forest profiling and sources](docs/forest-study.md) | [Firstone notes](docs/upper-reach.md)
+Use x64 on Intel and AMD Windows PCs, including those with NVIDIA GPUs. Use ARM64 on Snapdragon. Both require Vulkan. Each standalone executable extracts the same assets to %LOCALAPPDATA%/Nesos/0.3.0.
 
-![Settings](docs/settings.png)
+WASD walks, Shift sprints and the mouse looks around. Esc opens Settings through the pause menu. F1 cycles the HUD, F2 visits the grove, F3 returns home, F4 switches window size and F5 visits the bend. The game captures its own window automatically and writes a ZIP to %LOCALAPPDATA%/Nesos/logs when you quit normally.
+
+![Upper river in the 0.3.0 build](docs/daylight-bend.png)
+
+[Forest slope](docs/daylight-slope.png) · [Outer forest at sunset](docs/daylight-wild.png) · [Settings](docs/daylight-settings.png) · [Video and terrain notebook](docs/rendering-study.md)
+
+## Build and test
+
+The published binaries use the firstone feature. For matching builds, follow the [local art import steps](docs/rendering-study.md#building-with-firstone). For the procedural fallback, use the command below.
+
+Run cargo build --locked --release --features portable --target x86_64-pc-windows-msvc or use aarch64-pc-windows-msvc for ARM64. The portable executable accepts --smoke with --wild, --slope, --menu, --reach or --roam. Add --noon, --sunset or --ultra for comparisons.
+
+[Forest profiling](docs/forest-study.md) · [Firstone study](docs/upper-reach.md)
 
 ## Earlier builds
 

@@ -19,6 +19,7 @@ pub fn install() -> io::Result<String> {
             "assets/forest_ground_04.png",
             include_bytes!("../assets/forest_ground_04.png"),
         ),
+        ("assets/soil.wgsl", include_bytes!("../assets/soil.wgsl")),
         ("assets/sky.wgsl", include_bytes!("../assets/sky.wgsl")),
         ("assets/grass.wgsl", include_bytes!("../assets/grass.wgsl")),
         (
@@ -77,7 +78,25 @@ pub fn install() -> io::Result<String> {
             "assets/rocks/fern_02/textures/fern_02_nor_gl_1k.png",
             include_bytes!("../assets/rocks/fern_02/textures/fern_02_nor_gl_1k.png"),
         ),
-        ("assets/surf.ogg", include_bytes!("../assets/surf.ogg")),
+        ("assets/brook.ogg", include_bytes!("../assets/brook.ogg")),
+        ("assets/canopy.ogg", include_bytes!("../assets/canopy.ogg")),
+        ("assets/breeze.ogg", include_bytes!("../assets/breeze.ogg")),
+        (
+            "assets/rocky_terrain_02.png",
+            include_bytes!("../assets/rocky_terrain_02.png"),
+        ),
+        (
+            "assets/grass_ground.png",
+            include_bytes!("../assets/grass_ground.png"),
+        ),
+        (
+            "assets/forest_leaves_03.png",
+            include_bytes!("../assets/forest_leaves_03.png"),
+        ),
+        (
+            "assets/mossy_rock.png",
+            include_bytes!("../assets/mossy_rock.png"),
+        ),
         ("assets/water.wgsl", include_bytes!("../assets/water.wgsl")),
     ];
     for &(name, data) in files {
