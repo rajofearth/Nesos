@@ -1,6 +1,8 @@
 #import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 
+@group(#{MATERIAL_BIND_GROUP}) @binding(1) var panorama:texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(2) var panorama_sampler:sampler;
 fn hash(p: vec2<f32>) -> f32 {
     let a = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
     let b = a + dot(a, a.yzx + 33.33);
@@ -65,7 +67,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let blur = 0.018 + 0.08*min(1.0, footprint);
     let cover = max(canopy(trees, r.y, blur), canopy(trees*0.79+8.0, r.y, blur));
     let bank = mix(max(0.0, -r.z), 1.0, inland) * (1.0-smoothstep(235.0, 300.0, length(p)));
-    let reflection = mix(sky, vec3(0.024, 0.046, 0.035), cover*bank*0.96);
+    let horizon=textureSample(panorama,panorama_sampler,vec2(0.5+bearing/6.283185,0.49-asin(clamp(r.y,-1.,1.))/3.14159)).rgb;
+    let reflection = mix(horizon*vec3(0.58,0.72,0.84),vec3(0.016,0.033,0.022),cover*bank*0.55);
     let body = mix(vec3(0.008, 0.070, 0.085), vec3(0.027, 0.066, 0.048), inland);
     let sparkle = 3.2*pow(alignment, 1450.0) + 0.16*pow(alignment, 130.0);
     let color = mix(body, reflection, fresnel) + warmth*sparkle*(1.0-0.85*cover*bank);

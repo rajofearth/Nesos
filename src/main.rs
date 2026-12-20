@@ -1,4 +1,5 @@
 mod forest;
+mod meadow;
 mod metrics;
 mod world;
 use bevy::{
@@ -18,6 +19,9 @@ use std::io::Write;
 struct Water {
     #[uniform(0)]
     _scale: f32,
+    #[texture(1)]
+    #[sampler(2)]
+    panorama: Handle<Image>,
 }
 impl Material for Water {
     fn fragment_shader() -> ShaderRef {
@@ -56,7 +60,7 @@ fn main() {
         })
         .insert_resource(ClearColor(Color::srgb(0.74, 0.82, 0.86)))
         .insert_resource(AmbientLight {
-            brightness: 380.,
+            brightness: 610.,
             color: Color::srgb(0.82, 0.90, 1.),
             ..default()
         })
@@ -75,7 +79,7 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Nēsos  /  South shore".into(),
+                        title: "Nēsos  /  River meadow".into(),
                         resolution: bevy::window::WindowResolution::new(1920, 1200)
                             .with_scale_factor_override(1.),
                         ..default()
@@ -83,9 +87,10 @@ fn main() {
                     ..default()
                 }),
             MaterialPlugin::<Water>::default(),
+            MaterialPlugin::<meadow::Grass>::default(),
         ))
-        .add_systems(Startup, setup)
-        .add_systems(Update, (walk, mix_surf, report).chain())
+        .add_systems(Startup, (setup, meadow::plant))
+        .add_systems(Update, (walk, mix_surf, report, toggle_hud).chain())
         .run();
 }
 fn setup(
@@ -97,25 +102,31 @@ fn setup(
     mut session: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    sky(&mut commands, &mut meshes, &mut mats);
+    meadow::sky(&mut commands, &mut meshes, &mut mats, &assets);
+    commands.spawn((
+        bevy::light::FogVolume {
+            density_factor: 0.019,
+            scattering: 0.32,
+            absorption: 0.14,
+            ..default()
+        },
+        Transform::from_xyz(0., 5., 0.).with_scale(Vec3::new(58., 15., 58.)),
+    ));
     world::spawn(&mut commands, &mut meshes, &mut mats, &assets);
     session.trees = forest::spawn(&mut commands, &mut meshes, &mut mats, &assets);
     commands.spawn((
         Name::new("Sea and river"),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(3200., 3200.))),
-        MeshMaterial3d(water.add(Water { _scale: 1. })),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(60., 60.))),
+        MeshMaterial3d(water.add(Water {
+            _scale: 1.,
+            panorama: assets.load("mist.png"),
+        })),
         NotShadowCaster,
     ));
     commands.spawn((
-        Name::new("Driftwood"),
-        Mesh3d(meshes.add(Cuboid::new(0.55, 0.11, 2.2))),
-        MeshMaterial3d(mats.add(Color::srgb(0.35, 0.21, 0.12))),
-        Transform::from_xyz(-1., world::height(-1., 218.).max(0.) + 0.08, 218.)
-            .with_rotation(Quat::from_rotation_y(0.55)),
-    ));
-    commands.spawn((
+        bevy::light::VolumetricLight,
         DirectionalLight {
-            illuminance: 11500.,
+            illuminance: 9200.,
             shadows_enabled: true,
             color: Color::srgb(1., 0.88, 0.7),
             ..default()
@@ -127,27 +138,42 @@ fn setup(
             ..default()
         }
         .build(),
-        Transform::from_xyz(-60., 45., -75.).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(18., 32., -75.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         Camera3d::default(),
+        bevy::render::view::Hdr,
+        bevy::light::VolumetricFog {
+            step_count: 40,
+            ambient_intensity: 0.16,
+            ..default()
+        },
+        bevy::post_process::bloom::Bloom {
+            intensity: 0.10,
+            ..bevy::post_process::bloom::Bloom::NATURAL
+        },
         bevy::render::view::NoIndirectDrawing,
         Projection::Perspective(PerspectiveProjection {
             far: 2600.,
             ..default()
         }),
-        Msaa::Off,
-        Transform::from_xyz(0., world::height(0., 220.).max(0.) + 1.65, 220.)
-            .with_rotation(Quat::from_euler(EulerRot::YXZ, -0.29, -0.04, 0.)),
+        Msaa::Sample4,
+        Transform::from_xyz(-7., world::height(-7., 17.).max(0.) + 1.18, 17.)
+            .with_rotation(Quat::from_euler(EulerRot::YXZ, -0.66, -0.114, 0.)),
         DistanceFog {
-            color: Color::linear_rgb(6.0, 7.4, 8.4),
+            color: Color::linear_rgb(0.61, 0.72, 0.8),
             directional_light_color: Color::srgba(1., 0.86, 0.64, 0.55),
             directional_light_exponent: 12.,
-            falloff: FogFalloff::Exponential { density: 0.0035 },
+            falloff: FogFalloff::Exponential { density: 0.034 },
         },
     ));
     commands.spawn((
-        Text::new("NĒSOS   /   SOUTH SHORE"),
+        if session.smoke {
+            Visibility::Hidden
+        } else {
+            Visibility::Visible
+        },
+        Text::new("NĒSOS   /   RIVER MEADOW"),
         TextFont {
             font_size: 16.,
             ..default()
@@ -171,7 +197,7 @@ fn setup(
     ));
     let _ = writeln!(
         session.file,
-        "start water.wgsl surf.ogg loop requested | MSAA off | shadows 2 cascades 72m | fog exp 0.0035"
+        "start water.wgsl surf.ogg loop requested | MSAA 4x | shadows 2 cascades 72m | fog exp 0.034"
     );
 }
 fn walk(
@@ -211,8 +237,8 @@ fn walk(
         3.4
     };
     let mut p = cam.translation + Quat::from_rotation_y(yaw) * dir * speed * time.delta_secs();
-    p.x = p.x.clamp(-250., 250.);
-    p.z = p.z.clamp(-250., 250.);
+    p.x = p.x.clamp(-25., 25.);
+    p.z = p.z.clamp(-25., 25.);
     for &(x, z) in &trunks.0 {
         let delta = Vec2::new(p.x - x, p.z - z);
         if delta.length_squared() < 0.55 * 0.55 {
@@ -223,13 +249,13 @@ fn walk(
     }
     let h = world::height(p.x, p.z);
     if h >= -0.65 || h > world::height(cam.translation.x, cam.translation.z) {
-        p.y = h + 1.65;
+        p.y = h + 1.18;
         cam.translation = p;
     }
 }
 fn mix_surf(cam: Single<&Transform, With<Camera3d>>, mut sinks: Query<&mut AudioSink>) {
     let p = cam.translation;
-    let shore = ((p.z - 135.) / 85.).clamp(0., 1.);
+    let shore = (1. - (p.x - world::river(p.z)).abs() / 22.).clamp(0., 1.);
     let gain = shore * shore * (3. - 2. * shore);
     for mut sink in &mut sinks {
         sink.set_volume(bevy::audio::Volume::Linear(gain));
@@ -324,59 +350,29 @@ fn report(
 mod tests {
     use super::*;
     #[test]
-    fn shore_is_dry_and_walkable() {
-        let h = world::height(0., 220.);
-        assert!(h > 0.0, "spawn height {h}");
-        for i in 1..=8 {
-            assert!((world::height(0., 220. - i as f32 * 0.25) - h).abs() < 1.5);
+    fn meadow_bounds() {
+        assert!(world::height(-7., 17.) > 0.);
+        for z in -25..=25 {
+            for x in -25..=25 {
+                assert!(world::height(x as f32, z as f32).is_finite());
+            }
         }
     }
     #[test]
-    fn map_has_finite_land_and_water() {
-        let mut land = 0;
-        for x in (-250..=250).step_by(5) {
-            for z in (-250..=250).step_by(5) {
-                let h = world::height(x as f32, z as f32);
-                assert!(h.is_finite());
-                if h > 0. {
-                    land += 1;
-                }
-            }
+    fn river_channel() {
+        for i in -12..=20 {
+            let z = i as f32;
+            assert!(world::height(world::river(z), z) < 0.);
         }
-        assert!(land > 1000 && land < 10201);
     }
 }
 
-fn sky(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>) {
-    let mut mesh = Sphere::new(1700.).mesh().uv(128, 64);
-    let positions = mesh
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .unwrap()
-        .as_float3()
-        .unwrap();
-    let sun = Vec3::new(-60., 45., -75.).normalize();
-    let colors: Vec<[f32; 4]> = positions
-        .iter()
-        .map(|p| {
-            let d = Vec3::from_array(*p).normalize();
-            let horizon = Vec3::new(0.59, 0.70, 0.78);
-            let blue = Vec3::new(0.055, 0.195, 0.38);
-            let light = d.dot(sun).max(0.);
-            let rgb = horizon.lerp(blue, d.y.max(0.).sqrt())
-                + Vec3::new(1., 0.78, 0.46) * (0.38 * light.powi(12) + 2.0 * light.powi(900));
-            rgb.extend(1.).to_array()
-        })
-        .collect();
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    commands.spawn((
-        Name::new("Morning sky"),
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(mats.add(StandardMaterial {
-            unlit: true,
-            fog_enabled: false,
-            cull_mode: None,
-            ..default()
-        })),
-        NotShadowCaster,
-    ));
+fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Single<&mut Visibility, With<Text>>) {
+    if keys.just_pressed(KeyCode::F1) {
+        **hud = if **hud == Visibility::Hidden {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
 }

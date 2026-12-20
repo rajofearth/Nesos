@@ -6,9 +6,9 @@ use bevy::{
     render::render_resource::PrimitiveTopology,
 };
 pub fn river(z: f32) -> f32 {
-    12. + 14. * (z * 0.033 - 0.95).sin() + 7. * (z * 0.067).sin()
+    3.7 * (z * 0.22).sin() + 1.4 * (z * 0.38).sin()
 }
-fn noise(x: f32, z: f32) -> f32 {
+pub fn noise(x: f32, z: f32) -> f32 {
     let f = |a: i32, b: i32| {
         let mut n = (a as u32).wrapping_mul(374761393) ^ (b as u32).wrapping_mul(668265263);
         n = (n ^ (n >> 13)).wrapping_mul(1274126177);
@@ -21,19 +21,11 @@ fn noise(x: f32, z: f32) -> f32 {
         + (f(i, j + 1) * (1. - u) + f(i + 1, j + 1) * u) * v
 }
 pub fn height(x: f32, z: f32) -> f32 {
-    let d = (x - river(z)).abs();
-    let r = (x * x + z * z).sqrt();
-    let coast = (239. - r + noise(x * 0.03, z * 0.03) * 6.) * 0.115;
-    let bank = (d - 7.5 + noise(x * 0.19, z * 0.19) * 1.45) * 0.37;
-    let relief = 0.65 * noise(x * 0.09, z * 0.09)
-        + 3. * noise(x * 0.03, z * 0.03)
-        + 0.12 * noise(x * 0.58, z * 0.58);
-    let hills = 3.8 + relief + (d - 24.).max(0.) * (0.13 + 0.09 * noise(x * 0.012, z * 0.012));
-    let beach = coast.min(bank).min(hills) + noise(x * 0.36, z * 0.36) * 0.11;
-    let ridge = ((-z - 91.) * 0.84).clamp(0., 46.) + (x.abs() - 95.).max(0.) * 0.4;
-    let rock = (ridge - 6. + noise(x * 0.032, z * 0.032) * 7.).max(0.)
-        * (1. + noise(x * 0.065, z * 0.065) * 0.22);
-    (beach + rock * ((250. - r) / 40.).clamp(0., 1.) * ((d - 9.) / 14.).clamp(0., 1.)).max(-6.)
+    let d = (x - river(z)).abs() - 3.45 + noise(x * 0.55, z * 0.55) * 0.56;
+    let bank = d * 0.31 + noise(x * 1.7, z * 1.7) * 0.045;
+    let hill = (d - 4.).max(0.) * (0.17 + 0.11 * noise(x * 0.09, z * 0.09));
+    let rise = ((-z - 13.) * 0.36).max(0.);
+    bank.min(0.83 + hill + 0.33 * noise(x * 0.29, z * 0.29) + 0.09 * noise(x * 1.2, z * 1.2)) + rise
 }
 pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     assets.load_with_settings(path, |s: &mut ImageLoaderSettings| {
@@ -43,16 +35,6 @@ pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
             ..default()
         })
     })
-}
-fn mountain(x: f32, z: f32) -> f32 {
-    let r = x.hypot(z);
-    let mut a = 0.;
-    let mut f = 0.003;
-    for _ in 0..7 {
-        a += (1. - noise(x * f, z * f).abs()) * 0.36 / f;
-        f *= 2.07;
-    }
-    ((r - 285.) * 0.48).clamp(0., 175.) * (0.28 + a / 175.) - 15. - (z + 50.).max(0.) * 0.7
 }
 pub fn spawn(
     c: &mut Commands,
@@ -72,19 +54,14 @@ pub fn spawn(
             ..default()
         })
     });
-    for tile in 0..17 {
-        let far = tile == 16;
-        let (n, step, ox, oz) = if far {
-            (360usize, 6., -1080., -1080.)
-        } else {
-            (
-                160,
-                0.8,
-                (tile % 4) as f32 * 128. - 256.,
-                (tile / 4) as f32 * 128. - 256.,
-            )
-        };
-        let sample = if far { mountain } else { height };
+    for tile in 0..16 {
+        let (n, step, ox, oz) = (
+            144usize,
+            0.1,
+            (tile % 4) as f32 * 14.4 - 28.8,
+            (tile / 4) as f32 * 14.4 - 28.8,
+        );
+        let sample = height;
         let mut pos = Vec::new();
         let mut normals = Vec::new();
         let mut uv = Vec::new();
@@ -103,24 +80,22 @@ pub fn spawn(
                 .normalize();
                 pos.push([x, y, z]);
                 normals.push(normal.to_array());
-                let size = if far { 46. } else { 4. };
+                let size = 2.4;
                 uv.push([(x + y * 0.34) / size, (z + y * 0.65) / size]);
                 let v =
                     (0.72 + 0.23 * noise(x * 0.11, z * 0.11) + 0.14 * noise(x * 0.43, z * 0.43))
                         * if y < 0.25 { 0.45 } else { 1. };
-                colors.push(if far {
-                    [v * 0.45, v * 0.56, v * 0.68, 1.]
-                } else if y > 0.85 && y < 16. {
-                    [v * 0.58, v * 0.86, v * 0.48, 1.]
+                colors.push(if y > 0.22 {
+                    [v * 0.41, v * 0.62, v * 0.22, 1.]
                 } else {
-                    [v, v, v * 0.93, 1.]
+                    [v * 0.55, v * 0.59, v * 0.56, 1.]
                 });
                 if i < n && j < n {
                     let k = (j * (n + 1) + i) as u32;
                     let l = k + n as u32 + 1;
-                    let g = if far || normal.y < 0.72 || y > 19. {
+                    let g = if normal.y < 0.72 || y > 19. {
                         2
-                    } else if y < 0.74 + 0.27 * noise(x * 0.3, z * 0.3) {
+                    } else if y < 0.23 + 0.1 * noise(x * 0.3, z * 0.3) {
                         0
                     } else {
                         1
@@ -149,36 +124,46 @@ pub fn spawn(
             ));
         }
     }
-    for i in 0..65 {
-        let z = 218. - (i as f32 * 13.75) % 370.;
-        let x =
-            river(z) + if i % 2 == 0 { 1. } else { -1. } * (6.5 + (i as f32 * 1.53).sin() * 2.4);
+
+    for i in 0..124 {
+        let t = i as f32;
+        let z = 21. - (t * 1.567) % 42.;
+        let side = if i % 2 == 0 { 1. } else { -1. };
+        let x = river(z) + side * (3.5 + (t * 4.42).sin() * 0.76);
         let h = height(x, z);
-        let scale = 0.6 + (i as f32 * 42.).sin().abs() * 1.6;
+        let size = 0.075 + 0.47 * (t * 1.87).sin().abs().powi(6);
         c.spawn((
             SceneRoot(assets.load("rocks/boulder_01/boulder_01.gltf#Scene0")),
-            Transform::from_xyz(x, h - 0.17, z)
-                .with_scale(Vec3::splat(scale))
-                .with_rotation(Quat::from_rotation_y(i as f32 * 2.4)),
+            Transform::from_xyz(x, h - size * 0.24, z)
+                .with_scale(Vec3::new(size * 1.5, size * 0.78, size))
+                .with_rotation(Quat::from_rotation_y(t * 1.8)),
         ));
     }
-    for i in 0..42 {
-        let z = 219. - (i as f32 * 1.47);
-        let x = (i as f32 * 54.56).sin() * 35.;
-        let y = height(x, z);
-        if y < 1.2 {
-            continue;
-        }
-        let path = if i == 12 {
-            "rocks/fir_sapling/fir_sapling.gltf#Scene0"
-        } else {
-            "rocks/fern_02/fern_02.gltf#Scene0"
-        };
+    for (x, z, size) in [
+        (-7.7, 13.4, 0.74),
+        (-6.9, 13.5, 0.41),
+        (7., 6., 1.3),
+        (6., 6.2, 0.8),
+        (-9., 2., 2.4),
+        (-8., 3., 1.1),
+        (2., -8., 1.9),
+    ] {
         c.spawn((
-            SceneRoot(assets.load(path)),
-            Transform::from_xyz(x, y - 0.06, z)
-                .with_rotation(Quat::from_rotation_y(i as f32))
-                .with_scale(Vec3::splat(1.4)),
+            SceneRoot(assets.load("rocks/boulder_01/boulder_01.gltf#Scene0")),
+            Transform::from_xyz(x, height(x, z) - size * 0.27, z)
+                .with_scale(Vec3::splat(size))
+                .with_rotation(Quat::from_rotation_y(z)),
+        ));
+    }
+    for i in 0..40 {
+        let z = 18. - (i as f32 * 2.64) % 38.;
+        let x = river(z)
+            + if i % 2 == 0 { 1. } else { -1. } * (5.3 + 2.4 * (i as f32 * 1.16).sin().abs());
+        c.spawn((
+            SceneRoot(assets.load("rocks/fern_02/fern_02.gltf#Scene0")),
+            Transform::from_xyz(x, height(x, z) - 0.04, z)
+                .with_rotation(Quat::from_rotation_y(z))
+                .with_scale(Vec3::splat(0.85)),
         ));
     }
 }

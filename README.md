@@ -1,34 +1,27 @@
-# Nēsos
+# Nēsos · River Meadow
 
-A first-person exploration and building game for Windows ARM64. [Νῆσος](https://atlas.perseus.tufts.edu/dictionaries/entry/urn%3Acite2%3Ascaife-viewer%3Adictionaries.v1%3Alsj-n70768/) means island in ancient Greek.
+A 50 × 50 metre walkable lighting and vegetation study for Windows ARM64. The [500 m island](https://github.com/rajofearth/Nesos/tree/66d5443) stays on main.
 
-The first experiment is a 500 × 500 m coastal forest. Walk inland from the wreckage and follow the water. The full game should make you want to live here long before you feel safe here.
+![River meadow in-engine capture](docs/river-meadow.png)
 
-## Run on Windows
+## Walk the bank
 
-Install Rust, Visual Studio C++ ARM64 build tools and the Windows SDK. From the repository root in PowerShell run
+Use PowerShell from the project folder with Rust, the Windows SDK and Visual Studio ARM64 C++ tools installed.
 
 ~~~powershell
 rustup target add aarch64-pc-windows-msvc
-$env:WGPU_BACKEND = "vulkan"
-cargo run --locked --target aarch64-pc-windows-msvc --release
+.\play.ps1
 ~~~
 
-For a quicker development build run `.\play.ps1`, or `.\play.ps1 -Smoke` for an unattended launch check. Use WASD to walk, either Shift to sprint, the mouse to look and Esc to quit. Add `-- --smoke` to capture the opening view and exit automatically. Keep assets beside the working project when running through Cargo. Logs stay local.
+WASD moves, Shift sprints, the mouse looks around, F1 hides the diagnostics, and Esc exits. Use .\play.ps1 -Smoke for a clean capture, .\verify.ps1 for tests and a capture, or .\play.ps1 -Release for an optimized build. The game requests 1920 × 1200. Check actual window dimensions in logs/.
 
-## Field notes
+## What to look for
 
-- [Opening](docs/opening.md)
-- [World, art direction and the original reference images](docs/world.md)
-- [Rendering plan, hardware budget and measurement](docs/engineering.md)
-- [Tools and research links](docs/resources.md)
+Start on the low western bank. Watch a gust cross the sunlit grass, then move toward the water and look back through the shade. The river should stay legible against the wet stones. The trees nearest the player should be darker and sharper than the distant pines.
 
-This is an early procedural prototype. Building, people, wildlife, the mimic, weather, a full day cycle and the arrival sequence are future milestones. No survival stats are decided. The images below are targets supplied by the creator.
+Grass grows in patches tied to moisture and ground noise. Each blade bends from a fixed root, changes colour along its length and reacts to the camera. A shared wind field moves the tips. Individual blades receive light and shadows but do not cast shadows. The camera sits 1.18 metres above the ground for this study.
 
-![Target forest at sunrise](docs/references/valley.png)
+The banks and near trees are geometry. The distant forest uses a panorama. Water samples that panorama with distorted normals and a canopy approximation, so it cannot mirror individual nearby trees. The surf loop is still placeholder audio. This branch tests visual quality before performance tuning.
 
-## Prototype capture
-
-![Native ARM64 debug capture](docs/shoreline-prototype.png)
-
-This is the rendered shoreline, separate from the reference above. The stationary Vulkan debug run measured about 6 FPS at 1920 × 1200 on the X1-45 with 1,458 trees generated. No sustained release benchmark yet. Run .\verify.ps1 for terrain tests and an automated capture.
+[Original references](docs/world.md) · [Asset sources](docs/resources.md) · [Island engineering goals](docs/engineering.md) · [Opening](docs/opening.md)
+The accompanying stationary ARM64 debug capture measured 5 FPS at 1920 × 1129 on Adreno X1-45 with 148 trees, 4× MSAA and 40 volumetric steps. Both terrain tests and the capture check passed. Vulkan validation still reports SPIR-V memory semantics warnings. No release benchmark yet.
