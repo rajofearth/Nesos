@@ -1,4 +1,11 @@
 mod forest;
+mod horizon;
+use bevy::camera::visibility::RenderLayers;
+#[derive(Component)]
+struct Player;
+#[derive(Component)]
+struct Mirror;
+
 mod meadow;
 mod metrics;
 mod world;
@@ -21,7 +28,7 @@ struct Water {
     _scale: f32,
     #[texture(1)]
     #[sampler(2)]
-    panorama: Handle<Image>,
+    reflection: Handle<Image>,
 }
 impl Material for Water {
     fn fragment_shader() -> ShaderRef {
@@ -58,6 +65,7 @@ fn main() {
             samples: 0,
             smoke,
         })
+        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1024 })
         .insert_resource(ClearColor(Color::srgb(0.74, 0.82, 0.86)))
         .insert_resource(AmbientLight {
             brightness: 610.,
@@ -89,20 +97,30 @@ fn main() {
             MaterialPlugin::<Water>::default(),
             MaterialPlugin::<meadow::Grass>::default(),
         ))
+        .add_systems(
+            Update,
+            profile.run_if(|| std::env::args().any(|a| a == "--profile")),
+        )
         .add_systems(Startup, (setup, meadow::plant))
-        .add_systems(Update, (walk, mix_surf, report, toggle_hud).chain())
+        .add_systems(
+            Update,
+            (walk, sync_mirror, mix_surf, report, toggle_hud).chain(),
+        )
         .run();
 }
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    win: Single<&Window>,
+    mut images: ResMut<Assets<Image>>,
+    mut wind: ResMut<Assets<meadow::Grass>>,
     mut water: ResMut<Assets<Water>>,
     assets: Res<AssetServer>,
     mut session: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    meadow::sky(&mut commands, &mut meshes, &mut mats, &assets);
+    horizon::spawn(&mut commands, &mut meshes, &mut mats);
     commands.spawn((
         bevy::light::FogVolume {
             density_factor: 0.019,
@@ -113,17 +131,40 @@ fn setup(
         Transform::from_xyz(0., 5., 0.).with_scale(Vec3::new(58., 15., 58.)),
     ));
     world::spawn(&mut commands, &mut meshes, &mut mats, &assets);
-    session.trees = forest::spawn(&mut commands, &mut meshes, &mut mats, &assets);
+    session.trees = forest::spawn(&mut commands, &mut meshes, &mut mats, &assets, &mut wind);
+    let reflection = images.add(Image::new_target_texture(
+        win.physical_width() / 4,
+        win.physical_height() / 4,
+        bevy::render::render_resource::TextureFormat::bevy_default(),
+    ));
     commands.spawn((
-        Name::new("Sea and river"),
+        Mirror,
+        Camera3d::default(),
+        Camera {
+            order: -1,
+            target: reflection.clone().into(),
+            ..default()
+        },
+        Msaa::Off,
+        bevy::render::view::NoIndirectDrawing,
+        DistanceFog {
+            color: Color::srgb(0.68, 0.76, 0.8),
+            falloff: FogFalloff::Exponential { density: 0.024 },
+            ..default()
+        },
+    ));
+    commands.spawn((
+        Name::new("River"),
+        RenderLayers::layer(1),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(60., 60.))),
         MeshMaterial3d(water.add(Water {
             _scale: 1.,
-            panorama: assets.load("mist.png"),
+            reflection,
         })),
         NotShadowCaster,
     ));
     commands.spawn((
+        RenderLayers::layer(0).with(1).with(2),
         bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 9200.,
@@ -133,18 +174,21 @@ fn setup(
         },
         CascadeShadowConfigBuilder {
             num_cascades: 2,
-            first_cascade_far_bound: 15.,
-            maximum_distance: 72.,
+            first_cascade_far_bound: 10.,
+            maximum_distance: 36.,
             ..default()
         }
         .build(),
-        Transform::from_xyz(18., 32., -75.).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(18., 21., -75.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
+        Player,
+        IsDefaultUiCamera,
+        RenderLayers::layer(0).with(1),
         Camera3d::default(),
         bevy::render::view::Hdr,
         bevy::light::VolumetricFog {
-            step_count: 40,
+            step_count: 9,
             ambient_intensity: 0.16,
             ..default()
         },
@@ -157,9 +201,8 @@ fn setup(
             far: 2600.,
             ..default()
         }),
-        Msaa::Sample4,
-        Transform::from_xyz(-7., world::height(-7., 17.).max(0.) + 1.18, 17.)
-            .with_rotation(Quat::from_euler(EulerRot::YXZ, -0.66, -0.114, 0.)),
+        Msaa::Off,
+        river_view(),
         DistanceFog {
             color: Color::linear_rgb(0.61, 0.72, 0.8),
             directional_light_color: Color::srgba(1., 0.86, 0.64, 0.55),
@@ -168,20 +211,16 @@ fn setup(
         },
     ));
     commands.spawn((
-        if session.smoke {
-            Visibility::Hidden
-        } else {
-            Visibility::Visible
-        },
+        Visibility::Visible,
         Text::new("NĒSOS   /   RIVER MEADOW"),
         TextFont {
-            font_size: 16.,
+            font_size: 15.,
             ..default()
         },
         Node {
             position_type: PositionType::Absolute,
             top: px(14),
-            left: px(14),
+            right: px(14),
             padding: UiRect::all(px(10)),
             ..default()
         },
@@ -197,7 +236,7 @@ fn setup(
     ));
     let _ = writeln!(
         session.file,
-        "start water.wgsl surf.ogg loop requested | MSAA 4x | shadows 2 cascades 72m | fog exp 0.034"
+        "start water.wgsl surf.ogg loop requested | MSAA off | shadows 2 cascades 36m | fog exp 0.034"
     );
 }
 fn walk(
@@ -205,13 +244,23 @@ fn walk(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
     time: Res<Time>,
-    mut cam: Single<&mut Transform, With<Camera3d>>,
+    mut cam: Single<&mut Transform, With<Player>>,
     win: Single<&Window>,
     session: Res<Session>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
+    }
+    if keys.just_pressed(KeyCode::F2)
+        || (session.smoke && session.samples == 17 && std::env::args().any(|a| a == "--grove"))
+    {
+        **cam = grove_view(&trunks);
+        return;
+    }
+    if keys.just_pressed(KeyCode::F3) {
+        **cam = river_view();
+        return;
     }
     if !win.focused || session.smoke {
         return;
@@ -249,11 +298,11 @@ fn walk(
     }
     let h = world::height(p.x, p.z);
     if h >= -0.65 || h > world::height(cam.translation.x, cam.translation.z) {
-        p.y = h + 1.18;
+        p.y = h + 1.18 + 0.38 * ((-p.x - 10.) / 4.).clamp(0., 1.);
         cam.translation = p;
     }
 }
-fn mix_surf(cam: Single<&Transform, With<Camera3d>>, mut sinks: Query<&mut AudioSink>) {
+fn mix_surf(cam: Single<&Transform, With<Player>>, mut sinks: Query<&mut AudioSink>) {
     let p = cam.translation;
     let shore = (1. - (p.x - world::river(p.z)).abs() / 22.).clamp(0., 1.);
     let gain = shore * shore * (3. - 2. * shore);
@@ -261,12 +310,35 @@ fn mix_surf(cam: Single<&Transform, With<Camera3d>>, mut sinks: Query<&mut Audio
         sink.set_volume(bevy::audio::Volume::Linear(gain));
     }
 }
+fn sync_mirror(
+    player: Single<&Transform, With<Player>>,
+    mut mirror: Single<&mut Transform, (With<Mirror>, Without<Player>)>,
+    mut camera: Single<&mut Camera, With<Mirror>>,
+    time: Res<Time<Real>>,
+    mut last: Local<f64>,
+) {
+    let mut eye = player.translation;
+    eye.y = -eye.y;
+    let mut dir = *player.forward();
+    dir.y = -dir.y;
+    let next = Transform::from_translation(eye).looking_to(dir, Vec3::Y);
+    let now = time.elapsed_secs_f64();
+    camera.is_active = next.translation.distance_squared(mirror.translation) > 0.00001
+        || next.rotation.dot(mirror.rotation).abs() < 0.9999999
+        || now - *last > 0.22;
+    if camera.is_active {
+        *last = now;
+        **mirror = next;
+    }
+}
 fn report(
+    trunks: Res<Trunks>,
+    camera: Single<(&Camera, &GlobalTransform), With<Player>>,
     mut s: ResMut<Session>,
     time: Res<Time<Real>>,
-    cam: Single<&Transform, With<Camera3d>>,
+    cam: Single<&Transform, With<Player>>,
     win: Single<&Window>,
-    view: Single<&bevy::camera::visibility::VisibleEntities, With<Camera3d>>,
+    view: Single<&bevy::camera::visibility::VisibleEntities, With<Player>>,
     mut text: Single<&mut Text>,
     objects: Query<(Entity, &Mesh3d, &ViewVisibility, Option<&Name>)>,
     meshes: Res<Assets<Mesh>>,
@@ -310,8 +382,19 @@ fn report(
         }
     }
     let p = cam.translation;
+    let (lens, pose) = *camera;
+    let size = lens.logical_viewport_size().unwrap_or_default();
+    let framed = trunks
+        .0
+        .iter()
+        .filter(|&&(x, z)| {
+            let point = Vec3::new(x, world::height(x, z) + 2., z);
+            lens.world_to_viewport(pose, point)
+                .is_ok_and(|p| p.cmpge(Vec2::ZERO).all() && p.cmple(size).all())
+        })
+        .count();
     let label = format!(
-        "NĒSOS    {:.0} FPS   {:.1} ms    {} × {}\n{}\nXYZ  {:.1}  {:.1}  {:.1}    trees {}    meshes {}    materials {}\nvisible {} / {}    {:.2} M triangles    surf sinks {}",
+        "NĒSOS    {:.0} FPS   {:.1} ms    {} × {}\n{}\nXYZ  {:.1}  {:.1}  {:.1}\nTrunks in view cone {framed} / {}    meshes {}    materials {}\nvisible {} / {}    {:.2} M triangles    surf sinks {}",
         fps,
         1000. / fps,
         win.physical_width(),
@@ -341,7 +424,21 @@ fn report(
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk("capture.png"));
     }
-    if s.smoke && s.samples >= 21 {
+    if s.smoke && s.samples == 23 && std::env::args().any(|a| a == "--grove") {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk("grove.png"));
+    }
+    if s.smoke
+        && s.samples
+            >= if std::env::args().any(|a| a == "--profile") {
+                53
+            } else if std::env::args().any(|a| a == "--grove") {
+                27
+            } else {
+                21
+            }
+    {
         exit.write(AppExit::Success);
     }
 }
@@ -374,5 +471,67 @@ fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Single<&mut Visibility, 
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+fn river_view() -> Transform {
+    Transform::from_xyz(-7., world::height(-7., 17.) + 1.18, 17.).with_rotation(Quat::from_euler(
+        EulerRot::YXZ,
+        -0.66,
+        -0.114,
+        0.,
+    ))
+}
+fn grove_view(trunks: &Trunks) -> Transform {
+    let x = (-20..=-14)
+        .map(|i| i as f32)
+        .max_by_key(|x| {
+            trunks
+                .0
+                .iter()
+                .map(|(a, b)| ((a - x).hypot(b - 18.) * 100.) as i32)
+                .min()
+        })
+        .unwrap();
+    Transform::from_xyz(x, world::height(x, 18.) + 1.56, 18.).with_rotation(Quat::from_euler(
+        EulerRot::YXZ,
+        -0.24,
+        -0.015,
+        0.,
+    ))
+}
+fn profile(
+    s: Res<Session>,
+    mut last: Local<u32>,
+    mut fog: Single<&mut bevy::light::VolumetricFog>,
+    mut sun: Single<&mut DirectionalLight>,
+    mut objects: Query<(&Name, &mut Visibility)>,
+) {
+    if s.samples == *last {
+        return;
+    }
+    *last = s.samples;
+    match s.samples {
+        17 => fog.step_count = 1,
+        23 => fog.step_count = 9,
+        24 => sun.shadows_enabled = false,
+        30 => sun.shadows_enabled = true,
+        31 | 37 | 38 | 44 | 45 | 51 => {
+            let (prefix, hide) = match s.samples {
+                31 | 37 => ("Meadow ", s.samples == 31),
+                38 | 44 => ("Forest needles", s.samples == 38),
+                _ => ("River", s.samples == 45),
+            };
+            for (name, mut v) in &mut objects {
+                if name.as_str().starts_with(prefix) {
+                    *v = if hide {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Inherited
+                    };
+                }
+            }
+        }
+        _ => {}
     }
 }

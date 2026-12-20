@@ -11,7 +11,7 @@ use bevy::{
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
 pub struct Wind {
     #[uniform(100)]
-    strength: f32,
+    pub strength: f32,
 }
 impl MaterialExtension for Wind {
     fn vertex_shader() -> ShaderRef {
@@ -19,42 +19,6 @@ impl MaterialExtension for Wind {
     }
 }
 pub type Grass = ExtendedMaterial<StandardMaterial, Wind>;
-
-pub fn sky(
-    c: &mut Commands,
-    m: &mut Assets<Mesh>,
-    a: &mut Assets<StandardMaterial>,
-    assets: &AssetServer,
-) {
-    let mut dome = Sphere::new(450.).mesh().uv(192, 96);
-    let xyz = dome
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .unwrap()
-        .as_float3()
-        .unwrap();
-    let uv: Vec<[f32; 2]> = xyz
-        .iter()
-        .map(|p| {
-            [
-                0.5 + p[0].atan2(-p[2]) / std::f32::consts::TAU,
-                0.49 - (p[1] / 450.).clamp(-1., 1.).asin() / std::f32::consts::PI,
-            ]
-        })
-        .collect();
-    dome.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-    c.spawn((
-        Name::new("Pine horizon"),
-        Mesh3d(m.add(dome)),
-        MeshMaterial3d(a.add(StandardMaterial {
-            base_color_texture: Some(assets.load("mist.png")),
-            unlit: true,
-            fog_enabled: false,
-            cull_mode: None,
-            ..default()
-        })),
-        NotShadowCaster,
-    ));
-}
 
 pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<Grass>>) {
     let mat = mats.add(ExtendedMaterial {
@@ -78,12 +42,15 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         let mut indices = vec![];
         let mut uv = vec![];
         let mut count = 0;
-        for _ in 0..2300 {
+        for _ in 0..1500 {
             let x = ((tile % 10) as f32 + rand()) * 5. - 25.;
             let z = ((tile / 10) as f32 + rand()) * 5. - 25.;
             let y = height(x, z);
             let dist = (x - river(z)).abs();
-            if y < 0.045 || dist > 13. || y > 2.6 {
+            if x < -11. && rand() > 0.24 + 0.32 * noise(x * 0.8, z * 0.8) {
+                continue;
+            }
+            if y < 0.045 || (x > -11. && (dist > 13. || y > 2.6)) {
                 continue;
             }
             let patch = noise(x * 0.76, z * 0.76);
@@ -91,9 +58,13 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                 continue;
             }
             let dry = (0.37 + noise(x * 0.46, z * 0.46) * 0.53 + rand() * 0.28).clamp(0., 1.);
-            let h = (0.23 + 0.14 * patch + rand() * 0.18) * if y < 0.28 { 1.65 } else { 1. };
+            let h = if x < -11. {
+                0.10 + rand() * 0.19
+            } else {
+                (0.23 + 0.14 * patch + rand() * 0.18) * if y < 0.28 { 1.65 } else { 1. }
+            };
             let hue = Vec3::new(0.12, 0.235, 0.038).lerp(Vec3::new(0.51, 0.425, 0.15), dry * dry);
-            for blade in 0..6 {
+            for blade in 0..4 {
                 let angle = rand() * 6.283185;
                 let dir = Vec3::new(angle.sin(), 0., angle.cos());
                 let side = Vec3::new(dir.z, 0., -dir.x);
@@ -113,7 +84,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                 let w = if seed_head {
                     0.002
                 } else {
-                    0.002 + rand() * 0.0048
+                    0.004 + rand() * 0.006
                 };
                 let first = pos.len() as u32;
                 for (k, t) in [0.0f32, 0.46, 0.79, 1.].into_iter().enumerate() {
@@ -172,6 +143,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             Name::new(format!("Meadow {tile} / {count} blades")),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat.clone()),
+            bevy::camera::visibility::RenderLayers::layer(1),
             NotShadowCaster,
         ));
     }

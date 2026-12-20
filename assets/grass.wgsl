@@ -1,16 +1,20 @@
-#import bevy_pbr::{forward_io::{Vertex,VertexOutput},mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
+#import bevy_pbr::{mesh_functions,forward_io::{Vertex,VertexOutput},mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> strength:f32;
 @vertex
 fn vertex(v:Vertex)->VertexOutput{
  var out:VertexOutput;
  let t=globals.time;
- var p=v.position;
+ var p=mesh_functions::mesh_position_local_to_world(mesh_functions::get_world_from_local(v.instance_index),vec4(v.position,1.)).xyz;
  let gust=sin(dot(p.xz,vec2(0.81,0.48))-t*1.9)+0.46*sin(dot(p.xz,vec2(2.9,-1.2))-t*3.1);
  let away=p.xz-view.world_position.xz;
  let push=away*(1.-smoothstep(0.08,0.81,length(away)));
  let bend=v.uv.x*v.uv.x*v.uv.y*strength;
  let delta=bend*(vec2(0.13,0.044)*gust+push*1.9);
- p+=vec3(delta.x,-length(delta)*0.25,delta.y);
+ if strength<0. {
+ let crown=smoothstep(1.5,19.,p.y);
+ let sway=sin(t*1.36-dot(p.xz,vec2(0.17,0.09)))*0.23+gust*0.067;
+ p+=vec3(sway,gust*0.026,sway*0.44)*crown;
+ }else{p+=vec3(delta.x,-length(delta)*0.25,delta.y);}
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
  out.world_normal=v.normal;

@@ -29,6 +29,7 @@ pub fn spawn(
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
+    wind: &mut Assets<crate::meadow::Grass>,
 ) -> usize {
     let mat_handles = build_materials(mats);
     for i in 1..=3 {
@@ -51,7 +52,40 @@ pub fn spawn(
     let mut batch = Batch::new();
 
     let tree_spots = plant_trees(&mut batch);
-    flush(commands, meshes, &mat_handles, batch);
+    let foliage = mat_handles
+        .iter()
+        .map(|h| {
+            wind.add(crate::meadow::Grass {
+                base: mats.get(h).unwrap().clone(),
+                extension: crate::meadow::Wind { strength: -1. },
+            })
+        })
+        .collect::<Vec<_>>();
+    flush(commands, meshes, &foliage, batch);
+    // Opaque bough silhouettes avoid sampling thousands of alpha masks per shadow cascade.
+    let mut shade = MeshBuilder::new(0., 0.);
+    for &(x, z) in &tree_spots {
+        let h = crate::world::height(x, z);
+        let radius = if x < -10. { 1.12 } else { 1.73 };
+        for i in 0..20 {
+            let t = i as f32 * 0.05;
+            let a = i as f32 * 2.399 + x;
+            let dir = Vec3::new(a.cos(), 0., a.sin());
+            let side = Vec3::new(dir.z, 0., -dir.x) * radius * (0.48 - 0.24 * t);
+            let origin = Vec3::new(x, h + 7.5 + 8. * t, z);
+            let tip = origin + dir * radius * (1.6 - t) - Vec3::Y * 0.9;
+            shade.tri(origin - side, tip, origin + side, Vec3::Y);
+        }
+    }
+    commands.spawn((
+        Name::new("Pine shadow hulls"),
+        bevy::camera::visibility::RenderLayers::layer(2),
+        Mesh3d(meshes.add(shade.into_mesh(0))),
+        MeshMaterial3d(mats.add(StandardMaterial {
+            cull_mode: None,
+            ..default()
+        })),
+    ));
     let count = tree_spots.len();
     commands.insert_resource(crate::Trunks(tree_spots));
     count
@@ -165,6 +199,10 @@ impl MeshBuilder {
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_COLOR,
+            vec![[1.0f32; 4]; self.positions.len()],
+        )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
@@ -191,7 +229,7 @@ fn orient_outward(a: Vec3, b: Vec3, c: Vec3, interior: Vec3) -> Option<(Vec3, Ve
 fn flush(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    mat_handles: &[Handle<StandardMaterial>],
+    mat_handles: &[Handle<crate::meadow::Grass>],
     batch: Batch,
 ) {
     for (idx, slot) in batch.builders.into_iter().enumerate() {
@@ -204,12 +242,15 @@ fn flush(
         let ox = WORLD_MIN + (chunk % CHUNK_COUNT) as f32 * CHUNK_SIZE;
         let oz = WORLD_MIN + (chunk / CHUNK_COUNT) as f32 * CHUNK_SIZE;
         let mesh = meshes.add(builder.into_mesh(mat));
-        commands.spawn((
+        let mut entity = commands.spawn((
             Name::new(MAT_NAMES[mat]),
             Mesh3d(mesh),
             MeshMaterial3d(mat_handles[mat].clone()),
             Transform::from_xyz(ox, 0.0, oz),
         ));
+        if mat != MAT_BARK {
+            entity.insert(bevy::light::NotShadowCaster);
+        }
     }
 }
 
@@ -284,7 +325,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
     // Tapered, gently bent trunk with a flared buried base.
     {
         let bark = batch.get(chunk, MAT_BARK);
-        let sides = 7usize;
+        let sides = 11usize;
         let ring_offsets = [
             0.0,
             0.85,
@@ -366,7 +407,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         }
     }
 
-    let start = rng.range(0.32, 0.63);
+    let start = rng.range(0.32, 0.63) + if x < -10. { 0.12 } else { 0. };
     let radius = total_h * rng.range(0.125, 0.21);
     for i in 0..105 {
         let t = i as f32 / 105.;
@@ -384,8 +425,14 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         } else {
             MAT_NEEDLES_DEEP
         };
+        if i % 4 == 0 {
+            continue;
+        }
         let b = batch.get(chunk, tint);
         for tilt in [0.18, 1.24] {
+            if tilt > 1. && i % 2 == 1 {
+                continue;
+            }
             let side =
                 (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.45;
             let n = (tip - origin).cross(side).normalize_or_zero();

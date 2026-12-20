@@ -46,6 +46,7 @@ pub fn spawn(
         "coast_sand_rocks_02.png",
         "forest_ground_04.png",
         "rock_face_03.png",
+        "needles.png",
     ]
     .map(|p| {
         mats.add(StandardMaterial {
@@ -56,8 +57,8 @@ pub fn spawn(
     });
     for tile in 0..16 {
         let (n, step, ox, oz) = (
-            144usize,
-            0.1,
+            72usize,
+            0.2,
             (tile % 4) as f32 * 14.4 - 28.8,
             (tile / 4) as f32 * 14.4 - 28.8,
         );
@@ -66,7 +67,7 @@ pub fn spawn(
         let mut normals = Vec::new();
         let mut uv = Vec::new();
         let mut colors = Vec::new();
-        let mut groups: [Vec<u32>; 3] = default();
+        let mut groups: [Vec<u32>; 4] = default();
         for j in 0..=n {
             for i in 0..=n {
                 let x = ox + i as f32 * step;
@@ -85,7 +86,9 @@ pub fn spawn(
                 let v =
                     (0.72 + 0.23 * noise(x * 0.11, z * 0.11) + 0.14 * noise(x * 0.43, z * 0.43))
                         * if y < 0.25 { 0.45 } else { 1. };
-                colors.push(if y > 0.22 {
+                colors.push(if x < -11. + noise(x * 0.5, z * 0.5) * 1.5 {
+                    [v * 0.89, v * 0.73, v * 0.54, 1.]
+                } else if y > 0.22 {
                     [v * 0.41, v * 0.62, v * 0.22, 1.]
                 } else {
                     [v * 0.55, v * 0.59, v * 0.56, 1.]
@@ -93,7 +96,9 @@ pub fn spawn(
                 if i < n && j < n {
                     let k = (j * (n + 1) + i) as u32;
                     let l = k + n as u32 + 1;
-                    let g = if normal.y < 0.72 || y > 19. {
+                    let g = if x < -11. + noise(x * 0.5, z * 0.5) * 1.5 && y > 0.26 {
+                        3
+                    } else if normal.y < 0.72 || y > 19. {
                         2
                     } else if y < 0.23 + 0.1 * noise(x * 0.3, z * 0.3) {
                         0
@@ -125,6 +130,27 @@ pub fn spawn(
         }
     }
 
+    let stick = meshes.add(Cylinder::new(1., 1.).mesh().resolution(5));
+    let wood = mats.add(Color::srgb(0.24, 0.16, 0.095));
+    for i in 0..200 {
+        let t = i as f32;
+        let x = -11.8 - (t * 5.78) % 13.;
+        let z = 22. - (t * 3.452) % 44.;
+        let end =
+            Vec2::new(x, z) + Vec2::from_angle(t * 1.742) * (0.18 + 0.69 * (t * 0.47).sin().abs());
+        let a = Vec3::new(x, height(x, z) + 0.026, z);
+        let b = Vec3::new(end.x, height(end.x, end.y) + 0.026, end.y);
+        let radius = 0.008 + 0.019 * (t * 1.41).cos().abs();
+        c.spawn((
+            Name::new("Deadfall"),
+            Mesh3d(stick.clone()),
+            MeshMaterial3d(wood.clone()),
+            bevy::light::NotShadowCaster,
+            Transform::from_translation((a + b) * 0.5)
+                .with_rotation(Quat::from_rotation_arc(Vec3::Y, (b - a).normalize()))
+                .with_scale(Vec3::new(radius, a.distance(b), radius)),
+        ));
+    }
     for i in 0..124 {
         let t = i as f32;
         let z = 21. - (t * 1.567) % 42.;
@@ -133,7 +159,7 @@ pub fn spawn(
         let h = height(x, z);
         let size = 0.075 + 0.47 * (t * 1.87).sin().abs().powi(6);
         c.spawn((
-            SceneRoot(assets.load("rocks/boulder_01/boulder_01.gltf#Scene0")),
+            SceneRoot(assets.load("rocks/boulder_01/stone.gltf#Scene0")),
             Transform::from_xyz(x, h - size * 0.24, z)
                 .with_scale(Vec3::new(size * 1.5, size * 0.78, size))
                 .with_rotation(Quat::from_rotation_y(t * 1.8)),
@@ -149,7 +175,7 @@ pub fn spawn(
         (2., -8., 1.9),
     ] {
         c.spawn((
-            SceneRoot(assets.load("rocks/boulder_01/boulder_01.gltf#Scene0")),
+            SceneRoot(assets.load("rocks/boulder_01/ledge.gltf#Scene0")),
             Transform::from_xyz(x, height(x, z) - size * 0.27, z)
                 .with_scale(Vec3::splat(size))
                 .with_rotation(Quat::from_rotation_y(z)),
