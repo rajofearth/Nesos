@@ -1,38 +1,32 @@
-# Nēsos · River Meadow
+# Nēsos · Wildwater
 
-A 50 × 50 metre walkable lighting and vegetation study for Windows ARM64. The [500 m island](https://github.com/rajofearth/Nesos/tree/66d5443) stays on main.
+[Download Wildwater for Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.2.0-wildwater/Nesos-Wildwater-ARM64.exe) · [Original bounded meadow](https://github.com/rajofearth/Nesos/releases/tag/v0.1.0-meadow)
 
-![River meadow in-engine capture](docs/river-meadow.png)
+The single unsigned executable needs Vulkan. It extracts its assets to %LOCALAPPDATA%\Nesos\0.2.0. Logs and the visited tile journal live under %LOCALAPPDATA%\Nesos. Smoke tests leave the journal untouched.
 
-## Walk the bank
+![River meadow in the exploration build](docs/wildwater.png)
 
-Use PowerShell from the project folder with Rust, the Windows SDK and Visual Studio ARM64 C++ tools installed.
+WASD walks, Shift sprints and the mouse looks around. F1 toggles diagnostics. F2 takes you to the grove and F3 returns to the river. F4 toggles the requested window size between 1280 × 800 and 1920 × 1200. Windows may constrain the larger window. Esc quits.
 
-~~~powershell
-rustup target add aarch64-pc-windows-msvc
-.\play.ps1
-~~~
+## Exploring
 
-WASD moves, Shift sprints, the mouse looks around, F1 toggles diagnostics, F2 jumps to the pine grove, F3 returns to the river, and Esc exits. Use .\play.ps1 -Smoke for a HUD capture, .\verify.ps1 for tests and a capture, or .\play.ps1 -Release for an optimized build. The game requests 1920 × 1200. Check actual window dimensions in logs/.
+Walk west past the original grove or follow the water south. The central meadow remains resident. Around it, 28.8 m tiles load nearest first. The game keeps a 7 × 7 neighborhood with up to two background generation tasks and admits one finished tile per frame. The HUD shows loaded outer tiles, explored tiles and pending workers. The tree count covers loaded trunks, including ones hidden behind other trees.
 
-## What to look for
+The fixed landscape function and seed 710239 reproduce terrain and pines on return. The journal saves which tiles were entered, including across launches. Each launch starts at the river. This version does not save player position or terrain edits. Outer terrain is simpler than the hand-dressed meadow. The streaming radius, floating point precision and generation speed limit extreme travel.
 
-Start on the low western bank. Watch a gust cross the sunlit grass, then move toward the water and look back through the shade. The river should stay legible against the wet stones. The trees nearest the player should be darker and sharper than the distant pines.
+## Build and check
 
-Grass grows in patches tied to moisture and ground noise. Each blade bends from a fixed root, changes colour along its length and reacts to the camera. A shared wind field moves the tips. Individual blades receive light and shadows but do not cast shadows. The camera sits 1.18 metres above the ground for this study.
-
-The HUD counts nearby trunks with a point two metres above their base in the camera frustum. Occlusion can hide some. The distant ridge trees are separate geometry. The mirrored camera samples the scene at quarter width and height, skipping meadow grass and the water itself. It refreshes during camera movement and periodically at rest. Pine crowns sway and cast simplified shadows. The static shadow hulls do not follow individual needles.
-
-![West grove](docs/grove.png)
-
-Use the following from PowerShell to isolate major costs. The profiler temporarily changes effects. Do not use its peak FPS as a gameplay benchmark.
+Use Rust with the Windows ARM64 target and Visual Studio ARM64 C++ tools.
 
 ~~~powershell
-cargo run --target aarch64-pc-windows-msvc -- --smoke --profile
-python tools/profile.py
+cargo test --locked --target aarch64-pc-windows-msvc
+cargo build --locked --release --features portable --target aarch64-pc-windows-msvc
 ~~~
 
-[Reference studies](docs/visual-studies.md) � [Original references](docs/world.md) � [Sources](docs/resources.md) � [Engineering goals](docs/engineering.md)
+Run the executable with --smoke for a stationary capture, --smoke --compact for the lower-resolution comparison, or --smoke --roam for a 145 m outbound and return test. The --profile mode temporarily disables effects and is unsuitable for quoting gameplay FPS.
 
-Future visual work includes denser ground cover on exposed banks, colour grading and improved foliage shaders. The debug Vulkan validation layer reports SPIR-V atomic memory semantics errors. The game runs on the test device but this needs investigation.
-Stationary ARM64 debug samples with all default effects at 1920 × 1129 settled around 33 FPS on the river and 33–34 FPS in the grove. These are short captures on the Adreno X1-45.
+[References](docs/visual-studies.md) · [Asset sources](docs/resources.md) · [Opening](docs/opening.md)
+
+![Streamed outer hills](docs/outer-forest.png)
+
+On the Snapdragon X Plus X1P-42-100 with Adreno X1-45 the stationary river view measured a median 31 FPS at 1920 × 1129 and 49 FPS at 1280 × 800. These were short release runs using the one-second HUD samples after the first eight samples. The automated route reached x = -152 and returned to x = -7. The 60 FPS goal remains open.

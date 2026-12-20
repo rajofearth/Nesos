@@ -61,6 +61,7 @@ pub fn spawn(
             })
         })
         .collect::<Vec<_>>();
+    commands.insert_resource(crate::stream::Pines(foliage.clone()));
     flush(commands, meshes, &foliage, batch);
     // Opaque bough silhouettes avoid sampling thousands of alpha masks per shadow cascade.
     let mut shade = MeshBuilder::new(0., 0.);
@@ -440,4 +441,18 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
             b.tri(tip - side, origin + side, tip + side, n);
         }
     }
+}
+
+pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
+    let mut batch = Batch::new();
+    let mut rng = Rng::new(seed);
+    for &(x, z) in spots {
+        add_tree(&mut batch, 0, x, z, crate::world::height(x, z), &mut rng);
+    }
+    batch
+        .builders
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.map(|v| (i, v.into_mesh(i))))
+        .collect()
 }

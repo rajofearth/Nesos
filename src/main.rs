@@ -3,6 +3,7 @@ mod forest;
 mod horizon;
 #[cfg(feature = "portable")]
 mod portable;
+mod stream;
 use bevy::camera::visibility::RenderLayers;
 #[derive(Component)]
 struct Player;
@@ -100,23 +101,39 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Nēsos  /  River meadow".into(),
-                        resolution: bevy::window::WindowResolution::new(1920, 1200)
-                            .with_scale_factor_override(1.),
+                        resolution: if std::env::args().any(|a| a == "--compact") {
+                            bevy::window::WindowResolution::new(1280, 800)
+                        } else {
+                            bevy::window::WindowResolution::new(1920, 1200)
+                        }
+                        .with_scale_factor_override(1.),
                         ..default()
                     }),
                     ..default()
                 }),
             MaterialPlugin::<Water>::default(),
+            MaterialPlugin::<horizon::Sky>::default(),
             MaterialPlugin::<meadow::Grass>::default(),
         ))
         .add_systems(
             Update,
             profile.run_if(|| std::env::args().any(|a| a == "--profile")),
         )
-        .add_systems(Startup, (setup, meadow::plant))
+        .add_systems(
+            Startup,
+            (setup, meadow::plant, stream::init, horizon::spawn),
+        )
         .add_systems(
             Update,
-            (walk, sync_mirror, mix_surf, report, toggle_hud).chain(),
+            (
+                walk,
+                stream::update,
+                sync_mirror,
+                mix_surf,
+                report,
+                toggle_hud,
+            )
+                .chain(),
         )
         .run();
 }
@@ -132,8 +149,8 @@ fn setup(
     mut session: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    horizon::spawn(&mut commands, &mut meshes, &mut mats);
     commands.spawn((
+        stream::Follow,
         bevy::light::FogVolume {
             density_factor: 0.019,
             scattering: 0.32,
@@ -166,9 +183,10 @@ fn setup(
         },
     ));
     commands.spawn((
+        stream::Follow,
         Name::new("River"),
         RenderLayers::layer(1),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(60., 60.))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
         MeshMaterial3d(water.add(Water {
             _scale: 1.,
             reflection,
@@ -195,6 +213,7 @@ fn setup(
     ));
     commands.spawn((
         Player,
+        stream::grade(),
         IsDefaultUiCamera,
         RenderLayers::layer(0).with(1),
         Camera3d::default(),
@@ -274,6 +293,15 @@ fn walk(
         **cam = river_view();
         return;
     }
+    if session.smoke && std::env::args().any(|a| a == "--roam") {
+        let t = time.elapsed_secs();
+        let x = -7.
+            - ((t - 3.).max(0.) * 15.)
+                .min(145.)
+                .min(((21. - t) * 19.).max(0.));
+        cam.translation = Vec3::new(x, world::height(x, 17.) + 1.56, 17.);
+        return;
+    }
     if !win.focused || session.smoke {
         return;
     }
@@ -298,8 +326,7 @@ fn walk(
         3.4
     };
     let mut p = cam.translation + Quat::from_rotation_y(yaw) * dir * speed * time.delta_secs();
-    p.x = p.x.clamp(-25., 25.);
-    p.z = p.z.clamp(-25., 25.);
+
     for &(x, z) in &trunks.0 {
         let delta = Vec2::new(p.x - x, p.z - z);
         if delta.length_squared() < 0.55 * 0.55 {
@@ -309,8 +336,8 @@ fn walk(
         }
     }
     let h = world::height(p.x, p.z);
-    if h >= -0.65 || h > world::height(cam.translation.x, cam.translation.z) {
-        p.y = h + 1.18 + 0.38 * ((-p.x - 10.) / 4.).clamp(0., 1.);
+    {
+        p.y = h.max(-0.75) + 1.18 + 0.38 * ((-p.x - 10.) / 4.).clamp(0., 1.);
         cam.translation = p;
     }
 }
@@ -344,6 +371,7 @@ fn sync_mirror(
     }
 }
 fn report(
+    stream: Res<stream::Map>,
     trunks: Res<Trunks>,
     camera: Single<(&Camera, &GlobalTransform), With<Player>>,
     mut s: ResMut<Session>,
@@ -415,7 +443,7 @@ fn report(
         p.x,
         p.y,
         p.z,
-        s.trees,
+        trunks.0.len(),
         meshes.len(),
         mats.len(),
         visible,
@@ -423,6 +451,7 @@ fn report(
         indices as f32 / 3e6,
         audio.iter().count()
     );
+    let label = format!("{label}\n{}", stream.status());
     text.0 = label.clone();
     let _ = writeln!(
         s.file,
@@ -476,7 +505,18 @@ mod tests {
     }
 }
 
-fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Single<&mut Visibility, With<Text>>) {
+fn toggle_hud(
+    mut win: Single<&mut Window>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut hud: Single<&mut Visibility, With<Text>>,
+) {
+    if keys.just_pressed(KeyCode::F4) {
+        if win.physical_width() > 1400 {
+            win.resolution.set_physical_resolution(1280, 800);
+        } else {
+            win.resolution.set_physical_resolution(1920, 1200);
+        }
+    }
     if keys.just_pressed(KeyCode::F1) {
         **hud = if **hud == Visibility::Hidden {
             Visibility::Visible

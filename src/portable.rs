@@ -19,6 +19,7 @@ pub fn install() -> io::Result<String> {
             "assets/forest_ground_04.png",
             include_bytes!("../assets/forest_ground_04.png"),
         ),
+        ("assets/sky.wgsl", include_bytes!("../assets/sky.wgsl")),
         ("assets/grass.wgsl", include_bytes!("../assets/grass.wgsl")),
         (
             "assets/needles.png",

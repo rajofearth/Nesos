@@ -6,7 +6,9 @@ use bevy::{
     render::render_resource::PrimitiveTopology,
 };
 pub fn river(z: f32) -> f32 {
-    3.7 * (z * 0.22).sin() + 1.4 * (z * 0.38).sin()
+    noise(z * 0.013, 41.) * 34. * ((z.abs() - 29.) / 65.).clamp(0., 1.)
+        + 3.7 * (z * 0.22).sin()
+        + 1.4 * (z * 0.38).sin()
 }
 pub fn noise(x: f32, z: f32) -> f32 {
     let f = |a: i32, b: i32| {
@@ -25,7 +27,16 @@ pub fn height(x: f32, z: f32) -> f32 {
     let bank = d * 0.31 + noise(x * 1.7, z * 1.7) * 0.045;
     let hill = (d - 4.).max(0.) * (0.17 + 0.11 * noise(x * 0.09, z * 0.09));
     let rise = ((-z - 13.) * 0.36).max(0.);
-    bank.min(0.83 + hill + 0.33 * noise(x * 0.29, z * 0.29) + 0.09 * noise(x * 1.2, z * 1.2)) + rise
+    let mix = ((x.abs().max(z.abs()) - 28.8) / 25.).clamp(0., 1.);
+    let mix = mix * mix * (3. - 2. * mix);
+    let field = 0.72 + 0.34 * noise(x * 0.17, z * 0.17) + 0.09 * noise(x * 0.7, z * 0.7);
+    let hills = (d.max(0.) / 28.).min(1.)
+        * (5. + 4.6 * noise(x * 0.024, z * 0.024) + 2. * noise(x * 0.066, z * 0.066)).max(0.);
+    let wild = bank.min(field + hills);
+    let home = bank
+        .min(0.83 + hill + 0.33 * noise(x * 0.29, z * 0.29) + 0.09 * noise(x * 1.2, z * 1.2))
+        + rise;
+    home * (1. - mix) + wild * mix
 }
 pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     assets.load_with_settings(path, |s: &mut ImageLoaderSettings| {

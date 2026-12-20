@@ -30,6 +30,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         },
         extension: Wind { strength: 1. },
     });
+    c.insert_resource(crate::stream::Blades(mat.clone()));
     let mut seed = 71932u32;
     let mut rand = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -42,7 +43,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         let mut indices = vec![];
         let mut uv = vec![];
         let mut count = 0;
-        for _ in 0..1500 {
+        for _ in 0..1800 {
             let x = ((tile % 10) as f32 + rand()) * 5. - 25.;
             let z = ((tile / 10) as f32 + rand()) * 5. - 25.;
             let y = height(x, z);
@@ -54,7 +55,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                 continue;
             }
             let patch = noise(x * 0.76, z * 0.76);
-            if rand() > 0.72 + patch * 0.6 || (y < 0.17 && rand() > 0.24) {
+            if rand() > 0.78 + patch * 0.48 || (y < 0.17 && rand() > 0.24) {
                 continue;
             }
             let dry = (0.37 + noise(x * 0.46, z * 0.46) * 0.53 + rand() * 0.28).clamp(0., 1.);
