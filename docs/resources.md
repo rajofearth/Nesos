@@ -39,3 +39,5 @@ Record the source URL, revision, author, license, modifications and required att
 ## River Meadow
 
 [Poly Haven Misty Pines](https://polyhaven.com/a/misty_pines) under CC0 provides the distant panorama and reflection environment. The tonemapped image is stored as a 4096 × 2048 PNG. The foreground is interactive geometry. The grass shader and blade generator are original to this study.
+
+The current ridge mesh replaces the original panorama. [Poly Haven Forrest Ground 03](https://polyhaven.com/a/forrest_ground_03) supplies the CC0 diffuse texture for the grove. The two reduced boulder meshes were made with gltfpack using -noq -sa and -si 0.008 or 0.07. They share the original texture files.
