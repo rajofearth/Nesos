@@ -23,7 +23,7 @@ cargo test --locked --target aarch64-pc-windows-msvc
 cargo build --locked --release --features portable --target aarch64-pc-windows-msvc
 ~~~
 
-Run the executable with --smoke for a stationary capture, --smoke --compact for the lower-resolution comparison, or --smoke --roam for a 145 m outbound and return test. The --profile mode temporarily disables effects and is unsuitable for quoting gameplay FPS.
+Run the executable with --smoke for a stationary capture, --smoke --reach for the outer river, --smoke --native for the larger window, or --smoke --roam for a 145 m outbound and return test. The --profile mode temporarily disables effects and is unsuitable for quoting gameplay FPS.
 
 [References](docs/visual-studies.md) · [Asset sources](docs/resources.md) · [Opening](docs/opening.md)
 

@@ -56,10 +56,10 @@ impl Map {
 }
 pub fn grade() -> ColorGrading {
     let mut g = ColorGrading::default();
-    g.global.post_saturation = 1.08;
+    g.global.post_saturation = 1.14;
     g.shadows.saturation = 0.89;
-    g.midtones.contrast = 1.06;
-    g.highlights.gain = 0.96;
+    g.midtones.contrast = 1.025;
+    g.highlights.gain = 1.035;
     g
 }
 pub fn init(
@@ -101,7 +101,7 @@ pub fn init(
         }),
     });
 }
-fn seed(k: IVec2) -> u64 {
+pub(crate) fn seed(k: IVec2) -> u64 {
     SEED ^ (k.x as u64).wrapping_mul(0x9e3779b97f4a7c15)
         ^ (k.y as u64).wrapping_mul(0x94d049bb133111eb)
 }

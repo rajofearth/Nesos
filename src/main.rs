@@ -1,4 +1,5 @@
 #![cfg_attr(feature = "portable", windows_subsystem = "windows")]
+mod cover;
 mod forest;
 mod horizon;
 #[cfg(feature = "portable")]
@@ -101,7 +102,7 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Nēsos  /  River meadow".into(),
-                        resolution: if std::env::args().any(|a| a == "--compact") {
+                        resolution: if !std::env::args().any(|a| a == "--native") {
                             bevy::window::WindowResolution::new(1280, 800)
                         } else {
                             bevy::window::WindowResolution::new(1920, 1200)
@@ -128,6 +129,7 @@ fn main() {
             (
                 walk,
                 stream::update,
+                cover::update,
                 sync_mirror,
                 mix_surf,
                 report,
@@ -199,7 +201,7 @@ fn setup(
         DirectionalLight {
             illuminance: 9200.,
             shadows_enabled: true,
-            color: Color::srgb(1., 0.88, 0.7),
+            color: Color::srgb(1., 0.94, 0.84),
             ..default()
         },
         CascadeShadowConfigBuilder {
@@ -214,6 +216,7 @@ fn setup(
     commands.spawn((
         Player,
         stream::grade(),
+        bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         IsDefaultUiCamera,
         RenderLayers::layer(0).with(1),
         Camera3d::default(),
@@ -224,7 +227,7 @@ fn setup(
             ..default()
         },
         bevy::post_process::bloom::Bloom {
-            intensity: 0.10,
+            intensity: 0.065,
             ..bevy::post_process::bloom::Bloom::NATURAL
         },
         bevy::render::view::NoIndirectDrawing,
@@ -238,7 +241,7 @@ fn setup(
             color: Color::linear_rgb(0.61, 0.72, 0.8),
             directional_light_color: Color::srgba(1., 0.86, 0.64, 0.55),
             directional_light_exponent: 12.,
-            falloff: FogFalloff::Exponential { density: 0.034 },
+            falloff: FogFalloff::Exponential { density: 0.024 },
         },
     ));
     commands.spawn((
@@ -287,6 +290,11 @@ fn walk(
         || (session.smoke && session.samples == 17 && std::env::args().any(|a| a == "--grove"))
     {
         **cam = grove_view(&trunks);
+        return;
+    }
+    if keys.just_pressed(KeyCode::F5) || (session.smoke && std::env::args().any(|a| a == "--reach"))
+    {
+        **cam = reach_view();
         return;
     }
     if keys.just_pressed(KeyCode::F3) {
@@ -526,6 +534,12 @@ fn toggle_hud(
     }
 }
 
+fn reach_view() -> Transform {
+    let z = 74.;
+    let x = world::river(z) - 8.;
+    Transform::from_xyz(x, world::height(x, z) + 1.56, z)
+        .looking_at(Vec3::new(world::river(z - 4.), 0.25, z - 4.), Vec3::Y)
+}
 fn river_view() -> Transform {
     Transform::from_xyz(-7., world::height(-7., 17.) + 1.18, 17.).with_rotation(Quat::from_euler(
         EulerRot::YXZ,
