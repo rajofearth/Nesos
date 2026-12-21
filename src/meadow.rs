@@ -15,7 +15,7 @@ pub struct Wind {
     #[uniform(102)]
     pub weather: Vec4,
     #[uniform(101)]
-    pub contact: Vec2,
+    pub contact: Vec4,
 }
 impl MaterialExtension for Wind {
     fn vertex_shader() -> ShaderRef {
@@ -33,7 +33,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             ..default()
         },
         extension: Wind {
-            contact: Vec2::ZERO,
+            contact: Vec4::ZERO,
             weather: Vec4::ZERO,
             strength: 1.,
         },

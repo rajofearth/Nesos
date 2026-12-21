@@ -34,7 +34,7 @@ struct Water {
     #[uniform(0)]
     lighting: Vec4,
     #[uniform(3)]
-    wake: Vec4,
+    wake: [Vec4; 4],
     #[texture(1)]
     #[sampler(2)]
     reflection: Handle<Image>,
@@ -156,6 +156,7 @@ fn main() {
                 diagnostics,
                 walk,
                 avatar::pose,
+                avatar::flashlight,
                 avatar::animate,
                 stream::update,
                 cover::update,
@@ -209,7 +210,7 @@ fn setup(
         RenderLayers::layer(1),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
         MeshMaterial3d(water.add(Water {
-            wake: Vec4::ZERO,
+            wake: [Vec4::ZERO; 4],
             lighting: Vec4::Y,
             reflection,
         })),
@@ -260,6 +261,37 @@ fn setup(
             directional_light_exponent: 12.,
             falloff: FogFalloff::Exponential { density: 0.015 },
         },
+    ));
+    commands.spawn((
+        avatar::Hint,
+        Visibility::Hidden,
+        Text::new("F   Toggle flashlight"),
+        TextFont {
+            font_size: 17.,
+            ..default()
+        },
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(30),
+            left: px(28),
+            padding: UiRect::axes(px(14), px(8)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.01, 0.02, 0.03, 0.72)),
+    ));
+    commands.spawn((
+        avatar::Lamp,
+        RenderLayers::layer(0).with(1),
+        SpotLight {
+            color: Color::srgb(1., 0.94, 0.82),
+            intensity: 0.,
+            range: 34.,
+            inner_angle: 0.16,
+            outer_angle: 0.47,
+            shadows_enabled: false,
+            ..default()
+        },
+        Transform::default(),
     ));
     commands.spawn((
         menu::Hud(false),
@@ -848,6 +880,10 @@ fn profile(
 
 #[cfg(feature = "firstone")]
 fn firstone_assets(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "firstone/fernA.glb");
+    bevy::asset::embedded_asset!(app, "firstone/fernB.glb");
+    bevy::asset::embedded_asset!(app, "firstone/fernC.glb");
+
     bevy::asset::embedded_asset!(app, "firstone/rockA.glb");
     bevy::asset::embedded_asset!(app, "firstone/rockB.glb");
     bevy::asset::embedded_asset!(app, "firstone/rockC.glb");

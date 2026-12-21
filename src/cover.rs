@@ -219,7 +219,7 @@ pub fn update(
                 scale / (1. + j as f32)
             };
             let path = if fern {
-                "rocks/fern_02/fern_02.gltf#Scene0"
+                crate::world::fern(p.x, p.y)
             } else {
                 crate::world::stone(p.x, p.y, false)
             };

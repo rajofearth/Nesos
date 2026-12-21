@@ -1,6 +1,6 @@
 #import bevy_pbr::{mesh_functions,forward_io::{Vertex,VertexOutput},mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> strength:f32;
-@group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> contact:vec2<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> contact:vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> weather:vec4<f32>;
 fn h(p:vec2<f32>)->f32{
  let a=fract(p.xyx*vec3(0.1031,0.103,0.0973));
@@ -37,7 +37,13 @@ fn vertex(v:Vertex)->VertexOutput{
  let sway=exposure*gust*(bend+flutter)*(1.-smoothstep(24.,64.,dist));
  p+=vec3(dir.x,0.,dir.y)*sway;
  }else{
- let separation=p.xz-contact; let push=separation*(1.-smoothstep(0.08,0.92,length(separation)));
+ let travel=contact.zw;
+ let axis=travel*inverseSqrt(max(0.001,dot(travel,travel)));
+ let rel=p.xz-contact.xy;
+ let along=dot(rel,axis);
+ let side=rel-along*axis;
+ let pressure=(1.-smoothstep(0.08,0.38,length(side)))*smoothstep(-0.96,-0.16,along)*(1.-smoothstep(0.,0.25,along));
+ let push=(side*2.6+axis*0.22)*pressure*length(travel);
  let bend=v.uv.x*v.uv.x*abs(v.uv.y)*strength;
  let movement=1.-smoothstep(4.,12.,dist);
  let ripple=sin(dot(p.xz,vec2(0.81,0.48))-t*2.2);
@@ -56,7 +62,7 @@ fn vertex(v:Vertex)->VertexOutput{
  }
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
- out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),v.normal,strength<0.);
+ out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),normalize(v.normal+vec3(0.,select(0.,0.21,v.color.w==0.),0.)),strength<0.);
  out.color=vec4(1.); if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.046,0.072,0.024),smoothstep(8.,32.,dist)*0.32),v.color.a);}
  out.color=vec4(out.color.rgb*shade(p),out.color.a);
  out.uv=v.uv;

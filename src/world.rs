@@ -31,6 +31,18 @@ pub fn noise(x: f32, z: f32) -> f32 {
     (f(i, j) * (1. - u) + f(i + 1, j) * u) * (1. - v)
         + (f(i, j + 1) * (1. - u) + f(i + 1, j + 1) * u) * v
 }
+pub fn fern(x: f32, z: f32) -> &'static str {
+    if cfg!(feature = "firstone") {
+        let i = ((x * 11. + z * 29.).floor() as i32).rem_euclid(3) as usize;
+        [
+            "embedded://nesos/firstone/fernA.glb#Scene0",
+            "embedded://nesos/firstone/fernB.glb#Scene0",
+            "embedded://nesos/firstone/fernC.glb#Scene0",
+        ][i]
+    } else {
+        "rocks/fern_02/fern_02.gltf#Scene0"
+    }
+}
 pub fn burial() -> f32 {
     // Imported rocks are centered on their bounds. The flatter variants
     // have only 0.32 units above their centre before scaling.
@@ -265,7 +277,7 @@ pub fn spawn(
             + if i % 2 == 0 { 1. } else { -1. } * (5.3 + 2.4 * (i as f32 * 1.16).sin().abs());
         c.spawn((
             crate::avatar::Prop { fern: true },
-            SceneRoot(assets.load("rocks/fern_02/fern_02.gltf#Scene0")),
+            SceneRoot(assets.load(fern(x, z))),
             Transform::from_xyz(x, height(x, z) - 0.04, z)
                 .with_rotation(Quat::from_rotation_y(z))
                 .with_scale(Vec3::splat(0.85)),

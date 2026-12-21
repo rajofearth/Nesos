@@ -530,7 +530,7 @@ fn atmosphere(
     mut ambient: ResMut<AmbientLight>,
 ) {
     let t = phase.get_or_insert(if std::env::args().any(|a| a == "--sunset") {
-        0.425
+        0.465
     } else {
         0.25
     });

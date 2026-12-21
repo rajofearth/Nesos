@@ -74,7 +74,7 @@ pub fn spawn(
             wind.add(crate::meadow::Grass {
                 base: mats.get(h).unwrap().clone(),
                 extension: crate::meadow::Wind {
-                    contact: Vec2::ZERO,
+                    contact: Vec4::ZERO,
                     weather: Vec4::ZERO,
                     strength: -1.,
                 },
@@ -90,7 +90,7 @@ pub fn spawn(
         variants.push(wind.add(crate::meadow::Grass {
             base: far,
             extension: crate::meadow::Wind {
-                contact: Vec2::ZERO,
+                contact: Vec4::ZERO,
                 weather: Vec4::ZERO,
                 strength: -1.,
             },

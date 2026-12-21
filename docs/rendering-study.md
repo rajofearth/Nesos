@@ -70,3 +70,11 @@ Clouds drift in world space. Two broad noise layers from the sky darken vegetati
 
 Use `--smoke --hiker --lineup` to inspect all three local Rocketbox conversions. Add `--stride` for the walk cycle. Normal play uses one visible model with idle, walk and run clips. Deep swimming still needs its own animation.
 The bank pass uses a jittered 34 by 34 grid per nearby 8 m cell. Every sample between -0.045 and 0.48 m receives reeds. Streamed blades increase to nine per clump at the waterline. At 1280 by 800 the reach test ranged from 44 to 57 FPS after startup. A green reflection patch is still visible at the bend.
+
+### Flashlight and movement
+
+F toggles a warm 34 m spotlight in either view. It follows the camera aim from shoulder height in third person. Shadows on the spotlight are disabled to avoid a second shadow pass. Run `--smoke --sunset --test-lamp` to compare the prompt and lit scene. The test switches the light on after eight seconds.
+
+The grass shader bends a narrow strip behind the player along their travel direction. Four recent alternating foot contacts drive short, drifting wave slopes in shallow water. The contacts follow distance travelled rather than skeletal foot timing. See [interactive grass](https://penev.tech/labs/grass) and [water surface normals](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models).
+
+Run `python tools/firstone_ferns.py P:/Unity-Projects/firstone` before building with Firstone. This reads the three Fern meshes and the fourth TIFF channel for opacity. Firstone also contains Heather A/B, grass and dry grass A–D, shrubs and twig bushes under Prefabs/Details. Those remain candidates for future biome work.

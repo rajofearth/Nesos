@@ -20,7 +20,12 @@ pub fn pose(
     mut grass: ResMut<Assets<meadow::Grass>>,
     time: Res<Time>,
     session: Res<Session>,
-    mut wake: Local<f32>,
+    mut last: Local<Option<Vec2>>,
+    mut trail: Local<[Vec4; 4]>,
+    mut stride: Local<f32>,
+    mut foot: Local<f32>,
+    mut brush: Local<Vec2>,
+    menu: Res<menu::Menu>,
 ) {
     let mut p = body.pos.unwrap_or(cam.translation);
     if body.pos.is_none() {
@@ -47,13 +52,40 @@ pub fn pose(
                 .slerp(target, 1. - (-12. * time.delta_secs()).exp());
         }
     }
-    *wake =
-        (*wake - time.delta_secs() * 1.7).max(if p.y < 0. { (speed * 0.5).min(1.) } else { 0. });
+    if menu.stopped() {
+        return;
+    }
+    let dt = time.delta_secs();
+    if last.is_none() {
+        for mark in trail.iter_mut() {
+            mark.z = 10.;
+        }
+    }
+    let step = p.xz() - last.replace(p.xz()).unwrap_or(p.xz());
+    if step.length() > 2. {
+        *trail = [Vec4::splat(10.); 4];
+        *brush = Vec2::ZERO;
+    }
+    let direction = step.normalize_or_zero();
+    *brush = brush.lerp(direction * (speed * 0.6).min(1.), 1. - (-dt * 6.).exp());
+    for mark in trail.iter_mut() {
+        mark.z += dt;
+    }
+    *stride += step.length();
+    if *stride > 0.56 && step.length() < 2. && speed > 0.1 {
+        *stride = 0.;
+        *foot = if *foot > 0. { -1. } else { 1. };
+        let at = p.xz() + direction.perp() * 0.135 * *foot;
+        if world::height(at.x, at.y) < 0. {
+            trail.rotate_right(1);
+            trail[0] = Vec4::new(at.x, at.y, 0., direction.y.atan2(direction.x));
+        }
+    }
     for (_, w) in water.iter_mut() {
-        w.wake = Vec4::new(p.x, p.z, *wake, 0.);
+        w.wake = *trail;
     }
     for (_, m) in grass.iter_mut() {
-        m.extension.contact = p.xz();
+        m.extension.contact = Vec4::new(p.x, p.z, brush.x, brush.y);
     }
 }
 #[derive(Component)]
@@ -169,4 +201,55 @@ pub fn animate(
             );
         }
     }
+}
+
+#[derive(Component)]
+pub struct Lamp;
+#[derive(Component)]
+pub struct Hint;
+pub fn flashlight(
+    keys: Res<ButtonInput<KeyCode>>,
+    menu: Res<menu::Menu>,
+    body: Res<Body>,
+    cam: Single<&Transform, With<Player>>,
+    sun: Single<(&DirectionalLight, &Transform), Without<Lamp>>,
+    mut lamp: Single<(&mut SpotLight, &mut Transform), (With<Lamp>, Without<Player>)>,
+    mut hint: Single<&mut Visibility, With<Hint>>,
+    mut on: Local<bool>,
+    mut dusk: Local<bool>,
+    mut remaining: Local<f32>,
+    time: Res<Time>,
+) {
+    let dark = sun.0.illuminance < 3400. || sun.1.translation.y < 0.56;
+    if dark && !*dusk {
+        *remaining = 7.;
+    }
+    *dusk = dark;
+    if !menu.stopped() {
+        let test = time.elapsed_secs() >= 8.
+            && !*on
+            && std::env::args().any(|a| a == "--test-lamp")
+            && std::env::args().any(|a| a == "--smoke");
+        if keys.just_pressed(KeyCode::KeyF) || test {
+            *on = !*on;
+            *remaining = 0.;
+        }
+        *remaining -= time.delta_secs();
+    }
+    **hint = if dark && *remaining > 0. && !menu.stopped() {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    lamp.0.intensity = if *on { 1850000. } else { 0. };
+    let aim = cam.translation + *cam.forward() * 11. - Vec3::Y * 0.6;
+    let origin = if body.third && body.arm > 1.45 {
+        body.pos
+            .map(|p| p + Vec3::Y * 1.47)
+            .unwrap_or(cam.translation)
+    } else {
+        cam.translation
+    };
+    *lamp.1 = Transform::from_translation(origin + *cam.right() * 0.23 + *cam.forward() * 0.32)
+        .looking_at(aim, Vec3::Y);
 }
