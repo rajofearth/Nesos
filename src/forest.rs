@@ -605,7 +605,8 @@ pub fn crown(
 }
 
 // Alpha-weighted box filtering avoids black fringes from transparent atlas texels.
-pub fn filter_pines(
+pub fn filter_landscape(
+    soil: Res<Assets<crate::stream::Terrain>>,
     pines: Res<crate::stream::Pines>,
     materials: Res<Assets<crate::meadow::Grass>>,
     mut images: ResMut<Assets<Image>>,
@@ -615,13 +616,21 @@ pub fn filter_pines(
         return;
     }
     let mut ready = true;
-    for h in &pines.0 {
-        let Some(tex) = materials
-            .get(h)
-            .and_then(|m| m.base.base_color_texture.as_ref())
-        else {
-            continue;
-        };
+    let trees = pines
+        .0
+        .iter()
+        .filter_map(|h| materials.get(h)?.base.base_color_texture.as_ref());
+    let terrain = soil.iter().flat_map(|(_, m)| {
+        let ext = &m.extension;
+        m.base.base_color_texture.iter().chain([
+            &ext.gravel,
+            &ext.stone,
+            &ext.litter,
+            &ext.moss,
+            &ext.turf,
+        ])
+    });
+    for tex in trees.chain(terrain) {
         let Some(image) = images.get(tex) else {
             ready = false;
             continue;

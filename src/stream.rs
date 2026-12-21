@@ -24,15 +24,15 @@ use std::{
 pub struct Soil {
     #[texture(100)]
     #[sampler(101)]
-    gravel: Handle<Image>,
+    pub(crate) gravel: Handle<Image>,
     #[texture(102)]
-    stone: Handle<Image>,
+    pub(crate) stone: Handle<Image>,
     #[texture(103)]
-    litter: Handle<Image>,
+    pub(crate) litter: Handle<Image>,
     #[texture(104)]
-    moss: Handle<Image>,
+    pub(crate) moss: Handle<Image>,
     #[texture(105)]
-    turf: Handle<Image>,
+    pub(crate) turf: Handle<Image>,
 }
 impl MaterialExtension for Soil {
     fn fragment_shader() -> ShaderRef {
@@ -164,11 +164,13 @@ fn build(k: IVec2) -> Tile {
             );
             uv.push([x / 3., z / 3.]);
             let v = 0.76 + noise(x * 0.16, z * 0.16) * 0.24;
+            // Preserve the blade palette when the individual blades become subpixel.
+            let dry = (0.42 + noise(x * 0.15, z * 0.15) * 0.52).clamp(0., 1.);
             let litter = (noise(x * 0.095, z * 0.095) * 0.75 + 0.42).clamp(0.05, 0.94);
             colors.push(if h < 0.27 {
                 [v * 0.6, v * 0.54, v * 0.39, 1.]
             } else {
-                [v * 0.59, v * 0.82, litter, 1.]
+                [v * 0.59, v * 0.82, litter, dry]
             });
             if i < N && j < N {
                 let a = j * (N + 1) + i;

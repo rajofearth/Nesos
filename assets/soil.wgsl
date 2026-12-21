@@ -1,4 +1,5 @@
 #import bevy_pbr::{
+    mesh_view_bindings::view,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting,main_pass_post_lighting_processing}
@@ -23,7 +24,14 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  let moss=textureSample(moss_map,ground_sampler,p.xz*0.39).rgb;
  let soil=mix(mix(pbr.material.base_color.rgb,turf*0.71,0.48),needles*0.51,in.color.b*0.68);
  let meadow=mix(soil,turf*vec3(0.66,0.84,0.48),smoothstep(0.22,0.65,p.y)*(0.44+0.22*sin(p.x*0.35+p.z*0.4)));
- let surface=mix(mix(meadow,bank*0.53,wet),mix(rock*0.59,moss*0.72,in.color.b),slope);
+ // Match the 36-59 m blade fade without a second set of grass meshes.
+ let far=smoothstep(30.,58.,distance(view.world_position.xz,p.xz));
+ let dry=in.color.a;
+ let cover=mix(vec3(0.046,0.103,0.021),vec3(0.23,0.185,0.065),dry);
+ let grass=cover*(0.68+1.5*turf.g+0.28*in.color.b);
+ let soil_cover=mix(meadow,grass,far*0.76);
+ let cliff=mix(rock*0.59,moss*0.72,max(in.color.b,far*0.54));
+ let surface=mix(mix(soil_cover,bank*0.53,wet),cliff,slope*(1.-far*0.25*smoothstep(0.64,0.93,in.world_normal.y)));
  pbr.material.base_color=vec4(surface*(1.-0.43*wet),1.);
  pbr.material.perceptual_roughness=0.96-0.42*wet;
  var out:FragmentOutput;

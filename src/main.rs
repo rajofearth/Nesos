@@ -146,7 +146,7 @@ fn main() {
             Update,
             (
                 forest::soften_boundary,
-                forest::filter_pines,
+                forest::filter_landscape,
                 diagnostics,
                 walk,
                 avatar::pose,
