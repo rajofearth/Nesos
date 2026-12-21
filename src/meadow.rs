@@ -12,6 +12,8 @@ use bevy::{
 pub struct Wind {
     #[uniform(100)]
     pub strength: f32,
+    #[uniform(102)]
+    pub weather: Vec4,
     #[uniform(101)]
     pub contact: Vec2,
 }
@@ -32,6 +34,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         },
         extension: Wind {
             contact: Vec2::ZERO,
+            weather: Vec4::ZERO,
             strength: 1.,
         },
     });

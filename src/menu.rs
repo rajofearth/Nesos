@@ -520,6 +520,9 @@ fn atmosphere(
     mut menu: ResMut<Menu>,
     time: Res<Time>,
     mut phase: Local<Option<f32>>,
+    mut wind_time: Local<f32>,
+    mut foliage: ResMut<Assets<super::meadow::Grass>>,
+    player: Single<&Transform, (With<Player>, Without<DirectionalLight>)>,
     mut views: Query<&mut DistanceFog>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform)>,
     mut skies: ResMut<Assets<super::horizon::Sky>>,
@@ -542,6 +545,29 @@ fn atmosphere(
     }
     let a = *t * std::f32::consts::TAU;
     let day = ((a.sin() + 0.12) / 0.28).clamp(0., 1.);
+    // Advect a broad pressure field past the valley. Solar heating strengthens
+    // upslope flow in daylight and cooler air drains downhill at night.
+    if !menu.stopped() {
+        *wind_time += time.delta_secs();
+    }
+    let p = player.translation.xz();
+    let t = *wind_time;
+    let pressure = |q: Vec2| super::world::noise(q.x * 0.003 - t * 0.017, q.y * 0.003 + t * 0.009);
+    let slope = |d: Vec2| super::world::height(p.x + d.x, p.y + d.y);
+    let gradient = Vec2::new(
+        slope(Vec2::X * 6.) - slope(-Vec2::X * 6.),
+        slope(Vec2::Y * 6.) - slope(-Vec2::Y * 6.),
+    ) / 12.;
+    let delta = |d: Vec2| pressure(p - d * 28.) - pressure(p + d * 28.);
+    let flow = Vec2::new(0.44, 0.16)
+        + Vec2::new(delta(Vec2::X), delta(Vec2::Y)) * 2.3
+        + gradient * a.sin() * 0.56;
+    let dir_w = flow.normalize_or_zero();
+    let shelter = (1. - (slope(-dir_w * 16.) - slope(Vec2::ZERO)).max(0.) * 0.14).max(0.24);
+    let speed = flow.length().min(1.35) * shelter * (0.56 + 0.44 * a.sin().max(0.));
+    for (_, m) in foliage.iter_mut() {
+        m.extension.weather = Vec4::new(dir_w.x, dir_w.y, speed, t);
+    }
     let elevation = a.sin().abs();
     let dir = Vec3::new(a.cos(), 0.26 + elevation * 0.95, -0.73).normalize();
     sun.0.illuminance = 220. + day * (4200. + 4000. * elevation);

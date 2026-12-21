@@ -185,8 +185,8 @@ pub fn update(
         ids.push(
             c.spawn((
                 crate::avatar::Prop { fern: false },
-                SceneRoot(assets.load("rocks/boulder_01/stone.gltf#Scene0")),
-                Transform::from_xyz(x, height(x, z) - s * 0.22, z)
+                SceneRoot(assets.load(crate::world::stone(x, z, false))),
+                Transform::from_xyz(x, height(x, z) - s * crate::world::burial(), z)
                     .with_rotation(Quat::from_rotation_y(r() * 6.28))
                     .with_scale(Vec3::new(s * 1.4, s * 0.78, s)),
             ))
@@ -214,15 +214,23 @@ pub fn update(
             let path = if fern {
                 "rocks/fern_02/fern_02.gltf#Scene0"
             } else {
-                "rocks/boulder_01/stone.gltf#Scene0"
+                crate::world::stone(p.x, p.y, false)
             };
             ids.push(
                 c.spawn((
                     crate::avatar::Prop { fern },
                     SceneRoot(assets.load(path)),
-                    Transform::from_xyz(p.x, h - if fern { 0.04 } else { s * 0.23 }, p.y)
-                        .with_rotation(Quat::from_rotation_y(r() * 6.283185))
-                        .with_scale(Vec3::splat(s)),
+                    Transform::from_xyz(
+                        p.x,
+                        h - if fern {
+                            0.04
+                        } else {
+                            s * crate::world::burial()
+                        },
+                        p.y,
+                    )
+                    .with_rotation(Quat::from_rotation_y(r() * 6.283185))
+                    .with_scale(Vec3::splat(s)),
                 ))
                 .id(),
             );

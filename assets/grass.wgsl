@@ -1,22 +1,34 @@
 #import bevy_pbr::{mesh_functions,forward_io::{Vertex,VertexOutput},mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> strength:f32;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> contact:vec2<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> weather:vec4<f32>;
 @vertex
 fn vertex(v:Vertex)->VertexOutput{
  var out:VertexOutput;
- let t=globals.time;
+ let t=weather.w;
  var p=mesh_functions::mesh_position_local_to_world(mesh_functions::get_world_from_local(v.instance_index),vec4(v.position,1.)).xyz;
- let gust=sin(dot(p.xz,vec2(0.81,0.48))-t*1.9)+0.46*sin(dot(p.xz,vec2(2.9,-1.2))-t*3.1);
  let away=p.xz-view.world_position.xz;
+ let dist=length(away);
+ let dir=weather.xy;
+ let phase=select(dot(p.xz,vec2(0.083,0.047)),v.color.x,strength<0.);
+ let wave=phase-t*0.57;
+ let gust=weather.z*(0.12+smoothstep(-0.3,1.2,sin(wave)+0.48*sin(wave*1.79+t*0.17)));
+ if strength<0. {
+ // Tree attributes are shared by bark and needles. Plain white atlas cards remain still.
+ let weight=select(v.color.z,0.,all(v.color==vec4(1.)));
+ let bend=weight*(0.105+0.044*sin(wave*2.2));
+ let flutter=v.color.w*sqrt(weight)*0.032*sin(dot(p.xyz,vec3(0.8,1.4,0.3))-t*2.8);
+ let sx=floor(v.color.y/256.);
+ let slope=(vec2(sx,v.color.y-256.*sx)-128.)/127.;
+ let exposure=clamp(1.+dot(slope,dir)*1.8,0.28,1.2);
+ let sway=exposure*gust*(bend+flutter)*(1.-smoothstep(24.,64.,dist));
+ p+=vec3(dir.x,0.,dir.y)*sway;
+ }else{
  let separation=p.xz-contact; let push=separation*(1.-smoothstep(0.08,0.92,length(separation)));
  let bend=v.uv.x*v.uv.x*abs(v.uv.y)*strength;
- let dist=length(away); let movement=1.-smoothstep(4.,12.,dist);
- let delta=bend*(vec2(0.085,0.035)*gust*movement+push*1.9);
- if strength<0. {
- let crown=smoothstep(1.5,19.,p.y);
- let sway=sin(t*1.36-dot(p.xz,vec2(0.17,0.09)))*0.23+gust*0.067;
- p+=vec3(sway,gust*0.026,sway*0.44)*crown*(1.-smoothstep(15.,52.,dist));
- }else{
+ let movement=1.-smoothstep(4.,12.,dist);
+ let ripple=sin(dot(p.xz,vec2(0.81,0.48))-t*2.2);
+ let delta=bend*(dir*(0.16+0.075*ripple)*gust*movement+push*1.9);
  // Alpha 0.25 marks opaque, coarse ground cover. Keep it outside the close view.
  let tuft=v.color.a<0.5;
  let coarse=max(1.-smoothstep(10.,26.,dist),smoothstep(69.,103.,dist));
@@ -32,7 +44,7 @@ fn vertex(v:Vertex)->VertexOutput{
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
  out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),v.normal,strength<0.);
- out.color=v.color; if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.046,0.072,0.024),smoothstep(8.,32.,dist)*0.32),v.color.a);}
+ out.color=vec4(1.); if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.046,0.072,0.024),smoothstep(8.,32.,dist)*0.32),v.color.a);}
  out.uv=v.uv;
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
  out.instance_index=v.instance_index;

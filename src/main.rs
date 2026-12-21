@@ -808,6 +808,10 @@ fn profile(
 
 #[cfg(feature = "firstone")]
 fn firstone_assets(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "firstone/rockA.glb");
+    bevy::asset::embedded_asset!(app, "firstone/rockB.glb");
+    bevy::asset::embedded_asset!(app, "firstone/rockC.glb");
+
     bevy::asset::embedded_asset!(app, "firstone/distant.png");
     bevy::asset::embedded_asset!(app, "firstone/A.png");
     bevy::asset::embedded_asset!(app, "firstone/B.png");

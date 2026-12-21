@@ -73,6 +73,7 @@ pub fn spawn(
                 base: mats.get(h).unwrap().clone(),
                 extension: crate::meadow::Wind {
                     contact: Vec2::ZERO,
+                    weather: Vec4::ZERO,
                     strength: -1.,
                 },
             })
@@ -88,6 +89,7 @@ pub fn spawn(
             base: far,
             extension: crate::meadow::Wind {
                 contact: Vec2::ZERO,
+                weather: Vec4::ZERO,
                 strength: -1.,
             },
         }));
@@ -153,6 +155,7 @@ impl Batch {
 struct MeshBuilder {
     ox: f32,
     oz: f32,
+    wind: Vec<[f32; 4]>,
     uv: Vec<[f32; 2]>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
@@ -164,6 +167,7 @@ impl MeshBuilder {
         Self {
             ox,
             oz,
+            wind: vec![],
             uv: Vec::new(),
             positions: Vec::new(),
             normals: Vec::new(),
@@ -216,7 +220,11 @@ impl MeshBuilder {
         )
         .with_inserted_attribute(
             Mesh::ATTRIBUTE_COLOR,
-            vec![[1.0f32; 4]; self.positions.len()],
+            if self.wind.is_empty() {
+                vec![[1.0f32; 4]; self.positions.len()]
+            } else {
+                self.wind
+            },
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
@@ -552,6 +560,17 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         rng.range(0.60, 0.95)
     };
     let origin = Vec3::new(x, ground - 0.05, z);
+    let height = [28., 27., 19.][kind] * scale;
+    // Bake the local slope once per tree. A ridge can shelter one stand while
+    // the next catches the same gust. No terrain samples in the vertex shader.
+    let sample = crate::world::height;
+    let slope = Vec2::new(
+        sample(x + 9., z) - sample(x - 9., z),
+        sample(x, z + 9.) - sample(x, z - 9.),
+    ) / 18.;
+    let phase = x * 0.083 + z * 0.047;
+    let aspect = (slope.clamp(Vec2::splat(-1.), Vec2::ONE) * 127.).round() + 128.;
+    let packed = aspect.x * 256. + aspect.y;
     for material in [0, kind + 1] {
         let dst = batch.get(chunk, material);
         let base = dst.positions.len() as u32;
@@ -564,6 +583,14 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
             dst.positions.push([p.x - dst.ox, p.y, p.z - dst.oz]);
             dst.normals
                 .push((rot * Vec3::new(f(12), f(16), f(20))).to_array());
+            // Carry gust phase and slope, normalized bend and branch flexibility through batching.
+            let level = ((p.y - origin.y) / height).clamp(0., 1.);
+            let flex = if material == 0 {
+                0.
+            } else {
+                ((p - origin).xz().length() / (scale * 3.)).min(1.)
+            };
+            dst.wind.push([phase, packed, level * level, flex]);
             dst.uv.push([f(24), f(28)]);
         }
         bytes = &bytes[nv * 32..];

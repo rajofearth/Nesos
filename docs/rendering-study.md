@@ -55,3 +55,11 @@ On streamed tiles, low clumps share one mesh per tile. They rise into view betwe
 Rebuild the private atlas with `python tools/firstone.py P:/Unity-Projects/firstone` before compiling with Firstone. The two perpendicular views for each of A, B and D share one texture. The earlier atlas always showed pine A. Detailed meshes are unchanged. Check the 69 m switch in motion, since a still frame cannot establish temporal stability.
 
 At 1280 × 800 on the ARM64 Adreno X1-45 build, the slope settled at 33–34 FPS compared with 35–36 before adding the extra layer. The streamed river reached 60 FPS and the moving route ranged from 37 to 60 after startup before the last four home tiles received clumps. The far slope still reads too smooth in places. Four release tests passed including repeatable tussock positions.
+
+### Firstone terrain, rocks and wind
+
+Run `python tools/firstone_landscape.py P:/Unity-Projects/firstone` alongside the pine bake before building with Firstone. This reads the project without changing it. The local inputs in `src/firstone` remain outside git. The new bake requires UnityPy, scipy, numpy, Pillow, ufbx and trimesh.
+
+Terrain 1,1 contains 2049 × 2049 samples across 1 km. The bake subtracts the broad grade from the lightly filtered surface and keeps every fourth sample. The game mirrors that relief across tile edges and blends it over 3 to 22 m from the bank. The seeded river and broader hills still determine the layout. No Unity noise generator was assumed. The three textured rock meshes use 856, 1100 and 838 triangles. Pine A, B and D retain their existing SpeedTree LOD2 geometry.
+
+The shader previously measured tree height above sea level. Each pine now carries its own gust phase, local slope, squared height above its root and branch flexibility. The base stays planted. Distant cards stay still. The weather uniform approximates a moving pressure gradient and solar heating around the player. Daytime flow tends uphill and reverses after dark. Terrain exposure is sampled once per tree during generation. Grass uses the same passing gusts with faster local ripples. This is an artistic model without physical temperature or pressure units.

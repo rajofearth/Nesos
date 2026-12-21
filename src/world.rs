@@ -31,6 +31,43 @@ pub fn noise(x: f32, z: f32) -> f32 {
     (f(i, j) * (1. - u) + f(i + 1, j) * u) * (1. - v)
         + (f(i, j + 1) * (1. - u) + f(i + 1, j + 1) * u) * v
 }
+pub fn burial() -> f32 {
+    // Imported rocks are centered on their bounds. The flatter variants
+    // have only 0.32 units above their centre before scaling.
+    if cfg!(feature = "firstone") {
+        0.055
+    } else {
+        0.24
+    }
+}
+pub fn stone(x: f32, z: f32, ledge: bool) -> &'static str {
+    if cfg!(feature = "firstone") {
+        let i = ((x * 19. + z * 37.).floor() as i32).rem_euclid(3) as usize;
+        return [
+            "embedded://nesos/firstone/rockA.glb#Scene0",
+            "embedded://nesos/firstone/rockB.glb#Scene0",
+            "embedded://nesos/firstone/rockC.glb#Scene0",
+        ][i];
+    }
+    if ledge {
+        "rocks/boulder_01/ledge.gltf#Scene0"
+    } else {
+        "rocks/boulder_01/stone.gltf#Scene0"
+    }
+}
+#[cfg(feature = "firstone")]
+fn relief(x: f32, z: f32) -> f32 {
+    const DATA: &[u8; 513 * 513 * 4] = include_bytes!("firstone/relief.bin");
+    let axis = |p: f32| 512. - ((p * 0.512 + 256.).rem_euclid(1024.) - 512.).abs();
+    let (a, b) = (axis(x), axis(z));
+    let (i, j) = ((a as usize).min(511), (b as usize).min(511));
+    let at = |u: usize, v: usize| {
+        let k = (v * 513 + u) * 4;
+        f32::from_le_bytes(DATA[k..k + 4].try_into().unwrap())
+    };
+    let row = |v| at(i, v) + (at(i + 1, v) - at(i, v)) * (a - i as f32);
+    row(j) + (row(j + 1) - row(j)) * (b - j as f32)
+}
 pub fn height(x: f32, z: f32) -> f32 {
     let d = (x - river(z)).abs() - 3.45 + noise(x * 0.55, z * 0.55) * 0.56;
     let bank = d * if d < 0. { 0.16 } else { 0.31 } + noise(x * 1.7, z * 1.7) * 0.045;
@@ -46,6 +83,11 @@ pub fn height(x: f32, z: f32) -> f32 {
         .min(0.83 + hill + 0.33 * noise(x * 0.29, z * 0.29) + 0.09 * noise(x * 1.2, z * 1.2))
         + rise;
     let bed = home * (1. - mix) + wild * mix;
+    #[cfg(feature = "firstone")]
+    let bed = {
+        let weight = ((d - 3.) / 19.).clamp(0., 1.);
+        bed + weight * weight * (3. - 2. * weight) * relief(x, z) * 0.52
+    };
     let pool = ((-d - 1.35) * 0.65).clamp(0., 1.) * (0.5 + 0.5 * (z * 0.13).cos());
     let basin = (noise(x * 0.019, z * 0.019) - 0.49).max(0.) * 25.;
     bed - 1.65 * pool * mix - mix * basin * (d / 14.).clamp(0., 1.)
@@ -194,8 +236,8 @@ pub fn spawn(
         let size = 0.075 + 0.47 * (t * 1.87).sin().abs().powi(6);
         c.spawn((
             crate::avatar::Prop { fern: false },
-            SceneRoot(assets.load("rocks/boulder_01/stone.gltf#Scene0")),
-            Transform::from_xyz(x, h - size * 0.24, z)
+            SceneRoot(assets.load(stone(x, z, false))),
+            Transform::from_xyz(x, h - size * burial(), z)
                 .with_scale(Vec3::new(size * 1.5, size * 0.78, size))
                 .with_rotation(Quat::from_rotation_y(t * 1.8)),
         ));
@@ -211,8 +253,8 @@ pub fn spawn(
     ] {
         c.spawn((
             crate::avatar::Prop { fern: false },
-            SceneRoot(assets.load("rocks/boulder_01/ledge.gltf#Scene0")),
-            Transform::from_xyz(x, height(x, z) - size * 0.27, z)
+            SceneRoot(assets.load(stone(x, z, true))),
+            Transform::from_xyz(x, height(x, z) - size * burial(), z)
                 .with_scale(Vec3::splat(size))
                 .with_rotation(Quat::from_rotation_y(z)),
         ));
