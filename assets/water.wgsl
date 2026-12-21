@@ -58,9 +58,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sky = mix(haze, vec3(0.055, 0.195, 0.38), sqrt(max(r.y, 0.0)))
         + warmth*0.38*pow(alignment, 12.0);
     let screen=in.position.xy/view.viewport.zw;
-    let uv=vec2(screen.x,1.0-screen.y)+slope*vec2(0.095,0.18);
+    let uv=vec2(screen.x,1.0-screen.y)+slope*vec2(0.052,0.072);
     let reflection=textureSample(mirror_map,mirror_map_sampler,clamp(uv,vec2(0.002),vec2(0.998))).rgb;
     let body=vec3(0.019,0.046,0.031);
     let color=mix(body*lighting.w,reflection,0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3*lighting.w+vec3(0.055)*max(ring,0.);
-    return vec4(color,0.76+0.23*fresnel);
+    return vec4(color,0.88+0.11*fresnel);
 }

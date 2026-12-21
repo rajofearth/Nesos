@@ -61,7 +61,9 @@ pub fn spawn(
         mat.perceptual_roughness = 1.;
     }
     let bark = mats.get_mut(&mat_handles[0]).unwrap();
-    bark.base_color = Color::srgb(0.76, 0.76, 0.76);
+    bark.base_color = Color::srgb(0.64, 0.61, 0.57);
+    bark.reflectance = 0.035;
+    bark.perceptual_roughness = 0.98;
     bark.base_color_texture = Some(crate::world::texture(assets, "bark_brown_02.png"));
     let mut batch = Batch::new();
 

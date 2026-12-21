@@ -140,7 +140,13 @@ fn main() {
         )
         .add_systems(
             Startup,
-            (setup, meadow::plant, stream::init, horizon::spawn),
+            (
+                setup,
+                avatar::spawn,
+                meadow::plant,
+                stream::init,
+                horizon::spawn,
+            ),
         )
         .add_systems(
             Update,
@@ -150,6 +156,7 @@ fn main() {
                 diagnostics,
                 walk,
                 avatar::pose,
+                avatar::animate,
                 stream::update,
                 cover::update,
                 sync_mirror,
@@ -450,6 +457,14 @@ fn walk(
     };
     let yaw = yaw - delta.x;
     cam.rotation = Quat::from_euler(EulerRot::YXZ, yaw, (pitch - delta.y).clamp(-1.5, 1.5), 0.);
+    if keys.just_pressed(KeyCode::KeyV) {
+        body.third = !body.third;
+        body.facing = yaw + std::f32::consts::PI;
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        body.choice = (body.choice + 1) % 3;
+        body.third = true;
+    }
     let down = |k| (!session.smoke && keys.pressed(k)) as u8 as f32;
     let dir = Vec3::new(
         down(KeyCode::KeyD) - down(KeyCode::KeyA),
@@ -458,9 +473,9 @@ fn walk(
     )
     .normalize_or_zero();
     let speed = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-        7.5
+        if body.third { 4.35 } else { 7.5 }
     } else {
-        3.4
+        if body.third { 1.72 } else { 3.4 }
     };
     let start = body.pos.unwrap_or(cam.translation);
     let motion = Quat::from_rotation_y(yaw) * dir;
@@ -499,6 +514,31 @@ fn walk(
         body.pos = Some(p);
         body.speed = p.xz().distance(start.xz()) / time.delta_secs().max(0.001);
         p.y = (p.y + 1.62).max(0.32);
+        if body.pos.is_some() && motion.length_squared() > 0.01 {
+            let goal = motion.x.atan2(motion.z);
+            let diff = goal - body.facing;
+            body.facing += diff.sin().atan2(diff.cos()) * (1. - (-18. * time.delta_secs()).exp());
+        }
+        if body.third {
+            let root = p - Vec3::Y * 0.46;
+            let mut arm = 4.1f32;
+            for i in 1..=41 {
+                let q = root + *cam.back() * i as f32 * 0.1;
+                if q.y < world::height(q.x, q.z).max(0.) + 0.25
+                    || trunks
+                        .0
+                        .iter()
+                        .any(|&(x, z)| q.xz().distance_squared(Vec2::new(x, z)) < 0.32)
+                {
+                    arm = (i - 1) as f32 * 0.1;
+                    break;
+                }
+            }
+            body.arm = arm.min(body.arm + time.delta_secs() * 5.);
+            if body.arm > 1.45 {
+                p = root + *cam.back() * body.arm;
+            }
+        }
         cam.translation = p;
     }
 }

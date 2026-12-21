@@ -99,20 +99,23 @@ pub fn update(
                 i + 5,
             ]);
         };
-    for _ in 0..1120 {
-        let Vec2 { x, y: z } = o + Vec2::new(r(), r()) * CELL;
+    // Jitter within a grid so a whole stretch cannot miss the random samples.
+    for cell in 0..34 * 34 {
+        let jitter = Vec2::new(r(), r()) * 0.8 + Vec2::splat(0.1);
+        let Vec2 { x, y: z } =
+            o + (Vec2::new((cell % 34) as f32, (cell / 34) as f32) + jitter) * (CELL / 34.);
         let y = height(x, z);
         let patch = noise(x * 0.36, z * 0.36) * 0.68 + noise(x * 1.7, z * 1.7) * 0.32;
-        let bank = y < 0.34;
+        let bank = y < 0.48;
         let home = x.abs().max(z.abs()) < crate::stream::SIZE;
-        if y < 0.012
+        if y < -0.045
             || r()
                 > if bank {
-                    0.68 + patch
+                    1.0
                 } else if home {
-                    0.55 + patch * 0.39
+                    (0.68 + patch * 0.39).max(0.48)
                 } else {
-                    0.88 + patch * 0.48
+                    (0.88 + patch * 0.48).max(0.65)
                 }
         {
             continue;
@@ -131,7 +134,11 @@ pub fn update(
             ribbon(
                 root + d * r() * 0.12,
                 d,
-                0.004 + r() * 0.005,
+                if bank {
+                    0.009 + r() * 0.008
+                } else {
+                    0.006 + r() * 0.006
+                },
                 len * (0.55 + r() * 0.56),
                 len * r() * 0.72,
                 tint * (0.66 + r() * 0.49),

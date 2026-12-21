@@ -7,6 +7,22 @@ pub fn install() -> io::Result<String> {
     let folder = root.join(env!("CARGO_PKG_VERSION"));
     let files: &[(&str, &[u8])] = &[
         (
+            "assets/Female_Adult_04.glb",
+            include_bytes!("../assets/Female_Adult_04.glb"),
+        ),
+        (
+            "assets/Female_Adult_07.glb",
+            include_bytes!("../assets/Female_Adult_07.glb"),
+        ),
+        (
+            "assets/Male_Adult_05.glb",
+            include_bytes!("../assets/Male_Adult_05.glb"),
+        ),
+        (
+            "Rocketbox-LICENSE.md",
+            include_bytes!("../docs/Rocketbox-LICENSE.md"),
+        ),
+        (
             "assets/bark_brown_02.png",
             include_bytes!("../assets/bark_brown_02.png"),
         ),

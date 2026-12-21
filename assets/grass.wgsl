@@ -2,6 +2,19 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> strength:f32;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> contact:vec2<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> weather:vec4<f32>;
+fn h(p:vec2<f32>)->f32{
+ let a=fract(p.xyx*vec3(0.1031,0.103,0.0973));
+ let b=a+dot(a,a.yzx+33.33);
+ return fract((b.x+b.y)*b.z);
+}
+fn n(p:vec2<f32>)->f32{
+ let i=floor(p);let f=fract(p);let u=f*f*(3.-2.*f);
+ return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+1.),u.x),u.y);
+}
+fn shade(pos:vec3<f32>)->f32{
+ let cell=pos.xz*0.016-vec2(0.035,0.012)*globals.time+vec2(0.,-1.17);
+ return 1.-0.34*smoothstep(0.38,0.68,n(cell)*0.67+n(cell*2.1)*0.33);
+}
 @vertex
 fn vertex(v:Vertex)->VertexOutput{
  var out:VertexOutput;
@@ -45,6 +58,7 @@ fn vertex(v:Vertex)->VertexOutput{
  out.position=position_world_to_clip(p);
  out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),v.normal,strength<0.);
  out.color=vec4(1.); if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.046,0.072,0.024),smoothstep(8.,32.,dist)*0.32),v.color.a);}
+ out.color=vec4(out.color.rgb*shade(p),out.color.a);
  out.uv=v.uv;
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
  out.instance_index=v.instance_index;

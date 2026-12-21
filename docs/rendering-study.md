@@ -63,3 +63,10 @@ Run `python tools/firstone_landscape.py P:/Unity-Projects/firstone` alongside th
 Terrain 1,1 contains 2049 × 2049 samples across 1 km. The bake subtracts the broad grade from the lightly filtered surface and keeps every fourth sample. The game mirrors that relief across tile edges and blends it over 3 to 22 m from the bank. The seeded river and broader hills still determine the layout. No Unity noise generator was assumed. The three textured rock meshes use 856, 1100 and 838 triangles. Pine A, B and D retain their existing SpeedTree LOD2 geometry.
 
 The shader previously measured tree height above sea level. Each pine now carries its own gust phase, local slope, squared height above its root and branch flexibility. The base stays planted. Distant cards stay still. The weather uniform approximates a moving pressure gradient and solar heating around the player. Daytime flow tends uphill and reverses after dark. Terrain exposure is sampled once per tree during generation. Grass uses the same passing gusts with faster local ripples. This is an artistic model without physical temperature or pressure units.
+
+### Daylight and reflection pass
+
+Clouds drift in world space. Two broad noise layers from the sky darken vegetation and streamed soil with an approximate fixed midday projection. This does not shadow every material or track the changing sun angle. Bark uses higher roughness and lower reflectance. The mirror pass clips submerged streamed soil, water samples a smaller distortion offset and the riverbed contributes less through the surface. Recheck the original bend while moving.
+
+Use `--smoke --hiker --lineup` to inspect all three local Rocketbox conversions. Add `--stride` for the walk cycle. Normal play uses one visible model with idle, walk and run clips. Deep swimming still needs its own animation.
+The bank pass uses a jittered 34 by 34 grid per nearby 8 m cell. Every sample between -0.045 and 0.48 m receives reeds. Streamed blades increase to nine per clump at the waterline. At 1280 by 800 the reach test ranged from 44 to 57 FPS after startup. A green reflection patch is still visible at the bend.

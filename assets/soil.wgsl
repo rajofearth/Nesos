@@ -1,5 +1,5 @@
 #import bevy_pbr::{
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view,globals},
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting,main_pass_post_lighting_processing}
@@ -10,10 +10,24 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var litter: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var moss_map: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var turf_map: texture_2d<f32>;
+fn h(p:vec2<f32>)->f32{
+ let a=fract(p.xyx*vec3(0.1031,0.103,0.0973));
+ let b=a+dot(a,a.yzx+33.33);
+ return fract((b.x+b.y)*b.z);
+}
+fn n(p:vec2<f32>)->f32{
+ let i=floor(p);let f=fract(p);let u=f*f*(3.-2.*f);
+ return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+1.),u.x),u.y);
+}
+fn shade(pos:vec3<f32>)->f32{
+ let cell=pos.xz*0.016-vec2(0.035,0.012)*globals.time+vec2(0.,-1.17);
+ return 1.-0.34*smoothstep(0.38,0.68,n(cell)*0.67+n(cell*2.1)*0.33);
+}
 @fragment
 fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  var pbr=pbr_input_from_standard_material(in,front);
  let p=in.world_position.xyz;
+ if view.world_position.y<0. && p.y<0. {discard;}
  let bank=textureSample(gravel,ground_sampler,p.xz*0.43).rgb;
  let rock=textureSample(stone,ground_sampler,(p.xz+vec2(p.y*0.35,p.y*0.55))*0.19).rgb;
  let needles=textureSample(litter,ground_sampler,p.xz*0.32).rgb;
@@ -34,8 +48,8 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  let grass=cover*(0.42+0.88*turf.g+0.36*in.color.b+0.92*tufts);
  let soil_cover=mix(meadow,grass,far*0.89);
  let cliff=mix(rock*0.59,moss*0.72,max(in.color.b,far*0.54));
- let surface=mix(mix(soil_cover,bank*0.53,wet),cliff,slope*(1.-far*0.25*smoothstep(0.64,0.93,in.world_normal.y)));
- pbr.material.base_color=vec4(surface*(1.-0.43*wet),1.);
+ let surface=mix(mix(soil_cover,mix(bank*0.38,moss*vec3(0.41,0.58,0.29),smoothstep(0.,0.23,p.y)),wet),cliff,slope*(1.-far*0.25*smoothstep(0.64,0.93,in.world_normal.y)));
+ pbr.material.base_color=vec4(shade(p)*surface*(1.-0.43*wet),1.);
  pbr.material.perceptual_roughness=0.96-0.42*wet;
  var out:FragmentOutput;
  out.color=main_pass_post_lighting_processing(pbr,apply_pbr_lighting(pbr));

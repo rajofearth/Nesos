@@ -288,19 +288,20 @@ fn build(k: IVec2) -> Tile {
         let z = o.y + ((cell / CELLS) as f32 + rand()) * (SIZE / CELLS as f32);
         let h = height(x, z);
         let patch = noise(x * 0.36, z * 0.36);
-        if h < 0.1 || rand() > 0.83 + patch * 0.37 {
+        let shore = ((1.2 - h) / 0.95).clamp(0., 1.);
+        if h < -0.04 || rand() > (0.83 + patch * 0.37).max(0.66 + 0.34 * shore) {
             continue;
         }
         let dry = crate::world::dryness(x, z, h);
         let tint = crate::world::grass_color(dry) * (0.79 + rand() * 0.42);
         // Spread the four blades around the root while varying their orientation.
         let rotation = rand() * std::f32::consts::TAU;
-        for quadrant in 0..4 {
+        for quadrant in 0..4 + (shore * 5.).round() as usize {
             let angle = rotation + (quadrant as f32 + rand() * 0.72) * std::f32::consts::FRAC_PI_2;
             let d = Vec3::new(angle.cos(), 0., angle.sin());
-            let base = Vec3::new(x, h - 0.044, z) + d * 0.115;
+            let base = Vec3::new(x, h - 0.044, z) + d * (0.07 + rand() * 0.11);
             let w = Vec3::new(-d.z, 0., d.x) * 0.029;
-            let len = 0.17 + rand() * 0.25 + patch * 0.085;
+            let len = 0.20 + rand() * 0.24 + patch * 0.065 + shore * (0.12 + rand() * 0.19);
             let i = pos.len() as u32;
             indices.extend([i, i + 1, i + 2]);
             for (pt, t) in [

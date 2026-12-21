@@ -10,7 +10,7 @@ WASD walks, Shift sprints and the mouse looks around. Esc opens Settings through
 
 ## Current view
 
-Crossing ships in first person. The prototype character was removed after animation tests.
+The development build starts in first person. Press V to switch views and C to cycle through three animated [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) hikers. The camera pulls forward near trees and terrain. The [MIT notice](docs/Rocketbox-LICENSE.md) ships with the portable build. The published 0.4.0 binaries still use first person only.
 
 ## Build and test
 

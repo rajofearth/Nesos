@@ -570,7 +570,7 @@ fn atmosphere(
     }
     let elevation = a.sin().abs();
     let dir = Vec3::new(a.cos(), 0.26 + elevation * 0.95, -0.73).normalize();
-    sun.0.illuminance = 220. + day * (4200. + 4000. * elevation);
+    sun.0.illuminance = 220. + day * (3600. + 3350. * elevation);
     sun.0.color = Color::srgb(
         0.49 + day * 0.51,
         0.68 + day * (0.09 + 0.21 * elevation),

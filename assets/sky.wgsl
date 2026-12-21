@@ -15,9 +15,9 @@ fn fragment(in:VertexOutput)->@location(0) vec4<f32>{
  let d=normalize(in.world_position.xyz-view.world_position);
  let sun=max(dot(d,lighting.xyz),0.);
  let up=max(d.y,0.);
- let p=d.xz/(up+0.13)*2.2+vec2(globals.time*0.009,0.);
+ let p=d.xz/(up+0.13)*2.2+view.world_position.xz*0.016-vec2(0.035,0.012)*globals.time;
  let f=n(p)*0.52+n(p*2.1)*0.26+n(p*4.3)*0.14+n(p*8.7)*0.08;
- let clouds=smoothstep(0.48,0.73,f)*smoothstep(0.,0.18,up);
+ let clouds=smoothstep(0.41,0.68,f)*smoothstep(0.,0.18,up);
  let blue=mix(vec3(0.62,0.75,0.86),vec3(0.042,0.18,0.42),sqrt(up));
  let sky=mix(blue,mix(vec3(1.1,1.06,1.),vec3(0.57,0.65,0.73),clouds),clouds);
  let dusk=1.-smoothstep(0.10,0.48,lighting.y);
