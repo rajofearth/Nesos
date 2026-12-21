@@ -570,6 +570,7 @@ fn atmosphere(
     }
     let elevation = a.sin().abs();
     let dir = Vec3::new(a.cos(), 0.26 + elevation * 0.95, -0.73).normalize();
+    sun.0.shadows_enabled = day > 0.12;
     sun.0.illuminance = 220. + day * (3600. + 3350. * elevation);
     sun.0.color = Color::srgb(
         0.49 + day * 0.51,
@@ -587,6 +588,8 @@ fn atmosphere(
     for mut fog in &mut views {
         fog.color = Color::srgb(0.06 + day * 0.59, 0.10 + day * 0.63, 0.18 + day * 0.62);
         fog.directional_light_color = Color::NONE;
-        fog.falloff = FogFalloff::Exponential { density: 0.015 };
+        fog.falloff = FogFalloff::Exponential {
+            density: 0.015 + 0.037 * (1. - day),
+        };
     }
 }

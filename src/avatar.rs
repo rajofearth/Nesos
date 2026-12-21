@@ -207,14 +207,114 @@ pub fn animate(
 pub struct Lamp;
 #[derive(Component)]
 pub struct Hint;
+#[derive(Component)]
+pub struct Gear(bool);
+pub fn equipment(
+    mut c: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let rubber = mats.add(StandardMaterial {
+        emissive: LinearRgba::rgb(0.008, 0.010, 0.012),
+        base_color: Color::srgb(0.105, 0.113, 0.12),
+        perceptual_roughness: 0.74,
+        ..default()
+    });
+    let alloy = mats.add(StandardMaterial {
+        emissive: LinearRgba::rgb(0.042, 0.048, 0.055),
+        base_color: Color::srgb(0.31, 0.33, 0.34),
+        metallic: 0.65,
+        perceptual_roughness: 0.42,
+        ..default()
+    });
+    let glove = mats.add(StandardMaterial {
+        emissive: LinearRgba::rgb(0.075, 0.039, 0.019),
+        base_color: Color::srgb(0.29, 0.21, 0.145),
+        perceptual_roughness: 0.91,
+        ..default()
+    });
+    let lens = mats.add(StandardMaterial {
+        emissive: LinearRgba::rgb(8., 7., 5.),
+        ..default()
+    });
+    for hand in [false, true] {
+        c.spawn((Gear(hand), Transform::default(), Visibility::Hidden))
+            .with_children(|root| {
+                if !hand {
+                    for (r, len, z, mat) in [
+                        (0.029, 0.215, 0., &rubber),
+                        (0.041, 0.053, -0.095, &alloy),
+                        (0.043, 0.012, -0.124, &rubber),
+                        (0.035, 0.004, -0.132, &lens),
+                        (0.031, 0.015, 0.106, &alloy),
+                    ] {
+                        root.spawn((
+                            Mesh3d(meshes.add(Cylinder::new(r, len))),
+                            MeshMaterial3d(mat.clone()),
+                            Transform::from_xyz(0., 0., z)
+                                .with_rotation(Quat::from_rotation_x(1.5707964)),
+                            NotShadowCaster,
+                        ));
+                    }
+                } else {
+                    let ball = meshes.add(Sphere::new(1.).mesh().uv(16, 10));
+                    let mut part =
+                        |xyz: Vec3, size: Vec3, angle: f32, mat: &Handle<StandardMaterial>| {
+                            root.spawn((
+                                Mesh3d(ball.clone()),
+                                MeshMaterial3d(mat.clone()),
+                                Transform::from_translation(xyz)
+                                    .with_scale(size)
+                                    .with_rotation(Quat::from_rotation_x(angle)),
+                                NotShadowCaster,
+                            ));
+                        };
+                    part(
+                        Vec3::new(0.039, -0.067, 0.19),
+                        Vec3::new(0.066, 0.062, 0.17),
+                        0.35,
+                        &rubber,
+                    );
+                    part(
+                        Vec3::new(0.026, -0.021, 0.032),
+                        Vec3::new(0.042, 0.043, 0.078),
+                        0.2,
+                        &glove,
+                    );
+                    for i in 0..4 {
+                        part(
+                            Vec3::new(-0.017, -0.021, -0.019 + i as f32 * 0.022),
+                            Vec3::new(0.028, 0.026, 0.012),
+                            0.,
+                            &glove,
+                        );
+                    }
+                    part(
+                        Vec3::new(0.024, 0.022, 0.008),
+                        Vec3::new(0.02, 0.016, 0.052),
+                        0.22,
+                        &glove,
+                    );
+                }
+            });
+    }
+}
 pub fn flashlight(
     keys: Res<ButtonInput<KeyCode>>,
     menu: Res<menu::Menu>,
     body: Res<Body>,
     cam: Single<&Transform, With<Player>>,
-    sun: Single<(&DirectionalLight, &Transform), Without<Lamp>>,
+    sun: Single<(&DirectionalLight, &Transform), (Without<Lamp>, Without<Gear>)>,
     mut lamp: Single<(&mut SpotLight, &mut Transform), (With<Lamp>, Without<Player>)>,
     mut hint: Single<&mut Visibility, With<Hint>>,
+    hands: Query<(Entity, &Name, &GlobalTransform)>,
+    parents: Query<&ChildOf>,
+    hikers: Query<&Hiker>,
+    mut gear: Query<
+        (&Gear, &mut Transform, &mut Visibility),
+        (Without<Lamp>, Without<Player>, Without<Hint>),
+    >,
+    mut water: ResMut<Assets<Water>>,
     mut on: Local<bool>,
     mut dusk: Local<bool>,
     mut remaining: Local<f32>,
@@ -241,15 +341,40 @@ pub fn flashlight(
     } else {
         Visibility::Hidden
     };
-    lamp.0.intensity = if *on { 1850000. } else { 0. };
-    let aim = cam.translation + *cam.forward() * 11. - Vec3::Y * 0.6;
-    let origin = if body.third && body.arm > 1.45 {
-        body.pos
-            .map(|p| p + Vec3::Y * 1.47)
-            .unwrap_or(cam.translation)
+    lamp.0.intensity = if *on {
+        if dark { 4800000. } else { 1850000. }
     } else {
-        cam.translation
+        0.
     };
-    *lamp.1 = Transform::from_translation(origin + *cam.right() * 0.23 + *cam.forward() * 0.32)
-        .looking_at(aim, Vec3::Y);
+    let third = body.third && body.arm > 1.45 && body.pos.is_some();
+    let mut origin =
+        cam.translation + *cam.right() * 0.17 - *cam.up() * 0.119 + *cam.forward() * 0.52;
+    if third {
+        for (entity, name, tr) in &hands {
+            if name.as_str() == "Bip01 R Hand"
+                && parents
+                    .iter_ancestors(entity)
+                    .any(|e| hikers.get(e).is_ok_and(|h| h.0 == body.choice))
+            {
+                origin = tr.translation() - Vec3::Y * 0.065 + *cam.forward() * 0.045;
+                break;
+            }
+        }
+    }
+    let aim = cam.translation + *cam.forward() * 12.;
+    let pose = Transform::from_translation(origin).looking_at(aim, *cam.up());
+    for (piece, mut tr, mut vis) in &mut gear {
+        *tr = pose;
+        *vis = if *on && (!piece.0 || !third) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    *lamp.1 = pose;
+    lamp.1.translation += *pose.forward() * 0.145;
+    for (_, w) in water.iter_mut() {
+        w.beam = lamp.1.translation.extend(if *on { 1. } else { 0. });
+        w.ray = pose.forward().as_vec3().extend(0.);
+    }
 }

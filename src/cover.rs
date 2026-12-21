@@ -105,7 +105,9 @@ pub fn update(
         let Vec2 { x, y: z } =
             o + (Vec2::new((cell % 34) as f32, (cell / 34) as f32) + jitter) * (CELL / 34.);
         let y = height(x, z);
-        let patch = noise(x * 0.36, z * 0.36) * 0.68 + noise(x * 1.7, z * 1.7) * 0.32;
+        let patch = noise(x * 0.36, z * 0.36) * 0.58
+            + noise(x * 1.7, z * 1.7) * 0.32
+            + 0.25 * (0.4 - crate::world::dryness(x, z, y));
         let bank = y < 0.48;
         let home = x.abs().max(z.abs()) < crate::stream::SIZE;
         if y < -0.045

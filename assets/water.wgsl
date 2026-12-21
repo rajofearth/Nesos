@@ -26,6 +26,8 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> wake: array<vec4<f32>,4>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> beam:vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> ray:vec4<f32>;
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
@@ -73,6 +75,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv=vec2(screen.x,1.0-screen.y)+slope*vec2(0.052,0.072);
     let reflection=textureSample(mirror_map,mirror_map_sampler,clamp(uv,vec2(0.002),vec2(0.998))).rgb;
     let body=vec3(0.019,0.046,0.031);
-    let color=mix(body*lighting.w,reflection,0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3*lighting.w;
-    return vec4(color,0.88+0.11*fresnel);
+    let path=in.world_position.xyz-beam.xyz;
+    let spot=beam.w*smoothstep(0.89,0.984,dot(normalize(path),ray.xyz))*(1.-smoothstep(4.,28.,length(path)));
+    let color=mix(body*lighting.w,mix(sky*0.045,reflection,lighting.w),0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3*lighting.w;
+    return vec4(color+spot*vec3(0.041,0.053,0.036),mix(0.88+0.11*fresnel,0.19,spot*(1.-fresnel)));
 }

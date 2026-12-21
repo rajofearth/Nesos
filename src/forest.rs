@@ -334,6 +334,12 @@ fn plant_trees(batch: &mut Batch) -> Vec<(f32, f32)> {
             continue;
         }
         let y = crate::world::height(x, z);
+        if y < 0.38
+            || (crate::world::height(x + 1., z) - y).hypot(crate::world::height(x, z + 1.) - y)
+                > 0.82
+        {
+            continue;
+        }
         add_tree(batch, Batch::chunk_of(x, z), x, z, y, &mut rng);
         spots.push((x, z));
     }

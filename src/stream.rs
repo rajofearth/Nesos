@@ -259,20 +259,22 @@ fn build(k: IVec2) -> Tile {
         (state >> 40) as f32 / 16777216.
     };
     let mut spots = vec![];
-    for i in 0..9 {
-        let x = o.x + (i % 3) as f32 * 9.6 + 1.7 + rand() * 6.;
-        let z = o.y + (i / 3) as f32 * 9.6 + 1.7 + rand() * 6.;
-        if height(x, z) > 0.5 && noise(x * 0.033, z * 0.033) + rand() > 0.23 {
-            spots.push((x, z));
-        }
-    }
-    // Add younger stands on sheltered slopes, leaving the river corridor open.
-    for _ in 0..24 {
+    // Sample irregular stands. Wet margins and steep faces support fewer trees.
+    for _ in 0..44 {
         let x = o.x + rand() * SIZE;
         let z = o.y + rand() * SIZE;
-        if height(x, z) > 0.42
-            && noise(x * 0.077, z * 0.077) + rand() > 0.56
-            && spots.iter().all(|&(a, b)| (a - x).hypot(b - z) > 2.7)
+        let h = height(x, z);
+        if h < 0.43 {
+            continue;
+        }
+        let grade = (height(x + 1., z) - h).hypot(height(x, z + 1.) - h);
+        let grove = noise(x * 0.053, z * 0.053);
+        let spacing = 3.6 - 0.9 * grove;
+        if grade < 0.85
+            && rand() < 0.57 + 0.37 * grove - 0.32 * grade
+            && spots
+                .iter()
+                .all(|&(a, b): &(f32, f32)| (a - x).hypot(b - z) > spacing)
         {
             spots.push((x, z));
         }
@@ -341,6 +343,8 @@ pub fn update(
     blades: Res<Blades>,
     mut meshes: ResMut<Assets<Mesh>>,
     cam: Single<&Transform, With<Player>>,
+    sun: Single<&DirectionalLight>,
+    mut visibility: Query<&mut Visibility>,
     mut followers: Query<&mut Transform, (With<Follow>, Without<Player>)>,
     mut trunks: ResMut<Trunks>,
 ) {
@@ -349,6 +353,24 @@ pub fn update(
     for mut t in &mut followers {
         t.translation.x = p.x;
         t.translation.z = p.z;
+    }
+    // Keep streamed state warm. Only skip tiles wholly beyond the beam and fog.
+    for (k, tile) in &map.active {
+        let delta =
+            (p.xz() - (k.as_vec2() + Vec2::splat(0.5)) * SIZE).abs() - Vec2::splat(SIZE * 0.5);
+        let hide = sun.illuminance < 400. && delta.max(Vec2::ZERO).length_squared() > 48. * 48.;
+        let target = if hide {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        for &e in &tile.entities {
+            if let Ok(mut v) = visibility.get_mut(e) {
+                if *v != target {
+                    *v = target;
+                }
+            }
+        }
     }
     let mut changed = false;
     if map.center != center {

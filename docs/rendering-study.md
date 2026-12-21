@@ -78,3 +78,11 @@ F toggles a warm 34 m spotlight in either view. It follows the camera aim from s
 The grass shader bends a narrow strip behind the player along their travel direction. Four recent alternating foot contacts drive short, drifting wave slopes in shallow water. The contacts follow distance travelled rather than skeletal foot timing. See [interactive grass](https://penev.tech/labs/grass) and [water surface normals](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models).
 
 Run `python tools/firstone_ferns.py P:/Unity-Projects/firstone` before building with Firstone. This reads the three Fern meshes and the fourth TIFF channel for opacity. Firstone also contains Heather A/B, grass and dry grass A–D, shrubs and twig bushes under Prefabs/Details. Those remain candidates for future biome work.
+
+### Handheld light, night rendering and valley shape
+
+C and V switch cameras. B cycles hikers. F reveals the flashlight and toggles the beam. The first-person glove is assembled from simple geometry. In third person the right hand bone supplies the lamp position and the camera controls aim. The wrist still follows the animation. Water reduces reflection opacity inside the cone so the underlying lit mesh can show through.
+
+At night the renderer skips directional shadow maps, mirror updates and streamed tiles entirely beyond 48 metres. The light reaches 34 metres. The map retains loaded state. This saves rendering work without reducing texture resolution. Test with `--smoke --night --test-lamp` and compare against `--smoke --hiker --test-lamp`.
+
+[Red Blob Games on terrain and tree spacing](https://www.redblobgames.com/maps/terrain-from-noise/) informed the separate moisture and stand fields. Streamed stands use minimum spacing within each tile, slope rejection and a wetter exclusion zone. The river corridor varies in width and the old straight ramp is replaced by warped multi-scale relief. [Génevaux et al. on hydrology](https://perso.liris.cnrs.fr/egalin/Articles/2013-river-networks.pdf) describe building terrain around a drainage network. This build still uses a single prescribed channel at a fixed water level. A downhill tributary network would need a varying water surface and a new flow field.

@@ -8,8 +8,12 @@ use bevy::{
 // One continuous moisture field for the ground, near ribbons and streamed tufts.
 pub fn dryness(x: f32, z: f32, h: f32) -> f32 {
     let exposure = (h * 0.32).clamp(0., 1.);
-    (0.16 + 0.23 * exposure + 0.28 * noise(x * 0.085, z * 0.085) + 0.13 * noise(x * 0.43, z * 0.43))
-        .clamp(0., 0.81)
+    (0.10
+        + 0.23 * exposure
+        + 0.12 * ((x - river(z)).abs() / 16.).min(1.)
+        + 0.28 * noise(x * 0.085, z * 0.085)
+        + 0.13 * noise(x * 0.43, z * 0.43))
+    .clamp(0., 0.81)
 }
 pub fn grass_color(d: f32) -> Vec3 {
     Vec3::new(0.028, 0.069, 0.021).lerp(Vec3::new(0.154, 0.141, 0.055), d)
@@ -81,16 +85,24 @@ fn relief(x: f32, z: f32) -> f32 {
     row(j) + (row(j + 1) - row(j)) * (b - j as f32)
 }
 pub fn height(x: f32, z: f32) -> f32 {
-    let d = (x - river(z)).abs() - 3.45 + noise(x * 0.55, z * 0.55) * 0.56;
+    let d = (x - river(z)).abs() - 3.45 - 0.85 * noise(z * 0.052, 17.)
+        + noise(x * 0.55, z * 0.55) * 0.56;
     let bank = d * if d < 0. { 0.16 } else { 0.31 } + noise(x * 1.7, z * 1.7) * 0.045;
     let hill = (d - 4.).max(0.) * (0.17 + 0.11 * noise(x * 0.09, z * 0.09));
-    let rise = ((-z - 13.) * 0.36).max(0.);
+    let warp = noise(x * 0.032 + 7., z * 0.032) * 8.;
+    let valley = (d / 17.).clamp(0., 1.);
+    let rise = valley
+        * valley
+        * (3. - 2. * valley)
+        * (1.7
+            + 1.5 * noise((x + warp) * 0.047, z * 0.042)
+            + 0.45 * noise(x * 0.12, (z - warp) * 0.12));
     let mix = ((x.abs().max(z.abs()) - 28.8) / 25.).clamp(0., 1.);
     let mix = mix * mix * (3. - 2. * mix);
     let field = 0.72 + 0.34 * noise(x * 0.17, z * 0.17) + 0.09 * noise(x * 0.7, z * 0.7);
     let hills = (d.max(0.) / 28.).min(1.)
         * (5. + 4.6 * noise(x * 0.024, z * 0.024) + 2. * noise(x * 0.066, z * 0.066)).max(0.);
-    let wild = bank.min(field + hills);
+    let wild = bank.min(field + hills + rise * 0.58);
     let home = bank
         .min(0.83 + hill + 0.33 * noise(x * 0.29, z * 0.29) + 0.09 * noise(x * 1.2, z * 1.2))
         + rise;

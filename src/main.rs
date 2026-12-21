@@ -35,6 +35,10 @@ struct Water {
     lighting: Vec4,
     #[uniform(3)]
     wake: [Vec4; 4],
+    #[uniform(4)]
+    beam: Vec4,
+    #[uniform(5)]
+    ray: Vec4,
     #[texture(1)]
     #[sampler(2)]
     reflection: Handle<Image>,
@@ -143,6 +147,7 @@ fn main() {
             (
                 setup,
                 avatar::spawn,
+                avatar::equipment,
                 meadow::plant,
                 stream::init,
                 horizon::spawn,
@@ -211,6 +216,8 @@ fn setup(
         Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
         MeshMaterial3d(water.add(Water {
             wake: [Vec4::ZERO; 4],
+            beam: Vec4::ZERO,
+            ray: Vec4::ZERO,
             lighting: Vec4::Y,
             reflection,
         })),
@@ -489,11 +496,11 @@ fn walk(
     };
     let yaw = yaw - delta.x;
     cam.rotation = Quat::from_euler(EulerRot::YXZ, yaw, (pitch - delta.y).clamp(-1.5, 1.5), 0.);
-    if keys.just_pressed(KeyCode::KeyV) {
+    if keys.just_pressed(KeyCode::KeyV) || keys.just_pressed(KeyCode::KeyC) {
         body.third = !body.third;
         body.facing = yaw + std::f32::consts::PI;
     }
-    if keys.just_pressed(KeyCode::KeyC) {
+    if keys.just_pressed(KeyCode::KeyB) {
         body.choice = (body.choice + 1) % 3;
         body.third = true;
     }
@@ -642,6 +649,7 @@ fn sync_mirror(
     mut camera: Single<&mut Camera, With<Mirror>>,
     time: Res<Time<Real>>,
     mut last: Local<f64>,
+    sun: Single<&DirectionalLight>,
 ) {
     let mut eye = player.translation;
     eye.y = -eye.y;
@@ -649,6 +657,10 @@ fn sync_mirror(
     dir.y = -dir.y;
     let next = Transform::from_translation(eye).looking_to(dir, Vec3::Y);
     let now = time.elapsed_secs_f64();
+    if sun.illuminance < 400. {
+        camera.is_active = false;
+        return;
+    }
     camera.is_active = next.translation.distance_squared(mirror.translation) > 0.00001
         || next.rotation.dot(mirror.rotation).abs() < 0.9999999
         || now - *last > 0.22;
