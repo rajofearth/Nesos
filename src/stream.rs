@@ -240,9 +240,11 @@ fn build(k: IVec2) -> Tile {
     let mut colors = vec![];
     let mut uv = vec![];
     let mut indices = vec![];
-    for _ in 0..5350 {
-        let x = o.x + rand() * SIZE;
-        let z = o.y + rand() * SIZE;
+    // Jitter one clump per cell so random clusters cannot leave large holes.
+    const CELLS: u32 = 73;
+    for cell in 0..CELLS * CELLS {
+        let x = o.x + ((cell % CELLS) as f32 + rand()) * (SIZE / CELLS as f32);
+        let z = o.y + ((cell / CELLS) as f32 + rand()) * (SIZE / CELLS as f32);
         let h = height(x, z);
         let patch = noise(x * 0.36, z * 0.36);
         if h < 0.1 || rand() > 0.83 + patch * 0.37 {
@@ -250,10 +252,12 @@ fn build(k: IVec2) -> Tile {
         }
         let dry = (0.32 + noise(x * 0.15, z * 0.15) * 0.52 + rand() * 0.2).clamp(0., 1.);
         let tint = Vec3::new(0.046, 0.103, 0.021).lerp(Vec3::new(0.23, 0.185, 0.065), dry);
-        for _ in 0..4 {
-            let angle = rand() * 6.283185;
+        // Spread the four blades around the root while varying their orientation.
+        let rotation = rand() * std::f32::consts::TAU;
+        for quadrant in 0..4 {
+            let angle = rotation + (quadrant as f32 + rand() * 0.72) * std::f32::consts::FRAC_PI_2;
             let d = Vec3::new(angle.cos(), 0., angle.sin());
-            let base = Vec3::new(x, h - 0.044, z) + d * 0.09;
+            let base = Vec3::new(x, h - 0.044, z) + d * 0.115;
             let w = Vec3::new(-d.z, 0., d.x) * 0.038;
             let len = 0.24 + rand() * 0.33 + patch * 0.1;
             let i = pos.len() as u32;
@@ -367,7 +371,7 @@ pub fn update(
                     NotShadowCaster,
                     bevy::camera::visibility::VisibilityRange {
                         start_margin: 0.0..0.0,
-                        end_margin: 68.0..68.0,
+                        end_margin: 65.0..65.0,
                         use_aabb: true,
                     },
                 ))
@@ -451,6 +455,17 @@ mod tests {
         let a = build(IVec2::new(-5, 3));
         let b = build(IVec2::new(-5, 3));
         assert_eq!(a.spots, b.spots);
+        assert!(a.blades.count_vertices() > 0);
+        assert_eq!(
+            a.blades
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3(),
+            b.blades
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+        );
         assert_eq!(
             a.ground
                 .attribute(Mesh::ATTRIBUTE_POSITION)

@@ -24,8 +24,8 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  let moss=textureSample(moss_map,ground_sampler,p.xz*0.39).rgb;
  let soil=mix(mix(pbr.material.base_color.rgb,turf*0.71,0.48),needles*0.51,in.color.b*0.68);
  let meadow=mix(soil,turf*vec3(0.66,0.84,0.48),smoothstep(0.22,0.65,p.y)*(0.44+0.22*sin(p.x*0.35+p.z*0.4)));
- // Match the 36-59 m blade fade without a second set of grass meshes.
- let far=smoothstep(30.,58.,distance(view.world_position.xz,p.xz));
+ // Match the 38-65 m blade fade without a second set of grass meshes.
+ let far=smoothstep(32.,62.,distance(view.world_position.xz,p.xz));
  let dry=in.color.a;
  let cover=mix(vec3(0.046,0.103,0.021),vec3(0.23,0.185,0.065),dry);
  let grass=cover*(0.68+1.5*turf.g+0.28*in.color.b);

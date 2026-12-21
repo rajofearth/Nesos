@@ -17,7 +17,7 @@ fn vertex(v:Vertex)->VertexOutput{
  let sway=sin(t*1.36-dot(p.xz,vec2(0.17,0.09)))*0.23+gust*0.067;
  p+=vec3(sway,gust*0.026,sway*0.44)*crown*(1.-smoothstep(15.,52.,dist));
  }else{
- p.y-=smoothstep(36.,59.,dist)*(abs(v.uv.y)*v.uv.x+0.11);
+ p.y-=smoothstep(38.,65.,dist)*(abs(v.uv.y)*v.uv.x+0.11);
  // Restore some projected width as a ribbon turns edge-on.
  let facing = v.normal.xz;
  let eye = away * inverseSqrt(max(dot(away,away),0.0001));
