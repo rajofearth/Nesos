@@ -41,6 +41,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (seed >> 8) as f32 / 16777216.
     };
+    let span = crate::stream::SIZE / 5.;
     for tile in 0..100 {
         let mut pos = vec![];
         let mut normals = vec![];
@@ -50,23 +51,23 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
         let mut count = 0;
         let mut distant = Vec::new();
         for _ in 0..1800 {
-            let x = ((tile % 10) as f32 + rand()) * 5. - 25.;
-            let z = ((tile / 10) as f32 + rand()) * 5. - 25.;
+            let x = ((tile % 10) as f32 + rand()) * span - crate::stream::SIZE;
+            let z = ((tile / 10) as f32 + rand()) * span - crate::stream::SIZE;
             let y = height(x, z);
-            if y < 0.045 || (x.abs() > 12. && rand() > 0.52 + 0.25 * noise(x * 0.35, z * 0.35)) {
+            let edge = ((x.abs() - 7. + noise(x * 0.18, z * 0.18) * 3.) / 11.).clamp(0., 1.);
+            let density =
+                1. - edge * edge * (3. - 2. * edge) * (0.43 - 0.24 * noise(x * 0.35, z * 0.35));
+            if y < 0.045 || (edge > 0. && rand() > density) {
                 continue;
             }
             let patch = noise(x * 0.76, z * 0.76);
             if rand() > 0.78 + patch * 0.48 || (y < 0.17 && rand() > 0.24) {
                 continue;
             }
-            let dry = (0.37 + noise(x * 0.46, z * 0.46) * 0.53 + rand() * 0.28).clamp(0., 1.);
-            let h = if x < -11. {
-                0.20 + rand() * 0.25
-            } else {
-                (0.23 + 0.14 * patch + rand() * 0.18) * if y < 0.28 { 1.65 } else { 1. }
-            };
-            let hue = Vec3::new(0.12, 0.235, 0.038).lerp(Vec3::new(0.51, 0.425, 0.15), dry * dry);
+            let dry = crate::world::dryness(x, z, y);
+            let reeds = 1. + 0.65 * ((0.36 - y) / 0.18).clamp(0., 1.);
+            let h = (0.23 + 0.12 * patch + rand() * 0.2) * reeds;
+            let hue = crate::world::grass_color(dry) * (0.84 + rand() * 0.35);
             for blade in 0..4 {
                 let angle = rand() * 6.283185;
                 let dir = Vec3::new(angle.sin(), 0., angle.cos());
@@ -82,7 +83,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                     * if seed_head {
                         0.21
                     } else {
-                        0.15 + rand() * 0.68
+                        0.28 + rand() * 0.85
                     };
                 let w = if seed_head {
                     0.005
@@ -93,7 +94,7 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                 for (k, t) in [0.0f32, 0.46, 0.79, 1.].into_iter().enumerate() {
                     let p = root + Vec3::Y * length * (t - 0.17 * t * t) + dir * lean * t * t;
                     let n = (Vec3::Y + dir * (0.28 + t * 0.45)).normalize();
-                    let tint = hue * (0.12 + 0.95 * t) + Vec3::new(0.08, 0.068, 0.018) * t.powi(4);
+                    let tint = hue * (0.12 + 0.95 * t) + Vec3::new(0.019, 0.022, 0.009) * t.powi(4);
                     for sign in [-1., 1.] {
                         pos.push((p + side * w * sign * (1. - t * t)).to_array());
                         normals.push(n.to_array());
@@ -138,9 +139,9 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
 
         // Both levels use the same local origin for distance tests.
         let center = Vec3::new(
-            (tile % 10) as f32 * 5. - 22.5,
+            (tile % 10) as f32 * span - 4.5 * span,
             0.,
-            (tile / 10) as f32 * 5. - 22.5,
+            (tile / 10) as f32 * span - 4.5 * span,
         );
         let center = center.with_y(height(center.x, center.z));
         for p in &mut pos {
@@ -189,6 +190,19 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                     use_aabb: false,
                 },
                 Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(mat.clone()),
+                bevy::camera::visibility::RenderLayers::layer(1),
+                NotShadowCaster,
+            ));
+        }
+    }
+    // The four permanent tiles are skipped by the streaming queue.
+    for x in -1..=0 {
+        for z in -1..=0 {
+            let origin = Vec2::new(x as f32, z as f32) * crate::stream::SIZE;
+            c.spawn((
+                Name::new("Meadow tussocks"),
+                Mesh3d(meshes.add(crate::stream::tussocks(origin, &mut rand))),
                 MeshMaterial3d(mat.clone()),
                 bevy::camera::visibility::RenderLayers::layer(1),
                 NotShadowCaster,

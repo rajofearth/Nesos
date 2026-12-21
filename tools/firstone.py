@@ -40,5 +40,12 @@ for key,name in dict(gravel='Pebbles_B',moss='Cliff_Mossy_E',turf='Grass_Moss_A'
  im.thumbnail((1024,1024))
  im.save(out/(key+'.png'))
 
-atlas=scene/'Prefabs/Trees/Pines/Pine_A/Textures/Pine_A_Billboard_Color.png'
-Image.open(atlas).save(out/'distant.png')
+# Pack the same two perpendicular views for each near mesh, keeping one draw material.
+atlas=Image.new("RGBA",(2048,1024))
+for i,kind in enumerate("ABD"):
+ source=Image.open(scene/f"Prefabs/Trees/Pines/Pine_{kind}/Textures/Pine_{kind}_Billboard_Color.png")
+ assert source.size==(2048,2048)
+ for j in range(2):
+  x=j*512
+  atlas.paste(source.crop((x,1024,x+256,2048)),((2*i+j)*256,0))
+atlas.save(out/"distant.png")

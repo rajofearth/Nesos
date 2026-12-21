@@ -104,7 +104,7 @@ pub fn update(
         let y = height(x, z);
         let patch = noise(x * 0.36, z * 0.36) * 0.68 + noise(x * 1.7, z * 1.7) * 0.32;
         let bank = y < 0.34;
-        let home = x.abs().max(z.abs()) < 25.;
+        let home = x.abs().max(z.abs()) < crate::stream::SIZE;
         if y < 0.012
             || r()
                 > if bank {
@@ -118,12 +118,7 @@ pub fn update(
             continue;
         }
         let root = Vec3::new(x, y - 0.047, z);
-        let dry = (0.25 + noise(x * 0.15, z * 0.15) * 0.53 + r() * 0.23).clamp(0., 1.);
-        let tint = if bank {
-            Vec3::new(0.102, 0.225, 0.049)
-        } else {
-            Vec3::new(0.052, 0.125, 0.026).lerp(Vec3::new(0.245, 0.205, 0.064), dry)
-        };
+        let tint = crate::world::grass_color(crate::world::dryness(x, z, y));
         let len = if bank {
             0.47 + r() * 0.52
         } else {

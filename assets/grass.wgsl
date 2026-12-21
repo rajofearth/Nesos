@@ -17,7 +17,10 @@ fn vertex(v:Vertex)->VertexOutput{
  let sway=sin(t*1.36-dot(p.xz,vec2(0.17,0.09)))*0.23+gust*0.067;
  p+=vec3(sway,gust*0.026,sway*0.44)*crown*(1.-smoothstep(15.,52.,dist));
  }else{
- p.y-=smoothstep(38.,65.,dist)*(abs(v.uv.y)*v.uv.x+0.11);
+ // Alpha 0.25 marks opaque, coarse ground cover. Keep it outside the close view.
+ let tuft=v.color.a<0.5;
+ let coarse=max(1.-smoothstep(10.,26.,dist),smoothstep(69.,103.,dist));
+ p.y-=select(smoothstep(38.,65.,dist),coarse,tuft)*(abs(v.uv.y)*v.uv.x+0.11);
  // Restore some projected width as a ribbon turns edge-on.
  let facing = v.normal.xz;
  let eye = away * inverseSqrt(max(dot(away,away),0.0001));
@@ -29,7 +32,7 @@ fn vertex(v:Vertex)->VertexOutput{
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
  out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),v.normal,strength<0.);
- out.color=v.color; if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.085,0.126,0.035),smoothstep(8.,26.,dist)*0.78),v.color.a);}
+ out.color=v.color; if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.046,0.072,0.024),smoothstep(8.,32.,dist)*0.32),v.color.a);}
  out.uv=v.uv;
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
  out.instance_index=v.instance_index;

@@ -5,6 +5,15 @@ use bevy::{
     prelude::*,
     render::render_resource::PrimitiveTopology,
 };
+// One continuous moisture field for the ground, near ribbons and streamed tufts.
+pub fn dryness(x: f32, z: f32, h: f32) -> f32 {
+    let exposure = (h * 0.32).clamp(0., 1.);
+    (0.16 + 0.23 * exposure + 0.28 * noise(x * 0.085, z * 0.085) + 0.13 * noise(x * 0.43, z * 0.43))
+        .clamp(0., 0.81)
+}
+pub fn grass_color(d: f32) -> Vec3 {
+    Vec3::new(0.028, 0.069, 0.021).lerp(Vec3::new(0.154, 0.141, 0.055), d)
+}
 pub fn river(z: f32) -> f32 {
     noise(z * 0.013, 41.) * 34. * ((z.abs() - 29.) / 65.).clamp(0., 1.)
         + 3.7 * (z * 0.22).sin()

@@ -45,3 +45,13 @@ The [grass distance technique](https://developer.nvidia.com/gpugems/gpugems2/par
 ### Voxel test
 
 Run `python tools/voxel_probe.py` after importing Firstone. This CPU experiment samples alpha-masked triangles into surface voxels and renders 64 orthographic views per variant. At 64 cells high, A, B and D used 1,218, 741 and 2,048 occupied cells. At 128 they used 4,828, 2,786 and 7,970. These samples test the silhouette and storage cost. They do not benchmark a GPU voxel renderer. The game still draws four triangles per distant pine.
+
+### River edge and distant cover
+
+The ten meadow cells on each axis now span the full 57.6 m home square. The old 50 m planting area left 3.8 m on each side before streamed ground cover began. A continuous density ramp replaces the step at 12 m. Elevation and two scales of noise drive grass colour across the meadow, streamed blades and ground cover.
+
+On streamed tiles, low clumps share one mesh per tile. They rise into view between 10 and 26 m, overlap the detailed blades as those fade at 38–65 m, then sink between 69 and 103 m. Turf colour variation remains on the terrain. The first five-leaf version looked like giant folded paper near the camera. The revised version uses five tapered triangles per clump instead of fifteen.
+
+Rebuild the private atlas with `python tools/firstone.py P:/Unity-Projects/firstone` before compiling with Firstone. The two perpendicular views for each of A, B and D share one texture. The earlier atlas always showed pine A. Detailed meshes are unchanged. Check the 69 m switch in motion, since a still frame cannot establish temporal stability.
+
+At 1280 × 800 on the ARM64 Adreno X1-45 build, the slope settled at 33–34 FPS compared with 35–36 before adding the extra layer. The streamed river reached 60 FPS and the moving route ranged from 37 to 60 after startup before the last four home tiles received clumps. The far slope still reads too smooth in places. Four release tests passed including repeatable tussock positions.

@@ -52,7 +52,7 @@ pub fn spawn(
                     "embedded://nesos/firstone/D.png",
                 ][i - 1],
             ));
-            mat.base_color = Color::srgb(0.78, 0.82, 0.74);
+            mat.base_color = Color::srgb(0.65, 0.65, 0.66);
         }
         mat.alpha_mode = AlphaMode::Mask(0.35);
         mat.cull_mode = None;
@@ -82,6 +82,7 @@ pub fn spawn(
     if cfg!(feature = "firstone") {
         let mut far = mats.get(&mat_handles[1]).unwrap().clone();
         far.base_color_texture = Some(assets.load("embedded://nesos/firstone/distant.png"));
+        far.base_color = Color::srgb(0.49, 0.46, 0.52);
         far.alpha_mode = AlphaMode::Mask(0.32);
         variants.push(wind.add(crate::meadow::Grass {
             base: far,
@@ -503,16 +504,17 @@ pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
             };
             let h = [28., 27., 19.][kind] * scale;
             let p = Vec3::new(x, crate::world::height(x, z) - 0.25, z);
-            for (offset, u) in [(0., 0.001), (TAU * 0.25, 0.251)] {
+            for (offset, view) in [(0., 0.), (TAU * 0.25, 1.)] {
+                let u = 0.001 + (kind as f32 * 2. + view) * 0.125;
                 let d = Quat::from_rotation_y(angle + offset) * Vec3::X * h * 0.144;
                 let top = p + Vec3::Y * h;
                 for (v, uv) in [
                     (p - d, [u, 0.999]),
                     (p + d, [u + 0.123, 0.999]),
-                    (top - d, [u, 0.501]),
-                    (top - d, [u, 0.501]),
+                    (top - d, [u, 0.001]),
+                    (top - d, [u, 0.001]),
                     (p + d, [u + 0.123, 0.999]),
-                    (top + d, [u + 0.123, 0.501]),
+                    (top + d, [u + 0.123, 0.001]),
                 ] {
                     proxy.push(v, Vec3::Y);
                     proxy.uv.push(uv);

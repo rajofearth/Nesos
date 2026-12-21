@@ -40,7 +40,7 @@ impl MaterialExtension for Soil {
     }
 }
 pub type Terrain = ExtendedMaterial<StandardMaterial, Soil>;
-const SIZE: f32 = 28.8;
+pub const SIZE: f32 = 28.8;
 const SEED: u64 = 710239;
 #[derive(Component)]
 pub struct Follow;
@@ -50,6 +50,7 @@ pub struct Pines(pub Vec<Handle<Grass>>);
 pub struct Blades(pub Handle<Grass>);
 struct Tile {
     blades: Mesh,
+    scrub: Mesh,
     ground: Mesh,
     trees: Vec<(usize, Mesh)>,
     spots: Vec<(f32, f32)>,
@@ -139,6 +140,46 @@ pub(crate) fn seed(k: IVec2) -> u64 {
     SEED ^ (k.x as u64).wrapping_mul(0x9e3779b97f4a7c15)
         ^ (k.y as u64).wrapping_mul(0x94d049bb133111eb)
 }
+pub fn tussocks(o: Vec2, mut rand: impl FnMut() -> f32) -> Mesh {
+    // Persistent tussocks keep a broken silhouette where individual blades disappear.
+    // Each clump shares one root and uses five tapered blades, with no per-plant entity.
+    let mut fans = Vec::new();
+    let mut tones = Vec::new();
+    let mut weights = Vec::new();
+    for _ in 0..950 {
+        let x = o.x + rand() * SIZE;
+        let z = o.y + rand() * SIZE;
+        let h = height(x, z);
+        let patch = noise(x * 0.22, z * 0.22);
+        if h < 0.09 || patch + rand() * 0.65 < 0.32 {
+            continue;
+        }
+        let root = Vec3::new(x, h - 0.085, z);
+        let color =
+            crate::world::grass_color(crate::world::dryness(x, z, h)) * (0.58 + rand() * 0.5);
+        let scale = 0.34 + rand() * 0.38 + patch * 0.18;
+        for i in 0..5 {
+            let a = (i as f32 + rand() * 0.5) * 1.2566;
+            let d = Vec3::new(a.sin(), 0., a.cos());
+            let side = Vec3::new(-d.z, 0., d.x) * scale * 0.115;
+            let tip =
+                root + (d * (0.35 + 0.44 * rand()) + Vec3::Y * (0.45 + rand() * 0.53)) * scale;
+            for (pt, t) in [(root - side, 0.), (root + side, 0.), (tip, 1.)] {
+                fans.push(pt.to_array());
+                tones.push((color * (0.27 + t)).extend(0.25).to_array());
+                weights.push([t, scale]);
+            }
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0f32, 1., 0.]; fans.len()])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, fans)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, tones)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, weights)
+}
 fn build(k: IVec2) -> Tile {
     let o = k.as_vec2() * SIZE;
     let mut pos = vec![];
@@ -165,7 +206,7 @@ fn build(k: IVec2) -> Tile {
             uv.push([x / 3., z / 3.]);
             let v = 0.76 + noise(x * 0.16, z * 0.16) * 0.24;
             // Preserve the blade palette when the individual blades become subpixel.
-            let dry = (0.42 + noise(x * 0.15, z * 0.15) * 0.52).clamp(0., 1.);
+            let dry = crate::world::dryness(x, z, h);
             let litter = (noise(x * 0.095, z * 0.095) * 0.75 + 0.42).clamp(0.05, 0.94);
             colors.push(if h < 0.27 {
                 [v * 0.6, v * 0.54, v * 0.39, 1.]
@@ -250,22 +291,22 @@ fn build(k: IVec2) -> Tile {
         if h < 0.1 || rand() > 0.83 + patch * 0.37 {
             continue;
         }
-        let dry = (0.32 + noise(x * 0.15, z * 0.15) * 0.52 + rand() * 0.2).clamp(0., 1.);
-        let tint = Vec3::new(0.046, 0.103, 0.021).lerp(Vec3::new(0.23, 0.185, 0.065), dry);
+        let dry = crate::world::dryness(x, z, h);
+        let tint = crate::world::grass_color(dry) * (0.79 + rand() * 0.42);
         // Spread the four blades around the root while varying their orientation.
         let rotation = rand() * std::f32::consts::TAU;
         for quadrant in 0..4 {
             let angle = rotation + (quadrant as f32 + rand() * 0.72) * std::f32::consts::FRAC_PI_2;
             let d = Vec3::new(angle.cos(), 0., angle.sin());
             let base = Vec3::new(x, h - 0.044, z) + d * 0.115;
-            let w = Vec3::new(-d.z, 0., d.x) * 0.038;
-            let len = 0.24 + rand() * 0.33 + patch * 0.1;
+            let w = Vec3::new(-d.z, 0., d.x) * 0.029;
+            let len = 0.17 + rand() * 0.25 + patch * 0.085;
             let i = pos.len() as u32;
             indices.extend([i, i + 1, i + 2]);
             for (pt, t) in [
                 (base - w, 0.),
                 (base + w, 0.),
-                (base + (Vec3::Y + d * 0.58) * len, 1.),
+                (base + (Vec3::Y + d * (0.47 + 0.68 * dry)) * len, 1.),
             ] {
                 pos.push(pt.to_array());
                 uv.push([t, len]);
@@ -273,6 +314,7 @@ fn build(k: IVec2) -> Tile {
             }
         }
     }
+    let scrub = tussocks(o, rand);
     let blades = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -284,6 +326,7 @@ fn build(k: IVec2) -> Tile {
     .with_inserted_indices(Indices::U32(indices));
     Tile {
         blades,
+        scrub,
         ground,
         trees: forest::outer(&spots, seed(k)),
         spots,
@@ -361,6 +404,18 @@ pub fn update(
             ))
             .id(),
         ];
+        if tile.scrub.count_vertices() > 0 {
+            entities.push(
+                c.spawn((
+                    Name::new("Slope tussocks"),
+                    Mesh3d(meshes.add(tile.scrub)),
+                    MeshMaterial3d(blades.0.clone()),
+                    bevy::camera::visibility::RenderLayers::layer(1),
+                    NotShadowCaster,
+                ))
+                .id(),
+            );
+        }
         if tile.blades.count_vertices() > 0 {
             entities.push(
                 c.spawn((
@@ -456,6 +511,15 @@ mod tests {
         let b = build(IVec2::new(-5, 3));
         assert_eq!(a.spots, b.spots);
         assert!(a.blades.count_vertices() > 0);
+        assert!(a.scrub.count_vertices() > 0);
+        let positions = |mesh: &Mesh| {
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(positions(&a.scrub), positions(&b.scrub));
         assert_eq!(
             a.blades
                 .attribute(Mesh::ATTRIBUTE_POSITION)
