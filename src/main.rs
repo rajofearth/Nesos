@@ -299,13 +299,13 @@ fn setup(
         avatar::Lamp,
         RenderLayers::layer(0).with(1).with(2),
         SpotLight {
-            color: Color::srgb(1., 0.94, 0.82),
+            color: Color::srgb(0.78, 0.89, 1.),
             intensity: 0.,
-            range: 34.,
-            inner_angle: 0.16,
-            outer_angle: 0.47,
+            range: 36.,
+            inner_angle: 0.17,
+            outer_angle: 0.56,
             shadows_enabled: true,
-            shadow_map_near_z: 0.1,
+            shadow_map_near_z: 0.05,
             shadow_depth_bias: 0.012,
             shadow_normal_bias: 0.18,
             ..default()
@@ -396,6 +396,7 @@ fn diagnostics(
                         | "--menu"
                         | "--grove"
                         | "--wild"
+                        | "--bark"
                 )
             })
             .collect::<Vec<_>>();
@@ -465,8 +466,12 @@ fn walk(
         return;
     }
     if session.smoke && std::env::args().any(|a| a == "--slope") {
-        **cam = Transform::from_xyz(-26.2, 6.1, 39.5)
+        **cam = Transform::from_xyz(-26.2, world::height(-26.2, 39.5).max(0.) + 1.62, 39.5)
             .looking_to(Vec3::new(0.55, -0.12, -0.83), Vec3::Y);
+        return;
+    }
+    if session.smoke && std::env::args().any(|a| a == "--bark") {
+        **cam = bark_view(&trunks);
         return;
     }
     if session.smoke && std::env::args().any(|a| a == "--roam") {
@@ -564,8 +569,14 @@ fn walk(
         body.pos = Some(p);
         body.speed = p.xz().distance(start.xz()) / time.delta_secs().max(0.001);
         p.y = (p.y + 1.62).max(0.32);
-        if body.pos.is_some() && motion.length_squared() > 0.01 {
-            let goal = motion.x.atan2(motion.z);
+        let goal = if body.third {
+            Some(yaw + std::f32::consts::PI)
+        } else if motion.length_squared() > 0.01 {
+            Some(motion.x.atan2(motion.z))
+        } else {
+            None
+        };
+        if let Some(goal) = goal {
             let diff = goal - body.facing;
             body.facing += diff.sin().atan2(diff.cos()) * (1. - (-18. * time.delta_secs()).exp());
         }
@@ -848,6 +859,39 @@ fn river_view() -> Transform {
         -0.114,
         0.,
     ))
+}
+fn bark_view(trunks: &Trunks) -> Transform {
+    let mut spots = trunks.0.clone();
+    spots.sort_by(|a, b| {
+        let da = (a.0 + 7.).powi(2) + (a.1 - 17.).powi(2);
+        let db = (b.0 + 7.).powi(2) + (b.1 - 17.).powi(2);
+        da.total_cmp(&db)
+    });
+    for (x, z) in spots {
+        let ground = world::height(x, z);
+        if ground < 0.38 {
+            continue;
+        }
+        for i in 0..12 {
+            let angle = 0.7 + i as f32 * std::f32::consts::TAU / 12.;
+            let (dx, dz) = (angle.cos(), angle.sin());
+            let (cx, cz) = (x + dx * 2.35, z + dz * 2.35);
+            let eye_ground = world::height(cx, cz);
+            if eye_ground < 0.34 {
+                continue;
+            }
+            if trunks
+                .0
+                .iter()
+                .any(|&(tx, tz)| (tx - cx).hypot(tz - cz) < 1.15)
+            {
+                continue;
+            }
+            return Transform::from_xyz(cx, eye_ground + 1.55, cz)
+                .looking_at(Vec3::new(x, ground + 1.35, z), Vec3::Y);
+        }
+    }
+    river_view()
 }
 fn grove_view(trunks: &Trunks) -> Transform {
     let x = (-20..=-14)

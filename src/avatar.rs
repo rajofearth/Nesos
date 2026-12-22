@@ -231,7 +231,7 @@ pub fn equipment(mut c: Commands, assets: Res<AssetServer>) {
         c.spawn((Gear(i), SceneRoot(assets.load(path)), Visibility::Hidden));
     }
 }
-// Override the animated fingers after clip evaluation, before hierarchy propagation.
+// Override the animated arm, fingers and wrist after clip evaluation, before hierarchy propagation.
 pub fn grip(
     lamp: Single<(Entity, &SpotLight), With<Lamp>>,
     body: Res<Body>,
@@ -241,19 +241,29 @@ pub fn grip(
     pieces: Query<(Entity, &Gear)>,
     mut transforms: Query<&mut Transform>,
     camera: Single<Entity, With<Player>>,
+    trunks: Res<Trunks>,
     mut water: ResMut<Assets<Water>>,
 ) {
     if lamp.1.intensity == 0. || !body.third || body.arm <= 1.45 {
         return;
     }
+    let cam = *transforms.get(*camera).unwrap();
+    let pitch = cam.forward().y.asin().clamp(-1.2, 1.2);
     let mut wrist = None;
+    let mut upper = None;
+    let mut forearm = None;
     for (e, name) in &names {
-        if name.as_str() == "Bip01 R Hand"
-            && parents
-                .iter_ancestors(e)
-                .any(|a| hikers.get(a).is_ok_and(|h| h.0 == body.choice))
+        if !parents
+            .iter_ancestors(e)
+            .any(|a| hikers.get(a).is_ok_and(|h| h.0 == body.choice))
         {
-            wrist = Some(e);
+            continue;
+        }
+        match name.as_str() {
+            "Bip01 R Hand" => wrist = Some(e),
+            "Bip01 R UpperArm" => upper = Some(e),
+            "Bip01 R Forearm" => forearm = Some(e),
+            _ => {}
         }
         if let Some(id) = name.as_str().strip_prefix("Bip01 R Finger") {
             let joint = id
@@ -271,6 +281,16 @@ pub fn grip(
             }
         }
     }
+    if let Some(e) = upper {
+        if let Ok(mut tr) = transforms.get_mut(e) {
+            tr.rotation = tr.rotation * Quat::from_rotation_z(-0.95 - pitch * 0.35);
+        }
+    }
+    if let Some(e) = forearm {
+        if let Ok(mut tr) = transforms.get_mut(e) {
+            tr.rotation = tr.rotation * Quat::from_rotation_z(-0.65 - pitch * 0.25);
+        }
+    }
     let Some(wrist) = wrist else { return };
     let mut parent = GlobalTransform::IDENTITY;
     let chain = parents.iter_ancestors(wrist).collect::<Vec<_>>();
@@ -279,7 +299,6 @@ pub fn grip(
             parent = parent.mul_transform(*t);
         }
     }
-    let cam = *transforms.get(*camera).unwrap();
     let aim = cam.translation + *cam.forward() * 12.;
     let mut hand = transforms.get_mut(wrist).unwrap();
     let joint = parent.transform_point(hand.translation);
@@ -293,6 +312,24 @@ pub fn grip(
         .mul_transform(*hand)
         .transform_point(Vec3::new(8.2, 3.45, 0.));
     let ray = rotation * Vec3::NEG_Z;
+    let blocked = |p: Vec3| {
+        trunks
+            .0
+            .iter()
+            .any(|&(x, z)| (p.x - x).powi(2) + (p.z - z).powi(2) < 0.50 * 0.50)
+    };
+    let mut lens = origin + ray * 0.11;
+    // Keep the prop attached. Retract only the emitter if the lens enters bark.
+    if blocked(lens) {
+        lens = joint;
+        for step in (1..=8).rev() {
+            let candidate = joint.lerp(origin + ray * 0.11, step as f32 / 8.);
+            if !blocked(candidate) {
+                lens = candidate;
+                break;
+            }
+        }
+    }
     for (e, g) in &pieces {
         if g.0 == 3 {
             let mut tr = transforms.get_mut(e).unwrap();
@@ -301,7 +338,7 @@ pub fn grip(
         }
     }
     let mut light = transforms.get_mut(lamp.0).unwrap();
-    light.translation = origin + ray * 0.11;
+    light.translation = lens;
     light.rotation = rotation;
     for (_, w) in water.iter_mut() {
         w.beam = light.translation.extend(1.);
@@ -317,6 +354,11 @@ pub fn flashlight(
     mut lamp: Single<(&mut SpotLight, &mut Transform), (With<Lamp>, Without<Player>)>,
     mut hint: Single<&mut Visibility, With<Hint>>,
 
+    trunks: Res<Trunks>,
+    props: Query<
+        (&Transform, &Prop),
+        (Without<Gear>, Without<Lamp>, Without<Player>, Without<Hint>),
+    >,
     mut gear: Query<
         (&Gear, &mut Transform, &mut Visibility),
         (Without<Lamp>, Without<Player>, Without<Hint>),
@@ -349,19 +391,49 @@ pub fn flashlight(
         Visibility::Hidden
     };
     lamp.0.intensity = if *on {
-        if dark { 4800000. } else { 1850000. }
+        if dark { 5600000. } else { 2000000. }
     } else {
         0.
     };
     let third = body.third && body.arm > 1.45 && body.pos.is_some();
-    let origin = cam.translation + *cam.right() * 0.158 - *cam.up() * 0.115 + *cam.forward() * 0.49;
+    let clear = |p: Vec3| {
+        if trunks
+            .0
+            .iter()
+            .any(|&(x, z)| (p.x - x).powi(2) + (p.z - z).powi(2) < 0.42 * 0.42)
+        {
+            return false;
+        }
+        props.iter().all(|(tr, prop)| {
+            prop.fern
+                || tr.scale.x <= 0.48
+                || tr.translation.xz().distance_squared(p.xz())
+                    >= (0.26 + tr.scale.x * 0.38).powi(2)
+        })
+    };
+    let offset = *cam.right() * 0.17 - *cam.up() * 0.14 + *cam.forward() * 0.50;
+    let ray = *cam.forward();
+    let mut origin = cam.translation + offset;
+    if *on && !third && (!clear(origin) || !clear(origin + ray * 0.11)) {
+        origin = cam.translation - *cam.up() * 0.08;
+        for step in (1..=20).rev() {
+            let o = cam.translation + offset * (step as f32 / 20.);
+            if clear(o) && clear(o + ray * 0.11) {
+                origin = o;
+                break;
+            }
+        }
+    }
     let aim = cam.translation + *cam.forward() * 12.;
-    let pose = Transform::from_translation(origin).looking_at(aim, *cam.up());
+    let mut pose = Transform::from_translation(origin).looking_at(aim, *cam.up());
+    pose.rotate_local_z(-0.18);
     for (piece, mut tr, mut vis) in &mut gear {
         *tr = pose;
         if piece.0 == 3 {
             tr.rotate_local_y(std::f32::consts::PI);
-            tr.scale = Vec3::splat(1.33);
+            tr.scale = Vec3::splat(1.05);
+        } else {
+            tr.scale = Vec3::splat(0.95);
         }
         *vis = if *on && (piece.0 == 3 || (!third && piece.0 == body.choice)) {
             Visibility::Inherited

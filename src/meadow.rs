@@ -24,6 +24,25 @@ impl MaterialExtension for Wind {
 }
 pub type Grass = ExtendedMaterial<StandardMaterial, Wind>;
 
+fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+// Fade toward all four meadow edges instead of only x, keeping a floor that
+// leaves no bare rim where the permanent meadow meets the streamed hills.
+fn meadow_density(x: f32, z: f32) -> f32 {
+    let d = x.abs().max(z.abs()) + noise(x * 0.18, z * 0.18) * 2.6;
+    let edge = ((d - 9.) / 16.).clamp(0., 1.);
+    let e = edge * edge * (3. - 2. * edge);
+    (1.0 - e * (0.32 - 0.08 * noise(x * 0.35, z * 0.35))).max(0.68)
+}
+
+fn meadow_stems(y: f32, patch: f32, dry: f32) -> f32 {
+    let stems = (0.78 + patch * 0.30 + (0.45 - dry) * 0.08).clamp(0.68, 0.94);
+    stems * (0.24 + 0.76 * smoothstep(0.05, 0.30, y))
+}
+
 pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<Grass>>) {
     let mat = mats.add(ExtendedMaterial {
         base: StandardMaterial {
@@ -57,19 +76,16 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             let x = ((tile % 10) as f32 + rand()) * span - crate::stream::SIZE;
             let z = ((tile / 10) as f32 + rand()) * span - crate::stream::SIZE;
             let y = height(x, z);
-            let edge = ((x.abs() - 7. + noise(x * 0.18, z * 0.18) * 3.) / 11.).clamp(0., 1.);
-            let density =
-                1. - edge * edge * (3. - 2. * edge) * (0.43 - 0.24 * noise(x * 0.35, z * 0.35));
-            if y < 0.045 || (edge > 0. && rand() > density) {
+            if y < 0.045 || rand() > meadow_density(x, z) {
                 continue;
             }
             let patch = noise(x * 0.76, z * 0.76);
-            if rand() > 0.78 + patch * 0.48 || (y < 0.17 && rand() > 0.24) {
+            let dry = crate::world::dryness(x, z, y);
+            if rand() > meadow_stems(y, patch, dry) {
                 continue;
             }
-            let dry = crate::world::dryness(x, z, y);
             let reeds = 1. + 0.65 * ((0.36 - y) / 0.18).clamp(0., 1.);
-            let h = (0.23 + 0.12 * patch + rand() * 0.2) * reeds;
+            let h = (0.23 + 0.12 * patch + rand() * 0.2 + dry * 0.08) * reeds;
             let hue = crate::world::grass_color(dry) * (0.84 + rand() * 0.35);
             for blade in 0..4 {
                 let angle = rand() * 6.283185;
@@ -211,5 +227,62 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
                 NotShadowCaster,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meadow_fades_smoothly_on_all_four_edges() {
+        for axis in 0..2 {
+            let mut prev: Option<f32> = None;
+            for i in 0..=1240 {
+                let v = -31. + i as f32 * 0.05;
+                let (x, z) = if axis == 0 { (v, 8.) } else { (8., v) };
+                let d = meadow_density(x, z);
+                assert!((0.68..=1.0).contains(&d));
+                if let Some(p) = prev {
+                    assert!((d - p).abs() < 0.03, "edge jump at ({x},{z})");
+                }
+                prev = Some(d);
+            }
+        }
+    }
+
+    #[test]
+    fn bank_gate_has_no_step_at_old_threshold() {
+        let (x, z) = (6., 3.);
+        let patch = noise(x * 0.76, z * 0.76);
+        let dry = crate::world::dryness(x, z, 0.2);
+        let mut prev = meadow_stems(0.02, patch, dry);
+        for i in 1..=40 {
+            let y = 0.02 + i as f32 * 0.01;
+            let s = meadow_stems(y, patch, dry);
+            assert!((s - prev).abs() < 0.05, "bank jump at y={y}");
+            prev = s;
+        }
+        assert!(meadow_stems(0.05, patch, dry) < meadow_stems(0.30, patch, dry));
+    }
+
+    #[test]
+    fn outer_rim_keeps_a_density_floor() {
+        let mut sum = 0.;
+        let mut n = 0;
+        for x in (-28..=28).step_by(4) {
+            for z in (-28..=28).step_by(4) {
+                let (x, z) = (x as f32 + 0.5, z as f32 + 0.5);
+                if x.abs().max(z.abs()) < 20. || height(x, z) < 0.3 {
+                    continue;
+                }
+                let d = meadow_density(x, z);
+                assert!(d >= 0.68, "rim density {d} at ({x},{z})");
+                sum += d;
+                n += 1;
+            }
+        }
+        assert!(n > 50);
+        assert!(sum / n as f32 > 0.69);
     }
 }

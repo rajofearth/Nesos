@@ -10,6 +10,34 @@ use bevy::{
 use std::collections::HashMap;
 
 const CELL: f32 = 8.;
+
+fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+// Wet margin covers fully; upland eases from a layered home meadow to a floor
+// that keeps dry hills planted without a square spawn boundary or bank contour.
+fn cover_patch(x: f32, z: f32, dry: f32) -> f32 {
+    noise(x * 0.36, z * 0.36) * 0.42 + noise(x * 1.7, z * 1.7) * 0.26 + (0.48 - dry) * 0.14
+}
+
+fn cover_weight(x: f32, z: f32, y: f32, patch: f32) -> f32 {
+    let shore = 1. - smoothstep(0.12, 0.85, y);
+    let home = 1. - smoothstep(16., 40., x.abs().max(z.abs()));
+    let upland = (0.92 - 0.15 * home + patch * 0.24).clamp(0.74, 0.98);
+    upland + (1. - upland) * shore
+}
+
+fn blade_size(y: f32, t: f32, dry: f32, patch: f32) -> (f32, f32, f32) {
+    let shore = 1. - smoothstep(0.12, 0.85, y);
+    let width = 0.006 + 0.003 * shore;
+    let spread = 0.006 + 0.002 * shore;
+    let upland = 0.23 + t * 0.27 + dry * 0.10 + patch * 0.14;
+    let bank = 0.47 + t * 0.52;
+    (width, spread, upland * (1. - shore) + bank * shore)
+}
+
 #[derive(Default)]
 pub struct Cover {
     cells: HashMap<IVec2, Vec<Entity>>,
@@ -105,42 +133,23 @@ pub fn update(
         let Vec2 { x, y: z } =
             o + (Vec2::new((cell % 34) as f32, (cell / 34) as f32) + jitter) * (CELL / 34.);
         let y = height(x, z);
-        let patch = noise(x * 0.36, z * 0.36) * 0.58
-            + noise(x * 1.7, z * 1.7) * 0.32
-            + 0.25 * (0.4 - crate::world::dryness(x, z, y));
-        let bank = y < 0.48;
-        let home = x.abs().max(z.abs()) < crate::stream::SIZE;
-        if y < -0.045
-            || r()
-                > if bank {
-                    1.0
-                } else if home {
-                    (0.68 + patch * 0.39).max(0.48)
-                } else {
-                    (0.88 + patch * 0.48).max(0.65)
-                }
-        {
+        let dry = crate::world::dryness(x, z, y);
+        let patch = cover_patch(x, z, dry);
+        if y < -0.045 || r() > cover_weight(x, z, y, patch) {
             continue;
         }
         let root = Vec3::new(x, y - 0.047, z);
-        let tint = crate::world::grass_color(crate::world::dryness(x, z, y));
-        let len = if bank {
-            0.47 + r() * 0.52
-        } else {
-            0.21 + r() * 0.26 + patch * 0.19
-        };
-        let flower = !bank && noise(x * 0.28 + 60., z * 0.28) > 0.04 && r() < 0.24;
+        let tint = crate::world::grass_color(dry);
+        let (width, spread, len) = blade_size(y, r(), dry, patch);
+        let flower =
+            y > 0.72 && noise(x * 0.28 + 60., z * 0.28) > 0.04 && r() < 0.22 + 0.14 * patch;
         for _ in 0..6 {
             let d = Vec3::new(1., 0., 0.);
             let d = Quat::from_rotation_y(r() * 6.283185) * d;
             ribbon(
                 root + d * r() * 0.12,
                 d,
-                if bank {
-                    0.009 + r() * 0.008
-                } else {
-                    0.006 + r() * 0.006
-                },
+                width + r() * spread,
                 len * (0.55 + r() * 0.56),
                 len * r() * 0.72,
                 tint * (0.66 + r() * 0.49),
@@ -203,9 +212,11 @@ pub fn update(
     }
     for _ in 0..5 {
         let a = o + Vec2::new(r(), r()) * CELL;
-        if a.abs().max_element() < 29. || height(a.x, a.y) < 0.03 {
+        // Ramp streamed plants in across the spawn boundary instead of a square line.
+        if a.abs().max_element() < 24. + r() * 10. || height(a.x, a.y) < 0.03 {
             continue;
         }
+        let moist = noise(a.x * 0.17 + 13., a.y * 0.17) > 0.05;
         let scale = 0.32 + r().powi(3) * 1.25;
         for j in 0..4 {
             let p = a + Vec2::from_angle(r() * 6.283185) * scale * j as f32 * 0.56;
@@ -213,7 +224,7 @@ pub fn update(
             if h < 0. {
                 continue;
             }
-            let fern = j == 3 && h > 0.35;
+            let fern = (j == 3 && h > 0.30) || (moist && j == 2 && h > 0.18);
             let s = if fern {
                 0.64 + r() * 0.48
             } else {
@@ -245,4 +256,68 @@ pub fn update(
         }
     }
     cover.cells.insert(k, ids);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bank_richness_fades_without_a_contour() {
+        let (x, z) = (40., 10.);
+        let dry = crate::world::dryness(x, z, 0.);
+        let patch = cover_patch(x, z, dry);
+        assert_eq!(cover_weight(x, z, 0., patch), 1.);
+        let mut prev = 1.;
+        for i in 1..=60 {
+            let y = i as f32 * 0.02;
+            let dry = crate::world::dryness(x, z, y);
+            let w = cover_weight(x, z, y, cover_patch(x, z, dry));
+            assert!((w - prev).abs() < 0.02, "shore jump at y={y}");
+            prev = w;
+        }
+        assert!(prev <= 0.981);
+        let (w0, s0, l0) = blade_size(0., 0.5, 0.3, 0.);
+        let (w1, s1, l1) = blade_size(2., 0.5, 0.3, 0.);
+        let (_, _, mid) = blade_size(0.485, 0.5, 0.3, 0.);
+        assert!(w0 > w1 && s0 > s1 && l0 > mid && mid > l1);
+    }
+
+    #[test]
+    fn no_density_step_at_spawn_boundary() {
+        let mut prev: Option<f32> = None;
+        for i in 0..=80 {
+            let x = 26. + i as f32 * 0.05;
+            let z = 10.;
+            let y = height(x, z);
+            let dry = crate::world::dryness(x, z, y);
+            let w = cover_weight(x, z, y, cover_patch(x, z, dry));
+            if let Some(p) = prev {
+                assert!((w - p).abs() < 0.05, "density jump at x={x}");
+            }
+            prev = Some(w);
+        }
+    }
+
+    #[test]
+    fn distant_hills_stay_planted() {
+        let mut sum = 0.;
+        let mut n = 0;
+        for x in (30..120).step_by(9) {
+            for z in (-120..120).step_by(15) {
+                let (x, z) = (x as f32, z as f32);
+                let y = height(x, z);
+                if y < 0.9 {
+                    continue;
+                }
+                let dry = crate::world::dryness(x, z, y);
+                let w = cover_weight(x, z, y, cover_patch(x, z, dry));
+                assert!((0.74..=0.981).contains(&w), "weight {w} at ({x},{z})");
+                sum += w;
+                n += 1;
+            }
+        }
+        assert!(n > 50);
+        assert!(sum / n as f32 > 0.88);
+    }
 }

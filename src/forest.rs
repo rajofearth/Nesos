@@ -602,11 +602,21 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
             dst.uv.push([f(24), f(28)]);
         }
         bytes = &bytes[nv * 32..];
-        dst.indices.extend(
-            bytes[..ni * 2]
-                .chunks_exact(2)
-                .map(|i| base + u16::from_le_bytes([i[0], i[1]]) as u32),
-        );
+        // The imported bark mesh winds its triangles opposite the outward vertex normals.
+        if material == 0 {
+            for tri in bytes[..ni * 2].chunks_exact(6) {
+                for edge in [0, 4, 2] {
+                    let i = u16::from_le_bytes([tri[edge], tri[edge + 1]]);
+                    dst.indices.push(base + i as u32);
+                }
+            }
+        } else {
+            dst.indices.extend(
+                bytes[..ni * 2]
+                    .chunks_exact(2)
+                    .map(|i| base + u16::from_le_bytes([i[0], i[1]]) as u32),
+            );
+        }
         bytes = &bytes[ni * 2..];
     }
 }
