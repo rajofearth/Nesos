@@ -31,23 +31,26 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
 fn cobble(q:vec2<f32>)->vec3<f32>{
     let i=floor(q);
     let f=q-i;
-    var closest=8.;
-    var next=8.;
+    // Compare squared distances in the search; only the two survivors are sqrt'd.
+    var closest2=64.;
+    var next2=64.;
     var tint=0.;
     for(var y:i32=-1;y<=1;y=y+1){
         for(var x:i32=-1;x<=1;x=x+1){
             let c=vec2<f32>(f32(x),f32(y));
             let j=c+vec2<f32>(hash(i+c+vec2(11.7,3.1)),hash(i+c-vec2(7.3,19.2)));
-            let d=length(j-f);
-            if(d<closest){
-                next=closest;
-                closest=d;
+            let d2=dot(j-f,j-f);
+            if(d2<closest2){
+                next2=closest2;
+                closest2=d2;
                 tint=hash(i+c+vec2(31.7,5.9));
-            }else if(d<next){
-                next=d;
+            }else if(d2<next2){
+                next2=d2;
             }
         }
     }
+    let closest=sqrt(closest2);
+    let next=sqrt(next2);
     let dome=1.-smoothstep(0.02,0.86,closest);
     let seam=smoothstep(0.,0.2,next-closest);
     return vec3(dome*seam,tint,seam);
@@ -67,7 +70,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let t = globals.time;
     let eye = view.world_position - in.world_position.xyz;
     let v = normalize(eye);
-    let distance_to_eye = length(eye);
     let footprint = length(fwidth(p));
     let inland = 1.0 - smoothstep(174.0, 238.0, max(abs(p.x), abs(p.y)));
     let drift = vec2(0.13, mix(-0.31, 0.48, inland)) * t;
@@ -109,11 +111,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let reflection=textureSample(mirror_map,mirror_map_sampler,clamp(uv,vec2(0.002),vec2(0.998))).rgb;
     let body=vec3(0.019,0.046,0.031);
     let path=in.world_position.xyz-beam.xyz;
-    var visible=1.;
-    if beam.w>0. && length(path)<34. {
-       visible=fetch_spot_shadow(0u,in.world_position,normal,0.1);
+    // Squared range test: past 28 the falloff term is already zero, so the whole
+    // spot term (shadow fetch, normalize, sqrt) is skipped when it cannot show.
+    var spot=0.;
+    let path2=dot(path,path);
+    if beam.w>0. && path2<784. {
+        let beam_length=sqrt(path2);
+        let visible=fetch_spot_shadow(0u,in.world_position,normal,0.1);
+        spot=visible*beam.w*smoothstep(0.89,0.984,dot(normalize(path),ray.xyz))*(1.-smoothstep(4.,28.,beam_length));
     }
-    let spot=visible*beam.w*smoothstep(0.89,0.984,dot(normalize(path),ray.xyz))*(1.-smoothstep(4.,28.,length(path)));
     let night=clamp(1.-lighting.w,0.,1.);
     let moon=vec3(0.62,0.74,0.96);
     // Moonlight sheen and broken glints keep the surface readable after dusk.
@@ -131,19 +137,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let graze=1.-smoothstep(0.05,0.4,footprint);
     let shallow=1.-smoothstep(0.3,2.8,bottom);
     let detail_fade=graze*shallow;
-    let stone=cobble(p*2.05+vec2(0.31,-0.17));
-    // Second octave only where it survives the footprint fade; deep water stays cheap.
+    // Cobble searches, tint and caustics all scale with detail_fade, so deep or
+    // distant water skips them instead of paying for a zero contribution.
+    var stone=vec3(0.);
     var grit=vec3(0.);
+    var sediment=vec3(0.30,0.27,0.21);
+    var caustic=0.;
     if(detail_fade>0.01){
+        stone=cobble(p*2.05+vec2(0.31,-0.17));
         grit=cobble((p+stone.y*0.7)*5.4-vec2(0.13,0.29));
+        sediment=mix(vec3(0.30,0.27,0.21),vec3(0.50,0.47,0.39),clamp(stone.y*0.72+grit.y*0.28,0.,1.));
+        // Two drifting wave crests intersect into moving caustic bands on the gravel.
+        let c1=swell(p*vec2(4.3,6.1)+vec2(0.17,-0.26)*t).x;
+        let c2=swell(turn*p*vec2(5.7,3.9)-vec2(0.21,0.13)*t).x;
+        caustic=pow(clamp(1.-abs(c1-c2)*1.8,0.,1.),5.)*detail_fade*stone.z;
     }
     // Pebble crests sit proud of the silt, so they read shallower and clearer.
     let relief=stone.x*0.15+grit.x*0.055;
-    let sediment=mix(vec3(0.30,0.27,0.21),vec3(0.50,0.47,0.39),clamp(stone.y*0.72+grit.y*0.28,0.,1.));
-    // Two drifting wave crests intersect into moving caustic bands on the gravel.
-    let c1=swell(p*vec2(4.3,6.1)+vec2(0.17,-0.26)*t).x;
-    let c2=swell(turn*p*vec2(5.7,3.9)-vec2(0.21,0.13)*t).x;
-    let caustic=pow(clamp(1.-abs(c1-c2)*1.8,0.,1.),5.)*detail_fade*stone.z;
     color+=sediment*caustic*(0.06+0.34*lighting.w)+warmth*caustic*0.08*lighting.w;
     color+=sediment*0.07*detail_fade*(0.3+0.7*lighting.w);
     let path_length=max(0.04,bottom-relief*detail_fade)/max(0.18,facing);
