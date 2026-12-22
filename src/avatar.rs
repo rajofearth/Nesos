@@ -83,6 +83,15 @@ pub fn pose(
     }
     for (_, w) in water.iter_mut() {
         w.wake = *trail;
+        // Keep a 48 m depth grid aligned to the world even as the player moves.
+        let base = (p.xz() / 1.5).floor() - Vec2::splat(16.);
+        if w.bed[256].xy() != base || w.bed[256].z == 0. {
+            w.bed[256] = base.extend(1.).extend(0.);
+            for i in 0..1024 {
+                let q = (base + Vec2::new((i % 32) as f32, (i / 32) as f32)) * 1.5;
+                w.bed[i / 4][i % 4] = -world::height(q.x, q.y);
+            }
+        }
     }
     for (_, m) in grass.iter_mut() {
         m.extension.contact = Vec4::new(p.x, p.z, brush.x, brush.y);
@@ -208,95 +217,95 @@ pub struct Lamp;
 #[derive(Component)]
 pub struct Hint;
 #[derive(Component)]
-pub struct Gear(bool);
-pub fn equipment(
-    mut c: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+pub struct Gear(usize);
+pub fn equipment(mut c: Commands, assets: Res<AssetServer>) {
+    for (i, path) in [
+        "grip05.glb#Scene0",
+        "grip04.glb#Scene0",
+        "grip07.glb#Scene0",
+        "torch.glb#Scene0",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.spawn((Gear(i), SceneRoot(assets.load(path)), Visibility::Hidden));
+    }
+}
+// Override the animated fingers after clip evaluation, before hierarchy propagation.
+pub fn grip(
+    lamp: Single<(Entity, &SpotLight), With<Lamp>>,
+    body: Res<Body>,
+    parents: Query<&ChildOf>,
+    hikers: Query<&Hiker>,
+    names: Query<(Entity, &Name)>,
+    pieces: Query<(Entity, &Gear)>,
+    mut transforms: Query<&mut Transform>,
+    camera: Single<Entity, With<Player>>,
+    mut water: ResMut<Assets<Water>>,
 ) {
-    let rubber = mats.add(StandardMaterial {
-        emissive: LinearRgba::rgb(0.008, 0.010, 0.012),
-        base_color: Color::srgb(0.105, 0.113, 0.12),
-        perceptual_roughness: 0.74,
-        ..default()
-    });
-    let alloy = mats.add(StandardMaterial {
-        emissive: LinearRgba::rgb(0.042, 0.048, 0.055),
-        base_color: Color::srgb(0.31, 0.33, 0.34),
-        metallic: 0.65,
-        perceptual_roughness: 0.42,
-        ..default()
-    });
-    let glove = mats.add(StandardMaterial {
-        emissive: LinearRgba::rgb(0.075, 0.039, 0.019),
-        base_color: Color::srgb(0.29, 0.21, 0.145),
-        perceptual_roughness: 0.91,
-        ..default()
-    });
-    let lens = mats.add(StandardMaterial {
-        emissive: LinearRgba::rgb(8., 7., 5.),
-        ..default()
-    });
-    for hand in [false, true] {
-        c.spawn((Gear(hand), Transform::default(), Visibility::Hidden))
-            .with_children(|root| {
-                if !hand {
-                    for (r, len, z, mat) in [
-                        (0.029, 0.215, 0., &rubber),
-                        (0.041, 0.053, -0.095, &alloy),
-                        (0.043, 0.012, -0.124, &rubber),
-                        (0.035, 0.004, -0.132, &lens),
-                        (0.031, 0.015, 0.106, &alloy),
-                    ] {
-                        root.spawn((
-                            Mesh3d(meshes.add(Cylinder::new(r, len))),
-                            MeshMaterial3d(mat.clone()),
-                            Transform::from_xyz(0., 0., z)
-                                .with_rotation(Quat::from_rotation_x(1.5707964)),
-                            NotShadowCaster,
-                        ));
-                    }
-                } else {
-                    let ball = meshes.add(Sphere::new(1.).mesh().uv(16, 10));
-                    let mut part =
-                        |xyz: Vec3, size: Vec3, angle: f32, mat: &Handle<StandardMaterial>| {
-                            root.spawn((
-                                Mesh3d(ball.clone()),
-                                MeshMaterial3d(mat.clone()),
-                                Transform::from_translation(xyz)
-                                    .with_scale(size)
-                                    .with_rotation(Quat::from_rotation_x(angle)),
-                                NotShadowCaster,
-                            ));
-                        };
-                    part(
-                        Vec3::new(0.039, -0.067, 0.19),
-                        Vec3::new(0.066, 0.062, 0.17),
-                        0.35,
-                        &rubber,
-                    );
-                    part(
-                        Vec3::new(0.026, -0.021, 0.032),
-                        Vec3::new(0.042, 0.043, 0.078),
-                        0.2,
-                        &glove,
-                    );
-                    for i in 0..4 {
-                        part(
-                            Vec3::new(-0.017, -0.021, -0.019 + i as f32 * 0.022),
-                            Vec3::new(0.028, 0.026, 0.012),
-                            0.,
-                            &glove,
-                        );
-                    }
-                    part(
-                        Vec3::new(0.024, 0.022, 0.008),
-                        Vec3::new(0.02, 0.016, 0.052),
-                        0.22,
-                        &glove,
-                    );
-                }
-            });
+    if lamp.1.intensity == 0. || !body.third || body.arm <= 1.45 {
+        return;
+    }
+    let mut wrist = None;
+    for (e, name) in &names {
+        if name.as_str() == "Bip01 R Hand"
+            && parents
+                .iter_ancestors(e)
+                .any(|a| hikers.get(a).is_ok_and(|h| h.0 == body.choice))
+        {
+            wrist = Some(e);
+        }
+        if let Some(id) = name.as_str().strip_prefix("Bip01 R Finger") {
+            let joint = id
+                .as_bytes()
+                .get(1)
+                .map_or(0, |n| (n - b'0') as usize)
+                .min(2);
+            let angles = if id.starts_with('0') {
+                [0.65, 0.52, 0.67]
+            } else {
+                [1.05, 1.34, 0.84]
+            };
+            if let Ok(mut tr) = transforms.get_mut(e) {
+                tr.rotation = Quat::from_rotation_z(angles[joint]);
+            }
+        }
+    }
+    let Some(wrist) = wrist else { return };
+    let mut parent = GlobalTransform::IDENTITY;
+    let chain = parents.iter_ancestors(wrist).collect::<Vec<_>>();
+    for &e in chain.iter().rev() {
+        if let Ok(t) = transforms.get(e) {
+            parent = parent.mul_transform(*t);
+        }
+    }
+    let cam = *transforms.get(*camera).unwrap();
+    let aim = cam.translation + *cam.forward() * 12.;
+    let mut hand = transforms.get_mut(wrist).unwrap();
+    let joint = parent.transform_point(hand.translation);
+    let rotation = Transform::from_translation(joint)
+        .looking_at(aim, *cam.up())
+        .rotation;
+    // Local +X runs down the fingers, +Y curls across the palm, +Z follows the barrel.
+    let basis = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::NEG_X, Vec3::NEG_Z));
+    hand.rotation = parent.rotation().inverse() * rotation * basis;
+    let origin = parent
+        .mul_transform(*hand)
+        .transform_point(Vec3::new(8.2, 3.45, 0.));
+    let ray = rotation * Vec3::NEG_Z;
+    for (e, g) in &pieces {
+        if g.0 == 3 {
+            let mut tr = transforms.get_mut(e).unwrap();
+            tr.translation = origin;
+            tr.rotation = rotation * Quat::from_rotation_y(std::f32::consts::PI);
+        }
+    }
+    let mut light = transforms.get_mut(lamp.0).unwrap();
+    light.translation = origin + ray * 0.11;
+    light.rotation = rotation;
+    for (_, w) in water.iter_mut() {
+        w.beam = light.translation.extend(1.);
+        w.ray = ray.extend(0.);
     }
 }
 pub fn flashlight(
@@ -307,9 +316,7 @@ pub fn flashlight(
     sun: Single<(&DirectionalLight, &Transform), (Without<Lamp>, Without<Gear>)>,
     mut lamp: Single<(&mut SpotLight, &mut Transform), (With<Lamp>, Without<Player>)>,
     mut hint: Single<&mut Visibility, With<Hint>>,
-    hands: Query<(Entity, &Name, &GlobalTransform)>,
-    parents: Query<&ChildOf>,
-    hikers: Query<&Hiker>,
+
     mut gear: Query<
         (&Gear, &mut Transform, &mut Visibility),
         (Without<Lamp>, Without<Player>, Without<Hint>),
@@ -347,32 +354,24 @@ pub fn flashlight(
         0.
     };
     let third = body.third && body.arm > 1.45 && body.pos.is_some();
-    let mut origin =
-        cam.translation + *cam.right() * 0.17 - *cam.up() * 0.119 + *cam.forward() * 0.52;
-    if third {
-        for (entity, name, tr) in &hands {
-            if name.as_str() == "Bip01 R Hand"
-                && parents
-                    .iter_ancestors(entity)
-                    .any(|e| hikers.get(e).is_ok_and(|h| h.0 == body.choice))
-            {
-                origin = tr.translation() - Vec3::Y * 0.065 + *cam.forward() * 0.045;
-                break;
-            }
-        }
-    }
+    let origin = cam.translation + *cam.right() * 0.158 - *cam.up() * 0.115 + *cam.forward() * 0.49;
     let aim = cam.translation + *cam.forward() * 12.;
     let pose = Transform::from_translation(origin).looking_at(aim, *cam.up());
     for (piece, mut tr, mut vis) in &mut gear {
         *tr = pose;
-        *vis = if *on && (!piece.0 || !third) {
+        if piece.0 == 3 {
+            tr.rotate_local_y(std::f32::consts::PI);
+            tr.scale = Vec3::splat(1.33);
+        }
+        *vis = if *on && (piece.0 == 3 || (!third && piece.0 == body.choice)) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
     }
     *lamp.1 = pose;
-    lamp.1.translation += *pose.forward() * 0.145;
+    lamp.1.translation += *pose.forward() * 0.11;
+    lamp.0.shadows_enabled = *on;
     for (_, w) in water.iter_mut() {
         w.beam = lamp.1.translation.extend(if *on { 1. } else { 0. });
         w.ray = pose.forward().as_vec3().extend(0.);

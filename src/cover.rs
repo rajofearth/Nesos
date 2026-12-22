@@ -4,8 +4,8 @@ use crate::{
     world::{height, noise},
 };
 use bevy::{
-    asset::RenderAssetUsages, camera::visibility::RenderLayers, light::NotShadowCaster,
-    mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
+    asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
+    render::render_resource::PrimitiveTopology,
 };
 use std::collections::HashMap;
 
@@ -176,7 +176,6 @@ pub fn update(
             c.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(mat.0.clone()),
-                NotShadowCaster,
                 RenderLayers::layer(1),
             ))
             .id(),

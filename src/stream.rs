@@ -423,7 +423,6 @@ pub fn update(
                 Name::new(format!("Ground {k:?}")),
                 Mesh3d(meshes.add(tile.ground)),
                 MeshMaterial3d(map.material.clone()),
-                NotShadowCaster,
             ))
             .id(),
         ];

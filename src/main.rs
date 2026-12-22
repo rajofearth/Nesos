@@ -39,6 +39,8 @@ struct Water {
     beam: Vec4,
     #[uniform(5)]
     ray: Vec4,
+    #[uniform(6)]
+    bed: [Vec4; 257],
     #[texture(1)]
     #[sampler(2)]
     reflection: Handle<Image>,
@@ -171,6 +173,12 @@ fn main() {
             )
                 .chain(),
         )
+        .add_systems(
+            PostUpdate,
+            avatar::grip
+                .after(bevy::app::AnimationSystems)
+                .before(TransformSystems::Propagate),
+        )
         .run();
     archive_run(&run_dir);
 }
@@ -218,6 +226,7 @@ fn setup(
             wake: [Vec4::ZERO; 4],
             beam: Vec4::ZERO,
             ray: Vec4::ZERO,
+            bed: [Vec4::ZERO; 257],
             lighting: Vec4::Y,
             reflection,
         })),
@@ -288,14 +297,17 @@ fn setup(
     ));
     commands.spawn((
         avatar::Lamp,
-        RenderLayers::layer(0).with(1),
+        RenderLayers::layer(0).with(1).with(2),
         SpotLight {
             color: Color::srgb(1., 0.94, 0.82),
             intensity: 0.,
             range: 34.,
             inner_angle: 0.16,
             outer_angle: 0.47,
-            shadows_enabled: false,
+            shadows_enabled: true,
+            shadow_map_near_z: 0.1,
+            shadow_depth_bias: 0.012,
+            shadow_normal_bias: 0.18,
             ..default()
         },
         Transform::default(),
@@ -496,13 +508,12 @@ fn walk(
     };
     let yaw = yaw - delta.x;
     cam.rotation = Quat::from_euler(EulerRot::YXZ, yaw, (pitch - delta.y).clamp(-1.5, 1.5), 0.);
-    if keys.just_pressed(KeyCode::KeyV) || keys.just_pressed(KeyCode::KeyC) {
+    if keys.just_pressed(KeyCode::KeyV) {
         body.third = !body.third;
         body.facing = yaw + std::f32::consts::PI;
     }
-    if keys.just_pressed(KeyCode::KeyB) {
+    if keys.just_pressed(KeyCode::KeyC) {
         body.choice = (body.choice + 1) % 3;
-        body.third = true;
     }
     let down = |k| (!session.smoke && keys.pressed(k)) as u8 as f32;
     let dir = Vec3::new(

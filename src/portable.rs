@@ -6,6 +6,10 @@ pub fn install() -> io::Result<String> {
         .join("Nesos");
     let folder = root.join(env!("CARGO_PKG_VERSION"));
     let files: &[(&str, &[u8])] = &[
+        ("assets/grip04.glb", include_bytes!("../assets/grip04.glb")),
+        ("assets/grip05.glb", include_bytes!("../assets/grip05.glb")),
+        ("assets/grip07.glb", include_bytes!("../assets/grip07.glb")),
+        ("assets/torch.glb", include_bytes!("../assets/torch.glb")),
         (
             "assets/Female_Adult_04.glb",
             include_bytes!("../assets/Female_Adult_04.glb"),

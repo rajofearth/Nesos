@@ -73,7 +73,7 @@ The bank pass uses a jittered 34 by 34 grid per nearby 8 m cell. Every sample be
 
 ### Flashlight and movement
 
-F toggles a warm 34 m spotlight in either view. It follows the camera aim from shoulder height in third person. Shadows on the spotlight are disabled to avoid a second shadow pass. Run `--smoke --sunset --test-lamp` to compare the prompt and lit scene. The test switches the light on after eight seconds.
+F toggles a warm 34 m spotlight in either view. It follows the camera aim from shoulder height in third person. The spotlight has a shadow pass while lit. Run `--smoke --sunset --test-lamp` to compare the prompt and lit scene. The test switches the light on after eight seconds.
 
 The grass shader bends a narrow strip behind the player along their travel direction. Four recent alternating foot contacts drive short, drifting wave slopes in shallow water. The contacts follow distance travelled rather than skeletal foot timing. See [interactive grass](https://penev.tech/labs/grass) and [water surface normals](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models).
 
@@ -81,8 +81,10 @@ Run `python tools/firstone_ferns.py P:/Unity-Projects/firstone` before building 
 
 ### Handheld light, night rendering and valley shape
 
-C and V switch cameras. B cycles hikers. F reveals the flashlight and toggles the beam. The first-person glove is assembled from simple geometry. In third person the right hand bone supplies the lamp position and the camera controls aim. The wrist still follows the animation. Water reduces reflection opacity inside the cone so the underlying lit mesh can show through.
+V switches views, C cycles hikers and F toggles the light. Esc opens the pause menu with Settings and Controls. The three first-person arms come from the existing Rocketbox body meshes. Run `python tools/grip.py` with NumPy, SciPy, Pillow and trimesh installed to bake the finger poses. Third person overrides wrist and finger rotations after animation evaluation. The light and barrel share a palm-space anchor. The original [Tevy tactical flashlight](https://tevy.dev/models/tactical-flashlight) is CC0. The local version uses decoded geometry and simplified metal and glass materials.
+
+Water samples the spotlight shadow map and uses a 32 by 32 local riverbed depth grid and the viewing angle to attenuate transmission. This assumes one local spotlight. Leaf shadows use the existing sampled crown meshes. There is no indirect light bounce or full underwater camera model. The secondary valleys narrow uphill and join alternating banks. This remains a fixed water plane, with no erosion or simulated discharge.
 
 At night the renderer skips directional shadow maps, mirror updates and streamed tiles entirely beyond 48 metres. The light reaches 34 metres. The map retains loaded state. This saves rendering work without reducing texture resolution. Test with `--smoke --night --test-lamp` and compare against `--smoke --hiker --test-lamp`.
 
-[Red Blob Games on terrain and tree spacing](https://www.redblobgames.com/maps/terrain-from-noise/) informed the separate moisture and stand fields. Streamed stands use minimum spacing within each tile, slope rejection and a wetter exclusion zone. The river corridor varies in width and the old straight ramp is replaced by warped multi-scale relief. [Génevaux et al. on hydrology](https://perso.liris.cnrs.fr/egalin/Articles/2013-river-networks.pdf) describe building terrain around a drainage network. This build still uses a single prescribed channel at a fixed water level. A downhill tributary network would need a varying water surface and a new flow field.
+[Red Blob Games on terrain and tree spacing](https://www.redblobgames.com/maps/terrain-from-noise/) informed the separate moisture and stand fields. Streamed stands use minimum spacing within each tile, slope rejection and a wetter exclusion zone. The river corridor varies in width and the old straight ramp is replaced by warped multi-scale relief. [Génevaux et al. on hydrology](https://perso.liris.cnrs.fr/egalin/Articles/2013-river-networks.pdf) describe building terrain around a drainage network. The main channel and its side branches share a fixed water level. A downhill tributary network would need a varying water surface and a new flow field.

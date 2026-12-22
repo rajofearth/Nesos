@@ -87,6 +87,14 @@ fn relief(x: f32, z: f32) -> f32 {
 pub fn height(x: f32, z: f32) -> f32 {
     let d = (x - river(z)).abs() - 3.45 - 0.85 * noise(z * 0.052, 17.)
         + noise(x * 0.55, z * 0.55) * 0.56;
+    // Secondary channels converge on the main channel at staggered valley outlets.
+    let reach = (z / 120.).floor();
+    let side = if (reach as i32) & 1 == 0 { 1. } else { -1. };
+    let run = (x - river(z)) * side;
+    let upstream = (run / 68.).clamp(0., 1.);
+    let branch =
+        (z - reach * 120. - 33. - upstream * 48. - noise(x * 0.057, reach + 33.) * 5.).abs();
+    let channel = branch - (1.85 - 1.23 * upstream) + ((run - 65.).max(0.) + (-run).max(0.));
     let bank = d * if d < 0. { 0.16 } else { 0.31 } + noise(x * 1.7, z * 1.7) * 0.045;
     let hill = (d - 4.).max(0.) * (0.17 + 0.11 * noise(x * 0.09, z * 0.09));
     let warp = noise(x * 0.032 + 7., z * 0.032) * 8.;
@@ -114,7 +122,10 @@ pub fn height(x: f32, z: f32) -> f32 {
     };
     let pool = ((-d - 1.35) * 0.65).clamp(0., 1.) * (0.5 + 0.5 * (z * 0.13).cos());
     let basin = (noise(x * 0.019, z * 0.019) - 0.49).max(0.) * 25.;
-    bed - 1.65 * pool * mix - mix * basin * (d / 14.).clamp(0., 1.)
+    let ground = bed - 1.65 * pool * mix - mix * basin * (d / 14.).clamp(0., 1.);
+    let cut = channel * 0.34 + upstream.powi(4) * 0.42;
+    let blend = (1. - (ground - cut).abs() / 0.75).max(0.);
+    ground.min(cut) - 0.1875 * blend * blend
 }
 pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     #[cfg(feature = "firstone")]
@@ -245,7 +256,6 @@ pub fn spawn(
             Name::new("Deadfall"),
             Mesh3d(stick.clone()),
             MeshMaterial3d(wood.clone()),
-            bevy::light::NotShadowCaster,
             Transform::from_translation((a + b) * 0.5)
                 .with_rotation(Quat::from_rotation_arc(Vec3::Y, (b - a).normalize()))
                 .with_scale(Vec3::new(radius, a.distance(b), radius)),

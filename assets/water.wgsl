@@ -1,4 +1,5 @@
 #import bevy_pbr::forward_io::VertexOutput
+#import bevy_pbr::shadows::fetch_spot_shadow
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var mirror_map:texture_2d<f32>;
@@ -28,6 +29,11 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> wake: array<vec4<f32>,4>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> beam:vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> ray:vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(6) var<uniform> bed:array<vec4<f32>,257>;
+fn bottom_depth(q:vec2<u32>)->f32{
+ let i=q.x+32u*q.y;
+ return bed[i/4u][i%4u];
+}
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
@@ -76,7 +82,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let reflection=textureSample(mirror_map,mirror_map_sampler,clamp(uv,vec2(0.002),vec2(0.998))).rgb;
     let body=vec3(0.019,0.046,0.031);
     let path=in.world_position.xyz-beam.xyz;
-    let spot=beam.w*smoothstep(0.89,0.984,dot(normalize(path),ray.xyz))*(1.-smoothstep(4.,28.,length(path)));
+    var visible=1.;
+    if beam.w>0. && length(path)<34. {
+       visible=fetch_spot_shadow(0u,in.world_position,normal,0.1);
+    }
+    let spot=visible*beam.w*smoothstep(0.89,0.984,dot(normalize(path),ray.xyz))*(1.-smoothstep(4.,28.,length(path)));
     let color=mix(body*lighting.w,mix(sky*0.045,reflection,lighting.w),0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3*lighting.w;
-    return vec4(color+spot*vec3(0.041,0.053,0.036),mix(0.88+0.11*fresnel,0.19,spot*(1.-fresnel)));
+    let grid=clamp(p/1.5-bed[256].xy,vec2(0.),vec2(30.999));
+    let cell=vec2<u32>(grid);
+    let f=fract(grid);
+    let depth=mix(mix(bottom_depth(cell),bottom_depth(cell+vec2(1u,0u)),f.x),
+                  mix(bottom_depth(cell+vec2(0u,1u)),bottom_depth(cell+vec2(1u,1u)),f.x),f.y);
+    let path_length=max(0.04,depth)/max(0.18,facing);
+    let transmission=exp(-0.84*path_length)*(1.-fresnel)*(0.45+0.54*spot);
+    return vec4(color+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path)),1.-transmission);
 }
