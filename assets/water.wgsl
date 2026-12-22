@@ -26,6 +26,33 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
     return vec3(mix(lo, hi, u.y), du.x*mix(b-a, d-c, u.y), du.y*(hi-lo));
 }
 
+// Rounded stream cobbles: x is dome height, y a per-stone tint, z the seam mask.
+// Jittered cell centres give pebble-scale relief instead of a flat value-noise blur.
+fn cobble(q:vec2<f32>)->vec3<f32>{
+    let i=floor(q);
+    let f=q-i;
+    var closest=8.;
+    var next=8.;
+    var tint=0.;
+    for(var y:i32=-1;y<=1;y=y+1){
+        for(var x:i32=-1;x<=1;x=x+1){
+            let c=vec2<f32>(f32(x),f32(y));
+            let j=c+vec2<f32>(hash(i+c+vec2(11.7,3.1)),hash(i+c-vec2(7.3,19.2)));
+            let d=length(j-f);
+            if(d<closest){
+                next=closest;
+                closest=d;
+                tint=hash(i+c+vec2(31.7,5.9));
+            }else if(d<next){
+                next=d;
+            }
+        }
+    }
+    let dome=1.-smoothstep(0.02,0.86,closest);
+    let seam=smoothstep(0.,0.2,next-closest);
+    return vec3(dome*seam,tint,seam);
+}
+
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> wake: array<vec4<f32>,4>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> beam:vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> ray:vec4<f32>;
@@ -87,13 +114,40 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
        visible=fetch_spot_shadow(0u,in.world_position,normal,0.1);
     }
     let spot=visible*beam.w*smoothstep(0.89,0.984,dot(normalize(path),ray.xyz))*(1.-smoothstep(4.,28.,length(path)));
-    let color=mix(body*lighting.w,mix(sky*0.045,reflection,lighting.w),0.36+0.64*fresnel)+warmth*pow(alignment,600.)*1.3*lighting.w;
+    let night=clamp(1.-lighting.w,0.,1.);
+    let moon=vec3(0.62,0.74,0.96);
+    // Moonlight sheen and broken glints keep the surface readable after dusk.
+    let glint=pow(alignment,24.)*0.10+pow(alignment,300.)*0.7;
+    var color=mix(body*(0.2+0.8*lighting.w),mix(sky*0.045,reflection,lighting.w),0.36+0.64*fresnel)
+        +warmth*pow(alignment,600.)*1.3*lighting.w
+        +moon*glint*night*(0.35+0.65*fresnel)
+        +moon*night*(0.01+0.075*fresnel);
     let grid=clamp(p/1.5-bed[256].xy,vec2(0.),vec2(30.999));
     let cell=vec2<u32>(grid);
     let f=fract(grid);
     let depth=mix(mix(bottom_depth(cell),bottom_depth(cell+vec2(1u,0u)),f.x),
                   mix(bottom_depth(cell+vec2(0u,1u)),bottom_depth(cell+vec2(1u,1u)),f.x),f.y);
-    let path_length=max(0.04,depth)/max(0.18,facing);
-    let transmission=exp(-0.84*path_length)*(1.-fresnel)*(0.45+0.54*spot);
-    return vec4(color+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path)),1.-transmission);
+    let bottom=clamp(depth,0.,24.);
+    let graze=1.-smoothstep(0.05,0.4,footprint);
+    let shallow=1.-smoothstep(0.3,2.8,bottom);
+    let detail_fade=graze*shallow;
+    let stone=cobble(p*2.05+vec2(0.31,-0.17));
+    // Second octave only where it survives the footprint fade; deep water stays cheap.
+    var grit=vec3(0.);
+    if(detail_fade>0.01){
+        grit=cobble((p+stone.y*0.7)*5.4-vec2(0.13,0.29));
+    }
+    // Pebble crests sit proud of the silt, so they read shallower and clearer.
+    let relief=stone.x*0.15+grit.x*0.055;
+    let sediment=mix(vec3(0.30,0.27,0.21),vec3(0.50,0.47,0.39),clamp(stone.y*0.72+grit.y*0.28,0.,1.));
+    // Two drifting wave crests intersect into moving caustic bands on the gravel.
+    let c1=swell(p*vec2(4.3,6.1)+vec2(0.17,-0.26)*t).x;
+    let c2=swell(turn*p*vec2(5.7,3.9)-vec2(0.21,0.13)*t).x;
+    let caustic=pow(clamp(1.-abs(c1-c2)*1.8,0.,1.),5.)*detail_fade*stone.z;
+    color+=sediment*caustic*(0.06+0.34*lighting.w)+warmth*caustic*0.08*lighting.w;
+    color+=sediment*0.07*detail_fade*(0.3+0.7*lighting.w);
+    let path_length=max(0.04,bottom-relief*detail_fade)/max(0.18,facing);
+    let transmission=min(1.,exp(-0.84*path_length)*(1.-fresnel)*(0.45+0.54*spot)
+        *mix(1.,0.78+0.5*stone.x,detail_fade*0.6));
+    return vec4(color+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path)),clamp(1.-transmission,0.,1.));
 }
