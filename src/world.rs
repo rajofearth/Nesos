@@ -203,7 +203,7 @@ pub fn spawn(
     lighting: &crate::rendering::Lighting,
 ) {
     let materials = [
-        "coast_sand_rocks_02.png",
+        "river_pebbles.png",
         "grass_ground.png",
         "rock_face_03.png",
         "needles.png",
@@ -211,10 +211,10 @@ pub fn spawn(
     .map(|p| {
         let mut mat = StandardMaterial {
             base_color_texture: Some(texture(assets, p)),
-            perceptual_roughness: 0.92,
+            perceptual_roughness: if p.starts_with("river") { 0.42 } else { 0.92 },
             ..default()
         };
-        if p.starts_with("coast") {
+        if p.starts_with("river") {
             lighting.gravel.apply(&mut mat);
         } else {
             lighting.ground.apply(&mut mat);
@@ -247,17 +247,24 @@ pub fn spawn(
                 .normalize();
                 pos.push([x, y, z]);
                 normals.push(normal.to_array());
-                let size = 2.4;
+                let size = if y < 0.25 { 1.35 } else { 2.4 };
                 uv.push([(x + y * 0.34) / size, (z + y * 0.65) / size]);
                 let v =
                     (0.72 + 0.23 * noise(x * 0.11, z * 0.11) + 0.14 * noise(x * 0.43, z * 0.43))
-                        * if y < 0.25 { 0.45 } else { 1. };
+                        * if y < 0.25 { 0.62 } else { 1. };
                 colors.push(if x < -11. + noise(x * 0.5, z * 0.5) * 1.5 {
                     [v * 0.89, v * 0.73, v * 0.54, 1.]
                 } else if y > 0.22 {
                     [v * 0.41, v * 0.62, v * 0.22, 1.]
                 } else {
-                    [v * 0.55, v * 0.59, v * 0.56, 1.]
+                    // Wet darkened river pebbles near/below waterline with rich natural stone contrast.
+                    let wet_depth = ((-y) * 0.55).clamp(0., 0.35);
+                    [
+                        v * (0.94 - wet_depth * 0.30),
+                        v * (0.93 - wet_depth * 0.22),
+                        v * (0.90 - wet_depth * 0.16),
+                        1.,
+                    ]
                 });
                 if i < n && j < n {
                     let k = (j * (n + 1) + i) as u32;

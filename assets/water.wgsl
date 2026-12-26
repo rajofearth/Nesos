@@ -34,35 +34,8 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
     return vec3(mix(lo, hi, u.y), du.x*mix(b-a, d-c, u.y), du.y*(hi-lo));
 }
 
-// Rounded stream cobbles: x is dome height, y a per-stone tint, z the seam mask.
-// Jittered cell centres give pebble-scale relief instead of a flat value-noise blur.
-fn cobble(q:vec2<f32>)->vec3<f32>{
-    let i=floor(q);
-    let f=q-i;
-    // Compare squared distances in the search; only the two survivors are sqrt'd.
-    var closest2=64.;
-    var next2=64.;
-    var tint=0.;
-    for(var y:i32=-1;y<=1;y=y+1){
-        for(var x:i32=-1;x<=1;x=x+1){
-            let c=vec2<f32>(f32(x),f32(y));
-            let j=c+vec2<f32>(hash(i+c+vec2(11.7,3.1)),hash(i+c-vec2(7.3,19.2)));
-            let d2=dot(j-f,j-f);
-            if(d2<closest2){
-                next2=closest2;
-                closest2=d2;
-                tint=hash(i+c+vec2(31.7,5.9));
-            }else if(d2<next2){
-                next2=d2;
-            }
-        }
-    }
-    let closest=sqrt(closest2);
-    let next=sqrt(next2);
-    let dome=pow(max(1.-smoothstep(0.02,0.86,closest),0.),1.3);
-    let seam=smoothstep(0.,0.2,next-closest);
-    return vec3(dome*seam,tint,seam);
-}
+// Real streambed detail comes from the refracted pebble terrain mesh below;
+// water.wgsl handles surface ripples, reflections, absorption, caustics, and foam.
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> wake: array<vec4<f32>,4>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> beam:vec4<f32>;
@@ -175,11 +148,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dusk = (1.0 - smoothstep(0.10, 0.50, lighting.y)) * day;
     let alignment = clamp(dot(r, sun), 0.0, 1.0);
     let warmth = vec3(1.0, 0.83, 0.57);
-    let haze_day = vec3(0.40, 0.53, 0.66);
+    let haze_day = vec3(0.50, 0.64, 0.78);
     let haze_night = vec3(0.004, 0.008, 0.025);
     var haze = mix(haze_night, haze_day, day);
     haze = mix(haze, haze * vec3(1.18, 0.92, 0.72) + vec3(0.05, 0.015, 0.0), dusk);
-    let zenith_day = vec3(0.095, 0.28, 0.64);
+    let zenith_day = vec3(0.11, 0.34, 0.78);
     let zenith_night = vec3(0.006, 0.018, 0.052);
     let sky = mix(haze, mix(zenith_night, zenith_day, day), pow(max(r.y, 0.0), 0.58))
         + warmth * (0.28 + 0.42 * dusk) * pow(alignment, 12.0) * day;
@@ -221,19 +194,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let graze=1.-smoothstep(0.05,0.4,footprint);
     let shallow=1.-smoothstep(0.3,2.8,bottom);
     let detail_fade=graze*shallow;
-    // Cobble searches, tint and caustics all scale with detail_fade, so deep or
-    // distant water skips them instead of paying for a zero contribution.
-    var stone=vec3(0.);
-    var grit=vec3(0.);
-    var sediment=vec3(0.32,0.29,0.23);
+    // Caustic focus from the moving ripple slope projected onto the refracted streambed.
     var caustic=0.;
     if(detail_fade>0.01){
-        stone=cobble(p*1.65+vec2(0.31,-0.17));
-        grit=cobble((p+stone.y*0.55)*4.3-vec2(0.13,0.29));
-        sediment=mix(vec3(0.32,0.29,0.23),vec3(0.43,0.40,0.33),clamp(stone.y*0.70+grit.y*0.30,0.,1.)*0.72);
-        // Caustic focus from the moving ripple slope using a small finite-
-        // difference step well inside a ripple wavelength so caustics never
-        // alias into diagonal zebra stripes.
         let probe_e=clamp(footprint*0.45,0.025,0.055);
         let probe_fade=1.-smoothstep(0.035,0.16,footprint);
         let moving_slope=moving_ripples.yz*ripple_freq;
@@ -243,33 +206,29 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             +swell((q_b+vec2(0.,probe_e))*ripple_freq).yz*weight_b)*ripple_freq;
         let divergence=(probe_xs.x-moving_slope.x)/probe_e+(probe_zs.y-moving_slope.y)/probe_e;
         let focus=clamp(1./max(0.55,1.+0.0045*divergence),0.,1.9);
-        let depth_gate=1.-smoothstep(0.5,2.2,bottom);
-        caustic=max(focus-1.,0.)*detail_fade*probe_fade*depth_gate*(0.55+0.45*stone.x);
+        let depth_gate=1.-smoothstep(0.45,2.1,bottom);
+        caustic=max(focus-1.,0.)*detail_fade*probe_fade*depth_gate;
     }
-    // Pebble crests sit proud of the silt, so they read shallower and clearer.
-    let relief=stone.x*0.09+grit.x*0.035;
-    color+=sediment*caustic*(0.04+0.18*day)+warmth*caustic*0.035*day;
-    let mineral = mix(vec3(0.022,0.036,0.031),sediment,0.14+0.62*stone.x+0.24*grit.x);
-    let bed_light = (0.25+0.75*grit.z)*(0.42+0.58*stone.z);
-    color+=mineral*bed_light*0.16*detail_fade*(0.06+0.94*day);
-    // Subtle frothy edge foam where shallow flow meets the gravel bank.
-    let edge_foam=(1.-smoothstep(0.015,0.14,bottom))*smoothstep(0.32,0.78,moving_ripples.x+0.25*detail.x)*detail_fade;
-    let foam_col=mix(vec3(0.08,0.11,0.16),vec3(0.76,0.80,0.82),day);
-    color=mix(color,foam_col,edge_foam*0.28);
-    let path_length=max(0.04,bottom-relief*detail_fade)/max(0.18,facing);
-    // The opaque pass already contains the stones, reeds, and fish below the surface.
+    // Subtle frothy edge foam where shallow flow meets the pebble bank.
+    let edge_foam=(1.-smoothstep(0.012,0.12,bottom))*smoothstep(0.36,0.80,moving_ripples.x+0.25*detail.x)*detail_fade;
+    let foam_col=mix(vec3(0.08,0.11,0.16),vec3(0.78,0.82,0.84),day);
+    color=mix(color,foam_col,edge_foam*0.24);
+    let path_length=max(0.03,bottom)/max(0.20,facing);
+    // The opaque pass already contains the real pebble bed, boulders, reeds, and fish.
     let refracted=refract(-v,normal,1.0/1.333);
     let flat_ray=refract(-v,vec3(0.,1.,0.),1.0/1.333);
-    let offset=(refracted-flat_ray)*min(bottom,1.6);
+    let offset=(refracted-flat_ray)*min(bottom,1.45);
     let bent=position_world_to_clip(in.world_position.xyz+offset);
     let shifted=bent.xy/max(0.001,bent.w)*vec2(0.5,-0.5)+0.5;
-    let safe_uv=clamp(mix(screen,shifted,edge_fade*smoothstep(0.02,0.25,bottom)),vec2(0.001),vec2(0.999));
-    let through=textureSampleLevel(view_transmission_texture,view_transmission_sampler,safe_uv,0.0).rgb;
-    let transmission=exp(-vec3(0.89,0.42,0.32)*path_length)*(1.-fresnel);
-    let film=1.-smoothstep(0.0,0.07,bottom);
+    let safe_uv=clamp(mix(screen,shifted,edge_fade*smoothstep(0.02,0.22,bottom)),vec2(0.001),vec2(0.999));
+    let bed_raw=textureSampleLevel(view_transmission_texture,view_transmission_sampler,safe_uv,0.0).rgb;
+    // Project sunlit caustics directly onto the refracted streambed rather than painting them over the surface.
+    let through=bed_raw*(vec3(1.0)+warmth*caustic*0.52*day*cloud_sh);
+    let transmission=exp(-vec3(0.76,0.34,0.27)*path_length)*(1.-fresnel);
+    let film=1.-smoothstep(0.0,0.06,bottom);
     let glancing=pow(1.-facing,3.);
-    let surface=mix(color,reflection,film*glancing*0.32);
-    let out_rgb=mix(surface*cloud_sh,through,transmission*0.82)+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path));
+    let surface=mix(color,reflection,film*glancing*0.28);
+    let out_rgb=mix(surface*cloud_sh,through,transmission*0.90)+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path));
     // Distance haze matching sky.wgsl and ridge.wgsl (bypasses broken apply_fog on Adreno VK).
     let view_dist=length(eye);
     let fog_density=max(fog.be.x*0.68,0.004);

@@ -23,7 +23,7 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  var pbr=pbr_input_from_standard_material(in,front);
  let p=in.world_position.xyz;
  if view.world_position.y<0. && p.y<0. {discard;}
- let bank=textureSample(gravel,ground_sampler,p.xz*0.43).rgb;
+ let bank=textureSample(gravel,ground_sampler,p.xz*0.68).rgb;
  let rock=textureSample(stone,ground_sampler,(p.xz+vec2(p.y*0.35,p.y*0.55))*0.19).rgb;
  let needles=textureSample(litter,ground_sampler,p.xz*0.32).rgb;
  let breakup=bank.r*0.34+needles.g*0.27;
@@ -43,19 +43,19 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  let grass=cover*(0.42+0.88*turf.g+0.36*in.color.b+0.92*tufts);
  let soil_cover=mix(meadow,grass,far*0.89);
  let cliff=mix(rock*0.59,moss*0.72,max(in.color.b,far*0.54));
- let surface=mix(mix(soil_cover,mix(bank*0.38,moss*vec3(0.41,0.58,0.29),smoothstep(0.,0.23,p.y)),wet),cliff,slope*(1.-far*0.25*smoothstep(0.64,0.93,in.world_normal.y)));
+ let surface=mix(mix(soil_cover,mix(bank*0.74,moss*vec3(0.41,0.58,0.29),smoothstep(0.02,0.26,p.y)),wet),cliff,slope*(1.-far*0.25*smoothstep(0.64,0.93,in.world_normal.y)));
  pbr.material.base_color=vec4(shade(p)*surface*(1.-0.43*wet),1.);
  pbr.material.perceptual_roughness*=1.-0.48*wet;
  var out:FragmentOutput;
  let lit=apply_pbr_lighting(pbr);
  // Apply gentle height-weighted aerial haze directly, bypassing
  // bevy_pbr::pbr_functions::apply_fog (broken on Adreno X1-45 Vulkan).
- // Delayed onset matches ridge.wgsl so mid-distance slopes stay green
- // behind unfogged StandardMaterial trees instead of washing out pale blue.
- let dist=max(length(p-view.world_position)-26.,0.);
- let h_falloff=exp(-max(p.y-2.,0.)*0.04);
+ // Delayed 44m onset keeps midground rolling hills vivid green while far
+ // ridges dissolve naturally into sky haze.
+ let dist=max(length(p-view.world_position)-44.,0.);
+ let h_falloff=exp(-max(p.y-2.,0.)*0.045);
  var f=fog;
- f.be.x=fog.be.x*(0.24+0.26*h_falloff);
+ f.be.x=fog.be.x*(0.13+0.15*h_falloff);
  out.color=exponential_fog(f,lit,dist,vec3<f32>(0.));
  return out;
 }

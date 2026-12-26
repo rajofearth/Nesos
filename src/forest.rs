@@ -63,10 +63,10 @@ pub fn spawn(
         mat.perceptual_roughness = 1.;
     }
     let bark = mats.get_mut(&mat_handles[0]).unwrap();
-    bark.base_color = Color::srgb(0.64, 0.61, 0.57);
+    bark.base_color = Color::srgb(0.84, 0.80, 0.74);
     lighting.bark.apply(bark);
-    bark.reflectance = 0.035;
-    bark.perceptual_roughness = 0.98;
+    bark.reflectance = 0.05;
+    bark.perceptual_roughness = 0.94;
     bark.base_color_texture = Some(crate::world::texture(assets, "bark_brown_02.png"));
     let mut batch = Batch::new();
 
@@ -707,7 +707,6 @@ pub fn crown(
 // Alpha-weighted box filtering avoids black fringes from transparent atlas texels.
 pub fn filter_landscape(
     soil: Res<Assets<crate::stream::Terrain>>,
-    pines: Res<crate::stream::Pines>,
     materials: Res<Assets<crate::meadow::Grass>>,
     mut images: ResMut<Assets<Image>>,
     mut complete: Local<bool>,
@@ -716,10 +715,9 @@ pub fn filter_landscape(
         return;
     }
     let mut ready = true;
-    let trees = pines
-        .0
+    let trees = materials
         .iter()
-        .filter_map(|h| materials.get(h)?.base.base_color_texture.as_ref());
+        .filter_map(|(_, m)| m.base.base_color_texture.as_ref());
     let terrain = soil.iter().flat_map(|(_, m)| {
         let ext = &m.extension;
         m.base.base_color_texture.iter().chain([

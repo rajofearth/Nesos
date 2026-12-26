@@ -130,7 +130,7 @@ impl FromWorld for Lighting {
             ),
             gravel: Surface::bake(
                 &mut images,
-                include_bytes!("../assets/coast_sand_rocks_02.surface"),
+                include_bytes!("../assets/river_pebbles.surface"),
             ),
         }
     }

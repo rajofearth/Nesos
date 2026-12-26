@@ -1760,9 +1760,9 @@ fn atmosphere(
     for mut fog in &mut views {
         let dusk = (1. - elevation) * day;
         fog.color = Color::srgb(
-            0.035 + day * 0.625 + dusk * 0.10,
-            0.065 + day * 0.685 - dusk * 0.03,
-            0.14 + day * 0.69 - dusk * 0.14,
+            0.035 + day * 0.695 + dusk * 0.10,
+            0.065 + day * 0.745 - dusk * 0.03,
+            0.14 + day * 0.75 - dusk * 0.14,
         );
         fog.directional_light_color = Color::srgba(
             1.,

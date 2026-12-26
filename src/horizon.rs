@@ -76,59 +76,42 @@ pub fn spawn(
         })),
         NotShadowCaster,
     ));
-    // Three layered silhouette curtains beyond the streamed terrain. They ride
-    // the same Follow offset as the sky sphere, so their azimuths stay fixed
-    // in world directions while the rings stay centred on the player. Vertex
-    // color RGB carries base forested tint, and alpha encodes haze depth so
-    // ridge.wgsl blends each layer smoothly into sky.wgsl's horizon band.
+    // Two gentle, distant rolling hillside rings well past the streamed terrain.
+    // Smooth low-elevation contours avoid the painted alpine curtain look and
+    // let real 3D hills, hedgerows, and clouds own the skyline.
     let mut pos: Vec<[f32; 3]> = vec![];
     let mut normals: Vec<[f32; 3]> = vec![];
     let mut colors: Vec<[f32; 4]> = vec![];
     let mut uv: Vec<[f32; 2]> = vec![];
     let mut indices: Vec<u32> = vec![];
-    // (radius, base height, variation amplitude, noise seed, tint, haze depth)
+    // (radius, base height, undulation amplitude, seed, base meadow/wood tint, haze depth)
     for (radius, base, amp, seed, tint, haze) in [
-        (203., 13., 21., 3.7, [0.065, 0.115, 0.062], 0.18),
-        (277., 25., 39., -11.3, [0.075, 0.125, 0.105], 0.45),
-        (395., 41., 63., 21.9, [0.115, 0.165, 0.215], 0.78),
+        (305., 5.5, 11.5, 4.3, [0.095, 0.145, 0.068], 0.34),
+        (420., 10.0, 17.5, -13.7, [0.105, 0.145, 0.115], 0.68),
     ] {
-        const SEG: u32 = 1536;
-        const ROWS: u32 = 9;
+        const SEG: u32 = 768;
+        const ROWS: u32 = 7;
         let first = pos.len() as u32;
         for i in 0..=SEG {
             let a = i as f32 / SEG as f32 * std::f32::consts::TAU;
             let (dx, dz) = (a.cos(), a.sin());
-            let n1 = crate::world::noise(dx * 2.1 + seed, dz * 2.1 - seed * 0.7);
-            let n2 = crate::world::noise(dx * 6.3 - seed * 1.3, dz * 6.3 + seed);
-            let n3 = crate::world::noise(dx * 15. + seed * 2.9, dz * 15. - seed);
-            let n4 = crate::world::noise(dx * 37. - seed * 0.4, dz * 37. + seed * 1.7);
-            let top = (base
-                + amp * (0.48 + 0.52 * n1)
-                + amp * 0.25 * n2
-                + amp * 0.10 * n3
-                + amp * 0.04 * n4)
-                .max(base * 0.45);
-            let alpine = radius > 300.;
-            let spine = (1. - n2.abs()).powi(3);
-            let fracture = crate::world::noise(dx * 115. + seed, dz * 115.);
-            let crag = crate::world::noise(dx * 265., dz * 265. + seed);
-            let peak = if alpine {
-                top * 1.36 + spine * 28. + n4 * 12. + fracture * 6. + crag * 2.8
-            } else {
-                top + fracture * 1.35 + crag * 0.85
-            };
+            let n1 = crate::world::noise(dx * 2.2 + seed, dz * 2.2 - seed * 0.6);
+            let n2 = crate::world::noise(dx * 5.4 - seed * 1.1, dz * 5.4 + seed);
+            let n3 = crate::world::noise(dx * 12.0 + seed * 2.3, dz * 12.0 - seed);
+            let peak = (base + amp * (0.50 + 0.50 * n1) + amp * 0.24 * n2 + amp * 0.08 * n3)
+                .max(base * 0.4);
             for j in 0..ROWS {
                 let v = j as f32 / (ROWS - 1) as f32;
-                let gully = crate::world::noise(dx * 51. + seed + v * 2., dz * 51. - v * 1.8);
-                let radius_at = radius * (0.81 + 0.19 * v) + gully * 3.5;
+                let swell = crate::world::noise(dx * 18. + seed + v * 1.2, dz * 18. - v * 1.1);
+                let radius_at = radius * (0.86 + 0.14 * v) + swell * 2.2;
                 let y = if j == 0 {
-                    -38.
+                    -36.
                 } else {
-                    peak * v + gully * (if alpine { 6. } else { 1.9 }) * v
+                    -2.5 + (peak + 2.5) * v + swell * 0.85 * v
                 };
                 pos.push([dx * radius_at, y, dz * radius_at]);
                 normals.push([0.; 3]);
-                let shade = 0.75 + 0.22 * v + 0.13 * n2 + gully * 0.09;
+                let shade = 0.82 + 0.18 * v + 0.10 * n2;
                 colors.push([tint[0] * shade, tint[1] * shade, tint[2] * shade, haze]);
                 uv.push([i as f32 / SEG as f32, v]);
             }

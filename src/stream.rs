@@ -140,7 +140,7 @@ pub fn init(
             extension: Soil {
                 clouds: weather.map.clone(),
                 sky_state: Vec4::ZERO,
-                gravel: texture(&assets, "coast_sand_rocks_02.png"),
+                gravel: texture(&assets, "river_pebbles.png"),
                 stone: texture(&assets, "rocky_terrain_02.png"),
                 litter: texture(&assets, "forest_leaves_03.png"),
                 moss: texture(&assets, "mossy_rock.png"),

@@ -32,6 +32,10 @@ pub fn install() -> io::Result<String> {
         ),
         ("assets/bough.png", include_bytes!("../assets/bough.png")),
         (
+            "assets/river_pebbles.png",
+            include_bytes!("../assets/river_pebbles.png"),
+        ),
+        (
             "assets/coast_sand_rocks_02.png",
             include_bytes!("../assets/coast_sand_rocks_02.png"),
         ),
