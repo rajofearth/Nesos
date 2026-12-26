@@ -25,8 +25,7 @@ pub struct LocalField {
 }
 
 fn hash21(x: i32, y: i32, seed: u32) -> f32 {
-    let mut n = (x as u32)
-        .wrapping_mul(374761393)
+    let mut n = (x as u32).wrapping_mul(374761393)
         ^ (y as u32).wrapping_mul(668265263)
         ^ seed.wrapping_mul(2246822519);
     n = (n ^ (n >> 13)).wrapping_mul(1274126177);
@@ -134,8 +133,7 @@ pub fn init(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     });
 }
 
-/// Refill the 256x256 local height/normal/wetness texture only when camera shifts >= 4 m.
-/// Zero per-frame CPU overhead while looking around!
+/// Reuse the overlap when the camera moves to another four-metre cell.
 pub fn update(
     mut field: ResMut<LocalField>,
     mut images: ResMut<Assets<Image>>,
@@ -145,8 +143,6 @@ pub fn update(
     if !field.dirty && snapped == field.center {
         return;
     }
-    field.center = snapped;
-    field.dirty = false;
 
     let Some(img) = images.get_mut(&field.terrain_tex) else {
         return;
@@ -155,13 +151,40 @@ pub fn update(
         return;
     };
 
+    let from = (!field.dirty).then_some(field.center);
+    refill(data, from, snapped);
+    field.center = snapped;
+    field.dirty = false;
+}
+
+fn refill(data: &mut [u8], from: Option<Vec2>, snapped: Vec2) -> usize {
+    let n = TERRAIN_GRID as i32;
     let step = TERRAIN_SPAN / TERRAIN_GRID as f32;
+    let shift = from.map_or(IVec2::splat(n), |old| {
+        ((snapped - old) / step).round().as_ivec2()
+    });
+    let overlap = shift.abs().max_element() < n;
+    // Shift complete rows in one memmove. The wrapped columns are overwritten below.
+    if overlap {
+        let offset = (shift.y * n + shift.x) * 8;
+        let bytes = data.len() - offset.unsigned_abs() as usize;
+        let src = offset.max(0) as usize;
+        data.copy_within(src..src + bytes, (-offset).max(0) as usize);
+    }
+    let mut count = 0;
     let half = TERRAIN_SPAN * 0.5;
     let eps = 0.85;
 
     for gz in 0..TERRAIN_GRID {
         let wz = snapped.y - half + (gz as f32 + 0.5) * step;
         for gx in 0..TERRAIN_GRID {
+            if overlap
+                && (0..n).contains(&(gx as i32 + shift.x))
+                && (0..n).contains(&(gz as i32 + shift.y))
+            {
+                continue;
+            }
+            count += 1;
             let wx = snapped.x - half + (gx as f32 + 0.5) * step;
             let p = Vec2::new(wx, wz);
             let h = terrain_height(p);
@@ -187,5 +210,27 @@ pub fn update(
                 data[idx + k * 2 + 1] = b[1];
             }
         }
+    }
+
+    count
+}
+
+#[test]
+fn moving_field_matches_full_bake() {
+    let mut cached = vec![0; TERRAIN_GRID * TERRAIN_GRID * 8];
+    let mut expected = cached.clone();
+    let mut prev = Vec2::ZERO;
+    refill(&mut cached, None, prev);
+    for (x, z, cells) in [
+        (4., 0., 1024),
+        (-4., 4., 3040),
+        (-4., -4., 2048),
+        (320., 12., 65536),
+    ] {
+        let next = Vec2::new(x, z);
+        assert_eq!(refill(&mut cached, Some(prev), next), cells);
+        refill(&mut expected, None, next);
+        assert!(cached == expected, "field mismatch at {next}");
+        prev = next;
     }
 }

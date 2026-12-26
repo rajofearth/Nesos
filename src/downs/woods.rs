@@ -326,6 +326,40 @@ pub fn update(
     }
 }
 
+// Substep the longest sprint frame to avoid crossing narrow saplings.
+fn slide(mut p: Vec2, motion: Vec2, trees: impl Iterator<Item = Tree> + Clone) -> Vec2 {
+    let steps = (motion.length() / 0.12).ceil() as usize;
+    for _ in 0..steps {
+        let mut q = p + motion / steps as f32;
+        for t in trees.clone() {
+            let root = t.base.xz();
+            let radius = 0.27 + 0.085 * t.size * t.breadth;
+            let delta = q - root;
+            if delta.length_squared() < radius * radius {
+                let normal = delta.try_normalize().unwrap_or(Vec2::X);
+                q = root + normal * radius;
+            }
+        }
+        p = q;
+    }
+    p
+}
+
+impl Woods {
+    pub fn walk(&self, p: Vec2, motion: Vec2) -> Vec2 {
+        slide(p, motion, self.near.keys().map(|&i| self.trees[i]))
+    }
+}
+
+#[test]
+fn sprint_stops_at_trunk_and_glancing_steps_slide() {
+    let tree = Tree::new(Vec2::ZERO, 1., 0., 1.);
+    let step = |p| slide(p, Vec2::new(0.8, 0.), std::iter::once(tree));
+    assert!(step(Vec2::new(-0.5, 0.)).x < -0.35);
+    assert!(step(Vec2::new(-0.5, 0.29)).y > 0.3);
+    assert!(step(Vec2::new(-0.5, 0.6)).distance(Vec2::new(0.3, 0.6)) < 0.0001);
+}
+
 #[test]
 fn shadow_and_reflection_move_independently() {
     let t = Tree::new(Vec2::new(-2., 1.), 2., 0., 1.);

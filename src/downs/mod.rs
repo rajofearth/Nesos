@@ -595,6 +595,7 @@ pub fn control(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
     mut state: ResMut<SceneState>,
+    woods: Res<woods::Woods>,
     mut wind_field: ResMut<wind::WindField>,
     mut cam: Single<&mut Transform, With<DownsCamera>>,
     mut sky_follow: Query<&mut Transform, (With<FollowSky>, Without<DownsCamera>)>,
@@ -655,8 +656,9 @@ pub fn control(
             5.8
         };
         let motion = Quat::from_rotation_y(yaw) * input * speed;
-        cam.translation.x += motion.x * dt;
-        cam.translation.z += motion.z * dt;
+        let next = woods.walk(cam.translation.xz(), motion.xz() * dt);
+        cam.translation.x = next.x;
+        cam.translation.z = next.y;
         let ground = terrain_height(cam.translation.xz()).max(-0.55);
         cam.translation.y = ground + 1.75;
     }
