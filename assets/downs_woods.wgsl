@@ -7,6 +7,8 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var clouds: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var wood: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var birch_wood: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(7) var alder_wood: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8) var maple_wood: texture_2d<f32>;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -18,12 +20,13 @@ struct Out {
     @location(5) local_y:f32,
 }
 
-// Four azimuths per row pair (3 oaks + Silver Birch = 8 rows). Views on the reverse side share mirrored captures.
+// Four azimuths per row pair (3 oaks + Silver Birch + Alder + Woodland Maple = 12 rows).
+// Views on the reverse side share mirrored captures.
 fn tile(sector:f32, kind:f32, uv:vec2<f32>)->vec2<f32>{
     let index=sector-4.*floor(sector/4.);
     let flip=fract(sector/8.)>=0.5;
     let coord=vec2(select(uv.x,1.-uv.x,flip),uv.y);
-    return (coord+vec2(index%2.,floor(index/2.)+kind*2.))/vec2(2.,8.);
+    return (coord+vec2(index%2.,floor(index/2.)+kind*2.))/vec2(2.,12.);
 }
 
 @vertex
@@ -52,16 +55,22 @@ fn vertex(v:Vertex)->Out {
     let seed=fract(dot(root.xz,vec2(.167,.351)));
     let crown=smoothstep(.16,.96,height);
     let tip=vec2(seed-.5,fract(seed*7.3)-.5);
-    let is_birch=kind>2.5;
-    p+=vec3(tip.x,(seed-.5)*.55,tip.y)*crown*select(1.8,.82,is_birch);
-    p.y+=(p.x-root.x)*(.5-seed)*select(.55,.26,is_birch)*crown;
+    let is_birch=kind>2.5 && kind<3.5;
+    let is_alder=kind>3.5 && kind<4.5;
+    let is_maple=kind>4.5;
+    let bend_amt=select(select(select(1.8,.82,is_birch),.95,is_alder),1.10,is_maple);
+    let tilt_amt=select(select(select(.55,.26,is_birch),.30,is_alder),.34,is_maple);
+    let sway_mul=select(select(select(1.,1.18,is_birch),.92,is_alder),1.06,is_maple);
+    let flutter_mul=select(select(select(1.,1.35,is_birch),1.05,is_alder),1.18,is_maple);
+    p+=vec3(tip.x,(seed-.5)*.55,tip.y)*crown*bend_amt;
+    p.y+=(p.x-root.x)*(.5-seed)*tilt_amt*crown;
     if !close {p.y-=smoothstep(130.,340.,dist)*.84;}
     let phase=dot(root.xz,vec2(.083,.047))-globals.time*.57;
-    let sway=(sin(phase)+.28*sin(phase*2.3+local.y))*height*height*sky.w*select(1.,1.18,is_birch);
+    let sway=(sin(phase)+.28*sin(phase*2.3+local.y))*height*height*sky.w*sway_mul;
     p+=vec3(.13,0.,.05)*sway;
     if close && v.color.y>.5 {
         let flutter=sin(dot(p,vec3(2.4,2.9,1.4))-globals.time*3.8+phase);
-        p+=vec3(.014,.009,.004)*flutter*sky.w*height*select(1.,1.35,is_birch);
+        p+=vec3(.014,.009,.004)*flutter*sky.w*height*flutter_mul;
     }
     let variation=fract(dot(root.xz,vec2(0.315,0.723)));
     o.data=vec4(v.color.xy,variation,select(dist,-max(.001,dist),close));
@@ -85,7 +94,9 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     var N=normalize(i.axis+vec3(.001));
     let V=normalize(view.world_position-i.p);
     let kind=i.next_view.w;
-    let is_birch=kind>2.5;
+    let is_birch=kind>2.5 && kind<3.5;
+    let is_alder=kind>3.5 && kind<4.5;
+    let is_maple=kind>4.5;
     if !close {
         // Blend both leaf coverage and projected depth so the image doesn't
         // switch abruptly at the boundary between two viewing directions.
@@ -96,22 +107,31 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         tone=tex.r/tex.a;
         leaf=tex.g/tex.a;
         let lateral=normalize(vec3(V.z,0.,-V.x));
-        // Keep billboard wood normals horizontal/cylindrical so lower birch trunks catch sun like close meshes.
+        // Keep billboard wood normals horizontal/cylindrical so lower trunks catch sun like close meshes.
         let axis_y=select(i.axis.y*0.18,i.axis.y,leaf>0.5);
         let depth_z=select(max((tex.b/tex.a-.38)*3.8,0.45),(tex.b/tex.a-.5)*5.,leaf>0.5);
         N=normalize(lateral*i.axis.x+vec3(0.,axis_y,0.)+V*depth_z);
     }
     if close && leaf>0.5 {
-        // A gently curving rachis carries offset pairs of tapered leaflets.
-        // Silver birch carries finer, airier paired diamond leaflets along slender twigs.
+        // Species-specific foliage silhouettes along each spray:
+        // oaks = offset oak leaflets, birch = airy paired diamond leaflets,
+        // alder = dense serrated ovate leaves, maple = broader palmately-lobed clusters.
         let u=i.uv.x;
-        let v=i.uv.y-select(.03,.045,is_birch)*sin(u*3.14159);
+        let curve=select(select(select(.03,.045,is_birch),.025,is_alder),.030,is_maple);
+        let v=i.uv.y-curve*sin(u*3.14159);
         let span=abs(v);
-        let freq=select(3.6+.48*kind,5.4,is_birch);
+        let freq=select(select(select(3.6+.48*kind,5.4,is_birch),4.8,is_alder),4.2,is_maple);
         let side=fract((u-span*.38)*freq+select(.0,.2,v>.0));
-        let blade=4.*side*(1.-side);
-        let shape=min(u,.85*(1.-u))*select(1.72,1.42,is_birch);
-        if span>select(.022,.018,is_birch) && (span>blade*shape+.025 || u>.988) {discard;}
+        var blade=4.*side*(1.-side);
+        if is_alder {
+            blade*=0.90+0.12*abs(sin(side*18.85));
+        } else if is_maple {
+            blade*=0.76+0.30*abs(sin(side*9.42));
+        }
+        let shape_mul=select(select(select(1.72,1.42,is_birch),1.62,is_alder),1.54,is_maple);
+        let shape=min(u,.85*(1.-u))*shape_mul;
+        let stem=select(select(.022,.018,is_birch),.020,is_alder);
+        if span>stem && (span>blade*shape+.025 || u>.988) {discard;}
         let vein=1.-smoothstep(.0,.08,abs(side-.5));
         tone*=(.73+.38*side+.14*vein+.055*sin(u*76.))*(.80+.20*u);
     }
@@ -119,20 +139,29 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let dusk=1.-smoothstep(.09,.38,sun.y);
     let cd=textureSampleLevel(clouds,samp,fract(i.p.xz/520.-sky.xy),0.).r;
     let ndl=max(0.,(dot(N,sun.xyz)+.22*leaf)/(1.+.22*leaf));
-    // Distant billboard birch trunks represent a full 3D white cylinder, so give gentle wrap light when backlit.
-    let birch_trunk_wrap=select(0.,0.34,!close && is_birch && leaf<0.5);
-    let lit=(1.-.34*smoothstep(.84-sky.z,1.12-sky.z,cd))*max(ndl,birch_trunk_wrap);
+    // Distant billboard trunks represent full 3D cylinders; gentle wrap light avoids dark backlit snap across 16-21m.
+    let trunk_wrap_amt=select(select(select(0.,0.34,is_birch),0.08,is_alder),0.14,is_maple);
+    let trunk_wrap=select(0.,trunk_wrap_amt,!close && leaf<0.5);
+    let lit=(1.-.34*smoothstep(.84-sky.z,1.12-sky.z,cd))*max(ndl,trunk_wrap);
     let summer=mix(vec3(.037,.076,.030),vec3(.105,.139,.044),hue*hue);
     let oak_tint=summer*select(select(vec3(1.),vec3(.75,.86,1.11),kind>.5),vec3(1.18,1.12,.88),kind>1.5);
     let birch_tint=mix(vec3(.095,.164,.038),vec3(.168,.208,.052),hue);
-    let tint=select(oak_tint,birch_tint,is_birch);
+    let alder_tint=mix(vec3(.024,.066,.026),vec3(.054,.110,.036),hue);
+    let maple_base=mix(vec3(.076,.122,.028),vec3(.182,.144,.034),hue);
+    let maple_crown_warm=smoothstep(1.8,4.3,i.local_y)*0.42;
+    let maple_tint=mix(maple_base,maple_base*vec3(1.16,0.97,0.82),maple_crown_warm);
+    let tint=select(select(select(oak_tint,birch_tint,is_birch),alder_tint,is_alder),maple_tint,is_maple);
     let base_fissure=smoothstep(0.04,0.40,i.local_y);
-    var bark=select(vec3(.083,.065,.045),mix(vec3(.20,.19,.17),vec3(.68,.66,.60),base_fissure),is_birch);
+    // Distant bark albedos calibrated to each species' close-up bark texture linear mean for seamless 16-21m fade.
+    let birch_far_bark=mix(vec3(.20,.19,.17),vec3(.68,.66,.60),base_fissure);
+    let alder_far_bark=vec3(.055,.051,.015);
+    let maple_far_bark=vec3(.216,.189,.107);
+    var bark=select(select(select(vec3(.083,.065,.045),birch_far_bark,is_birch),alder_far_bark,is_alder),maple_far_bark,is_maple);
     if close && leaf<.5 {
         // Blend both vertical bark projections on the curved trunk. Gradual
         // mixing avoids seams and keeps texture scale consistent across trees.
         let w=N.x*N.x;
-        let uv_scale=select(vec2(.73,.48),vec2(.95,.62),is_birch);
+        let uv_scale=select(select(select(vec2(.73,.48),vec2(.95,.62),is_birch),vec2(.86,.56),is_alder),vec2(.82,.54),is_maple);
         let uv_x=fract(i.p.zy*uv_scale);
         let uv_z=fract(i.p.xy*uv_scale);
         let t_w=w/max(.001,w+N.z*N.z);
@@ -143,6 +172,16 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
             // Mature silver birch trunks darken with rough fissures right near the root collar.
             bark=mix(papery*vec3(.24,.22,.19),papery,base_fissure);
             tone=.76+.12*N.y;
+        } else if is_alder {
+            let ax=textureSampleLevel(alder_wood,samp,uv_x,0.).rgb;
+            let az=textureSampleLevel(alder_wood,samp,uv_z,0.).rgb;
+            bark=mix(az,ax,t_w)*1.45;
+            tone=.70+.12*N.y;
+        } else if is_maple {
+            let mx=textureSampleLevel(maple_wood,samp,uv_x,0.).rgb;
+            let mz=textureSampleLevel(maple_wood,samp,uv_z,0.).rgb;
+            bark=mix(mz,mx,t_w)*0.72;
+            tone=.74+.12*N.y;
         } else {
             let x=textureSampleLevel(wood,samp,uv_x,0.).rgb;
             let z=textureSampleLevel(wood,samp,uv_z,0.).rgb;
@@ -156,7 +195,8 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let sky_fill=max(mix(day_ir,dusk_ir,dusk),vec3(.08+.08*leaf));
     let direct=mix(vec3(1.68,1.5,1.18),vec3(2.08,.95,.39),dusk);
     let back=max(dot(-V,sun.xyz),0.);
-    let transmitted=leaf*(.03+.24*back*sqrt(back))*(.3+.7*max(-dot(N,sun.xyz),0.))*select(1.,1.42,is_birch);
+    let trans_mul=select(select(select(1.,1.42,is_birch),0.88,is_alder),1.28,is_maple);
+    let transmitted=leaf*(.03+.24*back*sqrt(back))*(.3+.7*max(-dot(N,sun.xyz),0.))*trans_mul;
     let light=sky_fill*mix(1.12,1.42,leaf)+direct*(lit+transmitted);
     let col=mix(bark,tint,leaf)*light*(.36+tone*1.00);
     let fog=mix(vec3(.54,.61,.70),vec3(.84,.59,.42),dusk);
