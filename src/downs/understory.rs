@@ -110,24 +110,19 @@ fn populate(
     trees: Res<woods::Woods>,
     wind: Res<wind::WindField>,
     state: Res<SceneState>,
+    weather: Res<weather::WeatherState>,
     cam: Single<&Transform, With<DownsCamera>>,
     mut mats: ResMut<Assets<Floor>>,
 ) {
-    let sun = if state.golden_hour {
-        Vec3::new(0.64, 0.165, -0.75)
-    } else {
-        Vec3::new(0.68, 0.48, -0.55)
-    }
-    .normalize();
+    let tod = state.time_of_day();
+    let sun = tod.light_dir;
+    let day = tod.day.clamp(0.0, 0.99);
+    let cover = (0.47 + 0.06 * (wind.time * 0.025).sin() + weather.overcast * 0.48).min(0.98);
     for (_, m) in mats.iter_mut() {
-        m.sun_kind = sun.extend(m.sun_kind.w);
+        let kind = m.sun_kind.w.floor();
+        m.sun_kind = sun.extend(kind + day);
         m.breeze = Vec4::new(wind.center.x, wind.center.y, wind.time, wind.strength);
-        m.sky = Vec4::new(
-            state.drift.x,
-            state.drift.y,
-            0.47 + 0.06 * (wind.time * 0.025).sin(),
-            wind::WIND_SPAN,
-        );
+        m.sky = Vec4::new(state.drift.x, state.drift.y, cover, wind::WIND_SPAN);
     }
     let cell = (cam.translation.xz() / 6.).round().as_ivec2();
     if plants.cell == Some(cell) {
