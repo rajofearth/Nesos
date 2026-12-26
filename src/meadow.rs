@@ -10,16 +10,26 @@ use bevy::{
 };
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
 pub struct Wind {
+    #[texture(106)]
+    #[sampler(107)]
+    pub clouds: Handle<Image>,
+    #[uniform(108)]
+    pub sky_state: Vec4,
     #[uniform(100)]
     pub strength: f32,
     #[uniform(102)]
     pub weather: Vec4,
     #[uniform(101)]
     pub contact: Vec4,
+    #[uniform(103)]
+    pub trail: [Vec4; 4],
 }
 impl MaterialExtension for Wind {
     fn vertex_shader() -> ShaderRef {
         "grass.wgsl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "foliage.wgsl".into()
     }
 }
 pub type Grass = ExtendedMaterial<StandardMaterial, Wind>;
@@ -43,7 +53,12 @@ fn meadow_stems(y: f32, patch: f32, dry: f32) -> f32 {
     stems * (0.24 + 0.76 * smoothstep(0.05, 0.30, y))
 }
 
-pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<Grass>>) {
+pub fn plant(
+    weather: Res<crate::weather::Weather>,
+    mut c: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<Grass>>,
+) {
     let mat = mats.add(ExtendedMaterial {
         base: StandardMaterial {
             cull_mode: None,
@@ -52,9 +67,12 @@ pub fn plant(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut
             ..default()
         },
         extension: Wind {
+            clouds: weather.map.clone(),
+            sky_state: Vec4::ZERO,
             contact: Vec4::ZERO,
             weather: Vec4::ZERO,
             strength: 1.,
+            trail: [Vec4::ZERO; 4],
         },
     });
     c.insert_resource(crate::stream::Blades(mat.clone()));

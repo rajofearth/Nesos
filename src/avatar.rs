@@ -22,6 +22,9 @@ pub fn pose(
     session: Res<Session>,
     mut last: Local<Option<Vec2>>,
     mut trail: Local<[Vec4; 4]>,
+    mut patch: Local<ripples::Patch>,
+    mut grass_trail: Local<[Vec4; 4]>,
+    mut grass_stride: Local<f32>,
     mut stride: Local<f32>,
     mut foot: Local<f32>,
     mut brush: Local<Vec2>,
@@ -64,6 +67,8 @@ pub fn pose(
     let step = p.xz() - last.replace(p.xz()).unwrap_or(p.xz());
     if step.length() > 2. {
         *trail = [Vec4::splat(10.); 4];
+        *grass_trail = [Vec4::ZERO; 4];
+        *grass_stride = 0.;
         *brush = Vec2::ZERO;
     }
     let direction = step.normalize_or_zero();
@@ -71,17 +76,29 @@ pub fn pose(
     for mark in trail.iter_mut() {
         mark.z += dt;
     }
+    for mark in grass_trail.iter_mut() {
+        mark.z = (mark.z - dt * 0.55).max(0.);
+    }
+    *grass_stride += step.length();
+    if *grass_stride > 0.42 && step.length() < 2. && speed > 0.1 {
+        *grass_stride = 0.;
+        grass_trail.rotate_right(1);
+        grass_trail[0] = Vec4::new(p.x, p.z, 1., direction.y.atan2(direction.x));
+    }
+    let mut impact = None;
     *stride += step.length();
     if *stride > 0.56 && step.length() < 2. && speed > 0.1 {
         *stride = 0.;
         *foot = if *foot > 0. { -1. } else { 1. };
         let at = p.xz() + direction.perp() * 0.135 * *foot;
         if world::height(at.x, at.y) < 0. {
+            impact = Some(at);
             trail.rotate_right(1);
             trail[0] = Vec4::new(at.x, at.y, 0., direction.y.atan2(direction.x));
         }
     }
     for (_, w) in water.iter_mut() {
+        patch.advance(p.xz(), impact, dt, &mut w.ripples);
         w.wake = *trail;
         // Keep a 48 m depth grid aligned to the world even as the player moves.
         let base = (p.xz() / 1.5).floor() - Vec2::splat(16.);
@@ -95,6 +112,7 @@ pub fn pose(
     }
     for (_, m) in grass.iter_mut() {
         m.extension.contact = Vec4::new(p.x, p.z, brush.x, brush.y);
+        m.extension.trail = *grass_trail;
     }
 }
 #[derive(Component)]
@@ -231,7 +249,9 @@ pub fn equipment(mut c: Commands, assets: Res<AssetServer>) {
         c.spawn((Gear(i), SceneRoot(assets.load(path)), Visibility::Hidden));
     }
 }
-// Override the animated arm, fingers and wrist after clip evaluation, before hierarchy propagation.
+// Softly blend the animated arm into a relaxed handheld torch grip after clip evaluation.
+// Aims within anatomical yaw/pitch limits relative to the hiker's facing so orbiting the
+// camera never twists the wrist through the torso, and eases back when toggled off.
 pub fn grip(
     lamp: Single<(Entity, &SpotLight), With<Lamp>>,
     body: Res<Body>,
@@ -243,12 +263,46 @@ pub fn grip(
     camera: Single<Entity, With<Player>>,
     trunks: Res<Trunks>,
     mut water: ResMut<Assets<Water>>,
+    time: Res<Time>,
+    mut weight: Local<f32>,
+    mut aim_dir: Local<Vec3>,
 ) {
-    if lamp.1.intensity == 0. || !body.third || body.arm <= 1.45 {
+    let want = if lamp.1.intensity > 0. && body.third && body.arm > 1.45 {
+        1.
+    } else {
+        0.
+    };
+    let dt = time.delta_secs().min(0.1);
+    *weight += (want - *weight) * (1. - (-dt * 12.).exp());
+    let w = (*weight).clamp(0., 1.);
+    if w < 0.004 {
+        *weight = 0.;
         return;
     }
     let cam = *transforms.get(*camera).unwrap();
-    let pitch = cam.forward().y.asin().clamp(-1.2, 1.2);
+    // Hiker GLBs face local +Z (main.rs:519 adds PI to camera yaw for third-person).
+    let body_fwd = Quat::from_rotation_y(body.facing) * Vec3::Z;
+    let body_yaw = body_fwd.x.atan2(body_fwd.z);
+    let cam_fwd = *cam.forward();
+    let cam_yaw = cam_fwd.x.atan2(cam_fwd.z);
+    let mut rel_yaw = (cam_yaw - body_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    rel_yaw = rel_yaw.clamp(-0.92, 0.92);
+    let pitch = cam_fwd.y.asin().clamp(-0.66, 0.66);
+    let clamped_yaw = body_yaw + rel_yaw;
+    let desired_dir = Vec3::new(
+        clamped_yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        clamped_yaw.cos() * pitch.cos(),
+    )
+    .normalize_or_zero();
+    if aim_dir.length_squared() < 0.1 {
+        *aim_dir = desired_dir;
+    } else {
+        *aim_dir = aim_dir
+            .lerp(desired_dir, 1. - (-dt * 14.).exp())
+            .normalize_or_zero();
+    }
     let mut wrist = None;
     let mut upper = None;
     let mut forearm = None;
@@ -277,18 +331,22 @@ pub fn grip(
                 [1.05, 1.34, 0.84]
             };
             if let Ok(mut tr) = transforms.get_mut(e) {
-                tr.rotation = Quat::from_rotation_z(angles[joint]);
+                tr.rotation = tr.rotation.slerp(Quat::from_rotation_z(angles[joint]), w);
             }
         }
     }
+    // Relaxed shoulder carry with gentle yaw twist and pitch lift blended onto the walk cycle.
     if let Some(e) = upper {
         if let Ok(mut tr) = transforms.get_mut(e) {
-            tr.rotation = tr.rotation * Quat::from_rotation_z(-0.95 - pitch * 0.35);
+            let hold =
+                Quat::from_rotation_y(rel_yaw * 0.28) * Quat::from_rotation_z(-0.78 - pitch * 0.30);
+            tr.rotation = tr.rotation.slerp(tr.rotation * hold, w);
         }
     }
     if let Some(e) = forearm {
         if let Ok(mut tr) = transforms.get_mut(e) {
-            tr.rotation = tr.rotation * Quat::from_rotation_z(-0.65 - pitch * 0.25);
+            let bend = Quat::from_rotation_z(-0.72 - pitch * 0.22);
+            tr.rotation = tr.rotation.slerp(tr.rotation * bend, w);
         }
     }
     let Some(wrist) = wrist else { return };
@@ -299,50 +357,58 @@ pub fn grip(
             parent = parent.mul_transform(*t);
         }
     }
-    let aim = cam.translation + *cam.forward() * 12.;
     let mut hand = transforms.get_mut(wrist).unwrap();
     let joint = parent.transform_point(hand.translation);
-    let rotation = Transform::from_translation(joint)
-        .looking_at(aim, *cam.up())
+    // Aim softly from the hand toward a comfortable target ahead along the clamped direction.
+    let target_rot = Transform::from_translation(joint)
+        .looking_to(*aim_dir, Vec3::Y)
         .rotation;
     // Local +X runs down the fingers, +Y curls across the palm, +Z follows the barrel.
     let basis = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::NEG_X, Vec3::NEG_Z));
-    hand.rotation = parent.rotation().inverse() * rotation * basis;
+    let desired_hand = parent.rotation().inverse() * target_rot * basis;
+    hand.rotation = hand.rotation.slerp(desired_hand, w);
     let origin = parent
         .mul_transform(*hand)
         .transform_point(Vec3::new(8.2, 3.45, 0.));
-    let ray = rotation * Vec3::NEG_Z;
+    let barrel_ray = target_rot * Vec3::NEG_Z;
+    // Keep the beam anchored near the barrel, leaning softly toward the camera crosshair inside a cone.
+    let beam_dir = barrel_ray.lerp(cam_fwd, 0.35).normalize_or_zero();
+    let rotation = Transform::from_translation(origin)
+        .looking_to(beam_dir, Vec3::Y)
+        .rotation;
     let blocked = |p: Vec3| {
         trunks
             .0
             .iter()
             .any(|&(x, z)| (p.x - x).powi(2) + (p.z - z).powi(2) < 0.50 * 0.50)
     };
-    let mut lens = origin + ray * 0.11;
+    let mut lens = origin + beam_dir * 0.11;
     // Keep the prop attached. Retract only the emitter if the lens enters bark.
     if blocked(lens) {
         lens = joint;
         for step in (1..=8).rev() {
-            let candidate = joint.lerp(origin + ray * 0.11, step as f32 / 8.);
+            let candidate = joint.lerp(origin + beam_dir * 0.11, step as f32 / 8.);
             if !blocked(candidate) {
                 lens = candidate;
                 break;
             }
         }
     }
-    for (e, g) in &pieces {
-        if g.0 == 3 {
-            let mut tr = transforms.get_mut(e).unwrap();
-            tr.translation = origin;
-            tr.rotation = rotation * Quat::from_rotation_y(std::f32::consts::PI);
+    if want > 0. {
+        for (e, g) in &pieces {
+            if g.0 == 3 {
+                let mut tr = transforms.get_mut(e).unwrap();
+                tr.translation = origin;
+                tr.rotation = rotation * Quat::from_rotation_y(std::f32::consts::PI);
+            }
         }
-    }
-    let mut light = transforms.get_mut(lamp.0).unwrap();
-    light.translation = lens;
-    light.rotation = rotation;
-    for (_, w) in water.iter_mut() {
-        w.beam = light.translation.extend(1.);
-        w.ray = ray.extend(0.);
+        let mut light = transforms.get_mut(lamp.0).unwrap();
+        light.translation = lens;
+        light.rotation = rotation;
+        for (_, w) in water.iter_mut() {
+            w.beam = light.translation.extend(1.);
+            w.ray = beam_dir.extend(0.);
+        }
     }
 }
 pub fn flashlight(

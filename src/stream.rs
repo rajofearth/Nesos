@@ -22,6 +22,11 @@ use std::{
 };
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct Soil {
+    #[texture(106)]
+    #[sampler(107)]
+    pub clouds: Handle<Image>,
+    #[uniform(108)]
+    pub sky_state: Vec4,
     #[texture(100)]
     #[sampler(101)]
     pub(crate) gravel: Handle<Image>,
@@ -89,6 +94,7 @@ pub fn grade() -> ColorGrading {
     g
 }
 pub fn init(
+    weather: Res<crate::weather::Weather>,
     mut c: Commands,
     mut mats: ResMut<Assets<Terrain>>,
     assets: Res<AssetServer>,
@@ -127,6 +133,8 @@ pub fn init(
                 ..default()
             },
             extension: Soil {
+                clouds: weather.map.clone(),
+                sky_state: Vec4::ZERO,
                 gravel: texture(&assets, "coast_sand_rocks_02.png"),
                 stone: texture(&assets, "rocky_terrain_02.png"),
                 litter: texture(&assets, "forest_leaves_03.png"),
@@ -260,7 +268,7 @@ fn build(k: IVec2) -> Tile {
     };
     let mut spots = vec![];
     // Sample irregular stands. Wet margins and steep faces support fewer trees.
-    for _ in 0..44 {
+    for _ in 0..56 {
         let x = o.x + rand() * SIZE;
         let z = o.y + rand() * SIZE;
         let h = height(x, z);
@@ -269,9 +277,9 @@ fn build(k: IVec2) -> Tile {
         }
         let grade = (height(x + 1., z) - h).hypot(height(x, z + 1.) - h);
         let grove = noise(x * 0.053, z * 0.053);
-        let spacing = 3.6 - 0.9 * grove;
+        let spacing = 3.0 - 0.85 * grove;
         if grade < 0.85
-            && rand() < 0.57 + 0.37 * grove - 0.32 * grade
+            && rand() < 0.62 + 0.35 * grove - 0.30 * grade
             && spots
                 .iter()
                 .all(|&(a, b): &(f32, f32)| (a - x).hypot(b - z) > spacing)
@@ -474,18 +482,18 @@ pub fn update(
                 MeshMaterial3d(pines.0[i].clone()),
                 Transform::from_translation(origin),
             ));
-            if cfg!(feature = "firstone") {
+            if i != 0 || cfg!(feature = "firstone") {
                 use bevy::camera::visibility::VisibilityRange;
                 tree.insert(if i == 4 {
                     VisibilityRange {
-                        start_margin: 69.0..69.0,
+                        start_margin: 58.0..72.0,
                         end_margin: 150.0..150.0,
                         use_aabb: false,
                     }
                 } else {
                     VisibilityRange {
                         start_margin: 0.0..0.0,
-                        end_margin: 69.0..69.0,
+                        end_margin: 58.0..72.0,
                         use_aabb: false,
                     }
                 });
@@ -532,6 +540,24 @@ mod tests {
         let a = build(IVec2::new(-5, 3));
         let b = build(IVec2::new(-5, 3));
         assert_eq!(a.spots, b.spots);
+        #[cfg(not(feature = "firstone"))]
+        {
+            let near: usize = a
+                .trees
+                .iter()
+                .filter(|(i, _)| (1..4).contains(i))
+                .map(|(_, m)| m.count_vertices())
+                .sum();
+            let far = a
+                .trees
+                .iter()
+                .find(|(i, _)| *i == 4)
+                .unwrap()
+                .1
+                .count_vertices();
+            assert!(far > 0 && far * 2 < near);
+            assert_eq!(far % 6, 0);
+        }
         assert!(a.blades.count_vertices() > 0);
         assert!(a.scrub.count_vertices() > 0);
         let positions = |mesh: &Mesh| {

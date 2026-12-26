@@ -33,6 +33,7 @@ pub fn spawn(
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
     wind: &mut Assets<crate::meadow::Grass>,
+    weather: &crate::weather::Weather,
 ) -> usize {
     let mat_handles = build_materials(mats);
     for i in 1..=3 {
@@ -74,9 +75,12 @@ pub fn spawn(
             wind.add(crate::meadow::Grass {
                 base: mats.get(h).unwrap().clone(),
                 extension: crate::meadow::Wind {
+                    clouds: weather.map.clone(),
+                    sky_state: Vec4::ZERO,
                     contact: Vec4::ZERO,
                     weather: Vec4::ZERO,
                     strength: -1.,
+                    trail: [Vec4::ZERO; 4],
                 },
             })
         })
@@ -90,11 +94,17 @@ pub fn spawn(
         variants.push(wind.add(crate::meadow::Grass {
             base: far,
             extension: crate::meadow::Wind {
+                clouds: weather.map.clone(),
+                sky_state: Vec4::ZERO,
                 contact: Vec4::ZERO,
                 weather: Vec4::ZERO,
                 strength: -1.,
+                trail: [Vec4::ZERO; 4],
             },
         }));
+    }
+    if !cfg!(feature = "firstone") {
+        variants.push(foliage[MAT_COUNT / 2].clone());
     }
     commands.insert_resource(crate::stream::Pines(variants));
     flush(commands, meshes, &foliage, batch);
@@ -460,14 +470,18 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
     } else {
         rng.range(0.27, 0.56) + if x < -10. { 0.1 } else { 0. }
     };
-    let radius = total_h * rng.range(0.125, 0.21);
+    // Vary crown outline without changing the seeded placement sequence.
+    let form = crate::world::noise(x * 0.31, z * 0.31);
+    let radius = total_h * rng.range(0.125, 0.21) * (1. + 0.15 * form);
+    let phase = (x * 0.41 + z * 0.29).rem_euclid(TAU);
     for i in 0..105 {
         let t = i as f32 / 105.;
         let y = base_y + total_h * (start + (1. - start) * t);
         let (cx, cz) = bend(y);
         let a = i as f32 * 2.39996 + rng.range(-0.45, 0.45);
         let dir = Vec3::new(a.sin(), 0., a.cos());
-        let len = radius * (1. - t).powf(0.65) * rng.range(0.55, 1.29) + 0.13;
+        let tier = 1. + 0.13 * (t * 44. + phase).sin();
+        let len = radius * (1. - t).powf(0.72 - 0.3 * form) * tier * rng.range(0.55, 1.29) + 0.13;
         let origin = Vec3::new(cx, y, cz);
         let tip = origin + dir * len - Vec3::Y * len * rng.range(0.1, 0.62);
         let tint = if t > 0.78 {
@@ -486,10 +500,17 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
                 continue;
             }
             let side =
-                (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.45;
-            let n = (tip - origin).cross(side).normalize_or_zero();
+                (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.54;
+            // Wrap bough normals outward from the crown axis + up so conifers shade like rounded volumes.
+            let radial = Vec3::new(dir.x, 0., dir.z);
+            let n = (radial * 0.72 + Vec3::Y * 0.68).normalize_or_zero();
             b.tri(origin - side, origin + side, tip - side, n);
             b.tri(tip - side, origin + side, tip + side, n);
+            // Shared phase per tree, with motion concentrated at branch tips.
+            let level = (y - base_y) / total_h;
+            for flex in [0., 0., 1., 1., 0., 1.] {
+                b.wind.push([phase, 32896., level * level * flex, flex]);
+            }
         }
     }
 }
@@ -499,6 +520,27 @@ pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
     let mut rng = Rng::new(seed);
     for &(x, z) in spots {
         add_tree(&mut batch, 0, x, z, crate::world::height(x, z), &mut rng);
+    }
+    // Reuse every third complete branch for the far canopy. Merge its three
+    // tints into one draw per tile and keep the original trunk at all ranges.
+    #[cfg(not(feature = "firstone"))]
+    if !spots.is_empty() {
+        let mut far = MeshBuilder::new(WORLD_MIN, WORLD_MIN);
+        for b in batch.builders[1..4].iter().flatten() {
+            for i in (0..b.positions.len()).step_by(18) {
+                let center = (Vec3::from(b.positions[i]) + Vec3::from(b.positions[i + 1])) * 0.5;
+                for j in i..i + 6 {
+                    let p = Vec3::from(b.positions[j]);
+                    far.push(
+                        center + (p - center) * 1.15 + Vec3::new(WORLD_MIN, 0., WORLD_MIN),
+                        Vec3::from(b.normals[j]),
+                    );
+                }
+            }
+        }
+        if !far.positions.is_empty() {
+            batch.builders[4] = Some(far);
+        }
     }
     if cfg!(feature = "firstone") && !spots.is_empty() {
         // Two intersecting atlas views per tree beyond the detailed mesh ring.
@@ -523,16 +565,21 @@ pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
             for (offset, view) in [(0., 0.), (TAU * 0.25, 1.)] {
                 let u = 0.001 + (kind as f32 * 2. + view) * 0.125;
                 let d = Quat::from_rotation_y(angle + offset) * Vec3::X * h * 0.144;
+                let card_n = (Quat::from_rotation_y(angle + offset) * Vec3::Z * 0.84
+                    + Vec3::Y * 0.54)
+                    .normalize();
                 let top = p + Vec3::Y * h;
-                for (v, uv) in [
-                    (p - d, [u, 0.999]),
-                    (p + d, [u + 0.123, 0.999]),
-                    (top - d, [u, 0.001]),
-                    (top - d, [u, 0.001]),
-                    (p + d, [u + 0.123, 0.999]),
-                    (top + d, [u + 0.123, 0.001]),
+                for (v, uv, edge) in [
+                    (p - d, [u, 0.999], -1.0f32),
+                    (p + d, [u + 0.123, 0.999], 1.0),
+                    (top - d, [u, 0.001], -1.0),
+                    (top - d, [u, 0.001], -1.0),
+                    (p + d, [u + 0.123, 0.999], 1.0),
+                    (top + d, [u + 0.123, 0.001], 1.0),
                 ] {
-                    proxy.push(v, Vec3::Y);
+                    // Tilt side normals slightly outward so far cards shade like rounded crowns.
+                    let n = (card_n + d.normalize_or_zero() * (edge * 0.35)).normalize();
+                    proxy.push(v, n);
                     proxy.uv.push(uv);
                 }
             }
@@ -543,7 +590,7 @@ pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
         .builders
         .into_iter()
         .enumerate()
-        .filter_map(|(i, b)| b.map(|v| (i, v.into_mesh(i))))
+        .filter_map(|(i, b)| b.map(|v| (i, v.into_mesh(i.min(3)))))
         .collect()
 }
 

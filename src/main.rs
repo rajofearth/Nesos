@@ -15,6 +15,8 @@ struct Mirror;
 
 mod meadow;
 mod metrics;
+mod ripples;
+mod weather;
 mod world;
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
@@ -31,6 +33,11 @@ use std::io::Write;
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Water {
+    #[texture(106)]
+    #[sampler(107)]
+    pub clouds: Handle<Image>,
+    #[uniform(108)]
+    pub sky_state: Vec4,
     #[uniform(0)]
     lighting: Vec4,
     #[uniform(3)]
@@ -39,6 +46,8 @@ struct Water {
     beam: Vec4,
     #[uniform(5)]
     ray: Vec4,
+    #[uniform(7)]
+    ripples: [Vec4; 513],
     #[uniform(6)]
     bed: [Vec4; 257],
     #[texture(1)]
@@ -138,12 +147,14 @@ fn main() {
             MaterialPlugin::<Water>::default(),
             MaterialPlugin::<stream::Terrain>::default(),
             MaterialPlugin::<horizon::Sky>::default(),
+            MaterialPlugin::<horizon::Ridge>::default(),
             MaterialPlugin::<meadow::Grass>::default(),
         ))
         .add_systems(
             Update,
             profile.run_if(|| std::env::args().any(|a| a == "--profile")),
         )
+        .init_resource::<weather::Weather>()
         .add_systems(
             Startup,
             (
@@ -183,6 +194,7 @@ fn main() {
     archive_run(&run_dir);
 }
 fn setup(
+    weather: Res<crate::weather::Weather>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -195,10 +207,17 @@ fn setup(
     mut cursor: Single<&mut CursorOptions>,
 ) {
     world::spawn(&mut commands, &mut meshes, &mut mats, &assets);
-    session.trees = forest::spawn(&mut commands, &mut meshes, &mut mats, &assets, &mut wind);
+    session.trees = forest::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut mats,
+        &assets,
+        &mut wind,
+        &weather,
+    );
     let reflection = images.add(Image::new_target_texture(
-        win.physical_width() / 4,
-        win.physical_height() / 4,
+        (win.physical_width() / 4).max(1),
+        (win.physical_height() / 4).max(1),
         bevy::render::render_resource::TextureFormat::bevy_default(),
     ));
     commands.spawn((
@@ -223,9 +242,12 @@ fn setup(
         RenderLayers::layer(1),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
         MeshMaterial3d(water.add(Water {
+            clouds: weather.map.clone(),
+            sky_state: Vec4::ZERO,
             wake: [Vec4::ZERO; 4],
             beam: Vec4::ZERO,
             ray: Vec4::ZERO,
+            ripples: [Vec4::ZERO; 513],
             bed: [Vec4::ZERO; 257],
             lighting: Vec4::Y,
             reflection,
@@ -679,13 +701,13 @@ fn sync_mirror(
     dir.y = -dir.y;
     let next = Transform::from_translation(eye).looking_to(dir, Vec3::Y);
     let now = time.elapsed_secs_f64();
-    if sun.illuminance < 400. {
+    if sun.illuminance < 440. {
         camera.is_active = false;
         return;
     }
     camera.is_active = next.translation.distance_squared(mirror.translation) > 0.00001
         || next.rotation.dot(mirror.rotation).abs() < 0.9999999
-        || now - *last > 0.22;
+        || now - *last > 0.12;
     if camera.is_active {
         *last = now;
         **mirror = next;

@@ -1646,6 +1646,8 @@ fn scale_view(
 }
 
 fn atmosphere(
+    mut weather: ResMut<super::weather::Weather>,
+    mut terrain: ResMut<Assets<super::stream::Terrain>>,
     mut menu: ResMut<Menu>,
     time: Res<Time>,
     mut phase: Local<Option<f32>>,
@@ -1655,6 +1657,7 @@ fn atmosphere(
     mut views: Query<&mut DistanceFog>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform)>,
     mut skies: ResMut<Assets<super::horizon::Sky>>,
+    mut ridges: ResMut<Assets<super::horizon::Ridge>>,
     mut waters: ResMut<Assets<super::Water>>,
     mut ambient: ResMut<AmbientLight>,
 ) {
@@ -1694,31 +1697,64 @@ fn atmosphere(
     let dir_w = flow.normalize_or_zero();
     let shelter = (1. - (slope(-dir_w * 16.) - slope(Vec2::ZERO)).max(0.) * 0.14).max(0.24);
     let speed = flow.length().min(1.35) * shelter * (0.56 + 0.44 * a.sin().max(0.));
-    for (_, m) in foliage.iter_mut() {
-        m.extension.weather = Vec4::new(dir_w.x, dir_w.y, speed, t);
-    }
+
     let elevation = a.sin().abs();
     let dir = Vec3::new(a.cos(), 0.26 + elevation * 0.95, -0.73).normalize();
+    let (clouds, shadow) = weather.advance(
+        if menu.stopped() {
+            0.
+        } else {
+            time.delta_secs()
+        },
+        flow,
+        t,
+        dir,
+        day,
+    );
+    for (_, m) in foliage.iter_mut() {
+        m.extension.weather = Vec4::new(dir_w.x, dir_w.y, speed, t);
+        m.extension.sky_state = shadow;
+    }
+    for (_, m) in terrain.iter_mut() {
+        m.extension.sky_state = shadow;
+    }
     sun.0.shadows_enabled = day > 0.12;
-    sun.0.illuminance = 220. + day * (3600. + 3350. * elevation);
+    sun.0.illuminance = 400. + day * (3500. + 3350. * elevation);
     sun.0.color = Color::srgb(
-        0.49 + day * 0.51,
-        0.68 + day * (0.09 + 0.21 * elevation),
+        0.54 + day * 0.46,
+        0.70 + day * (0.07 + 0.21 * elevation),
         1. - day * 0.38 * (1. - elevation),
     );
     *sun.1 = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
-    ambient.brightness = 215. + day * 1300.;
+    ambient.brightness = 460. + day * 1100.;
     for (_, sky) in skies.iter_mut() {
         sky.lighting = dir.extend(day);
+        sky.sky_state = clouds;
+    }
+    for (_, ridge) in ridges.iter_mut() {
+        ridge.lighting = dir.extend(day);
+        ridge.sky_state = shadow;
     }
     for (_, w) in waters.iter_mut() {
         w.lighting = dir.extend(day);
+        w.sky_state = shadow;
     }
     for mut fog in &mut views {
-        fog.color = Color::srgb(0.06 + day * 0.59, 0.10 + day * 0.63, 0.18 + day * 0.62);
-        fog.directional_light_color = Color::NONE;
+        let dusk = (1. - elevation) * day;
+        fog.color = Color::srgb(
+            0.035 + day * 0.625 + dusk * 0.10,
+            0.065 + day * 0.685 - dusk * 0.03,
+            0.14 + day * 0.69 - dusk * 0.14,
+        );
+        fog.directional_light_color = Color::srgba(
+            1.,
+            0.74 + elevation * 0.16,
+            0.50 + elevation * 0.24,
+            day * (0.10 + 0.22 * (1. - elevation)),
+        );
+        fog.directional_light_exponent = 6. + elevation * 6.;
         fog.falloff = FogFalloff::Exponential {
-            density: 0.015 + 0.037 * (1. - day),
+            density: 0.013 + 0.030 * (1. - day),
         };
     }
 }

@@ -41,7 +41,12 @@ pub fn install() -> io::Result<String> {
         ),
         ("assets/soil.wgsl", include_bytes!("../assets/soil.wgsl")),
         ("assets/sky.wgsl", include_bytes!("../assets/sky.wgsl")),
+        ("assets/ridge.wgsl", include_bytes!("../assets/ridge.wgsl")),
         ("assets/grass.wgsl", include_bytes!("../assets/grass.wgsl")),
+        (
+            "assets/foliage.wgsl",
+            include_bytes!("../assets/foliage.wgsl"),
+        ),
         (
             "assets/needles.png",
             include_bytes!("../assets/needles.png"),

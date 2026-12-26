@@ -210,23 +210,30 @@ pub fn update(
             .id(),
         );
     }
-    for _ in 0..5 {
+    let mut placed: Vec<Vec2> = vec![];
+    for _ in 0..8 {
         let a = o + Vec2::new(r(), r()) * CELL;
-        // Ramp streamed plants in across the spawn boundary instead of a square line.
-        if a.abs().max_element() < 24. + r() * 10. || height(a.x, a.y) < 0.03 {
+        let river_dx = (a.x - crate::world::river(a.y)).abs();
+        // Keep the spawn clearing uncluttered while populating banks and outer hillsides.
+        if river_dx < 2.8
+            || a.abs().max_element() < 16. + r() * 8.
+            || height(a.x, a.y) < 0.03
+            || placed.iter().any(|&q| q.distance_squared(a) < 1.8 * 1.8)
+        {
             continue;
         }
-        let moist = noise(a.x * 0.17 + 13., a.y * 0.17) > 0.05;
-        let scale = 0.32 + r().powi(3) * 1.25;
+        placed.push(a);
+        let moist = noise(a.x * 0.17 + 13., a.y * 0.17) > -0.08;
+        let scale = 0.34 + r().powi(3) * 1.25;
         for j in 0..4 {
             let p = a + Vec2::from_angle(r() * 6.283185) * scale * j as f32 * 0.56;
             let h = height(p.x, p.y);
             if h < 0. {
                 continue;
             }
-            let fern = (j == 3 && h > 0.30) || (moist && j == 2 && h > 0.18);
+            let fern = (j >= 2 && moist && h > 0.14) || (j == 3 && h > 0.28);
             let s = if fern {
-                0.64 + r() * 0.48
+                0.68 + r() * 0.52
             } else {
                 scale / (1. + j as f32)
             };

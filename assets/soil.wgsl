@@ -1,8 +1,16 @@
 #import bevy_pbr::{
-    mesh_view_bindings::{view,globals},
+    mesh_view_bindings::{view,globals,fog},
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting,main_pass_post_lighting_processing}
+    pbr_functions::apply_pbr_lighting,
+    fog::exponential_fog
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(106) var clouds: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107) var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> sky_state: vec4<f32>;
+fn shade(pos: vec3<f32>) -> f32 {
+    let density = textureSampleLevel(clouds, cloud_sampler, pos.xz / 512.0 - sky_state.xy, 0.0).r;
+    return 1.0 - 0.26 * sky_state.w * smoothstep(0.91 - sky_state.z, 1.19 - sky_state.z, density);
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var gravel: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var ground_sampler: sampler;
@@ -10,19 +18,6 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var litter: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var moss_map: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var turf_map: texture_2d<f32>;
-fn h(p:vec2<f32>)->f32{
- let a=fract(p.xyx*vec3(0.1031,0.103,0.0973));
- let b=a+dot(a,a.yzx+33.33);
- return fract((b.x+b.y)*b.z);
-}
-fn n(p:vec2<f32>)->f32{
- let i=floor(p);let f=fract(p);let u=f*f*(3.-2.*f);
- return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+1.),u.x),u.y);
-}
-fn shade(pos:vec3<f32>)->f32{
- let cell=pos.xz*0.016-vec2(0.035,0.012)*globals.time+vec2(0.,-1.17);
- return 1.-0.34*smoothstep(0.38,0.68,n(cell)*0.67+n(cell*2.1)*0.33);
-}
 @fragment
 fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  var pbr=pbr_input_from_standard_material(in,front);
@@ -52,6 +47,15 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  pbr.material.base_color=vec4(shade(p)*surface*(1.-0.43*wet),1.);
  pbr.material.perceptual_roughness=0.96-0.42*wet;
  var out:FragmentOutput;
- out.color=main_pass_post_lighting_processing(pbr,apply_pbr_lighting(pbr));
+ let lit=apply_pbr_lighting(pbr);
+ // Apply gentle height-weighted aerial haze directly, bypassing
+ // bevy_pbr::pbr_functions::apply_fog (broken on Adreno X1-45 Vulkan).
+ // Delayed onset matches ridge.wgsl so mid-distance slopes stay green
+ // behind unfogged StandardMaterial trees instead of washing out pale blue.
+ let dist=max(length(p-view.world_position)-26.,0.);
+ let h_falloff=exp(-max(p.y-2.,0.)*0.04);
+ var f=fog;
+ f.be.x=fog.be.x*(0.24+0.26*h_falloff);
+ out.color=exponential_fog(f,lit,dist,vec3<f32>(0.));
  return out;
 }

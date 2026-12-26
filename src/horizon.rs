@@ -1,8 +1,21 @@
 use bevy::{
-    light::NotShadowCaster, prelude::*, render::render_resource::AsBindGroup, shader::ShaderRef,
+    asset::RenderAssetUsages,
+    light::NotShadowCaster,
+    mesh::Indices,
+    prelude::*,
+    render::render_resource::{AsBindGroup, PrimitiveTopology},
+    shader::ShaderRef,
 };
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct Sky {
+    #[texture(109)]
+    #[sampler(110)]
+    pub transmittance: Handle<Image>,
+    #[texture(106)]
+    #[sampler(107)]
+    pub clouds: Handle<Image>,
+    #[uniform(108)]
+    pub sky_state: Vec4,
     #[uniform(0)]
     pub lighting: Vec4,
 }
@@ -20,12 +33,119 @@ impl Material for Sky {
         Ok(())
     }
 }
-pub fn spawn(mut c: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<Sky>>) {
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct Ridge {
+    #[texture(106)]
+    #[sampler(107)]
+    pub clouds: Handle<Image>,
+    #[uniform(108)]
+    pub sky_state: Vec4,
+    #[uniform(0)]
+    pub lighting: Vec4,
+}
+impl Material for Ridge {
+    fn fragment_shader() -> ShaderRef {
+        "ridge.wgsl".into()
+    }
+    fn specialize(
+        _: &bevy::pbr::MaterialPipeline,
+        desc: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        desc.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+pub fn spawn(
+    weather: Res<crate::weather::Weather>,
+    mut c: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<Sky>>,
+    mut ridge_mats: ResMut<Assets<Ridge>>,
+) {
     c.spawn((
         crate::stream::Follow,
         Name::new("Sky"),
         Mesh3d(meshes.add(Sphere::new(500.).mesh().uv(48, 24))),
-        MeshMaterial3d(mats.add(Sky { lighting: Vec4::Y })),
+        MeshMaterial3d(mats.add(Sky {
+            transmittance: weather.transmittance.clone(),
+            clouds: weather.map.clone(),
+            sky_state: Vec4::ZERO,
+            lighting: Vec4::Y,
+        })),
+        NotShadowCaster,
+    ));
+    // Three layered silhouette curtains beyond the streamed terrain. They ride
+    // the same Follow offset as the sky sphere, so their azimuths stay fixed
+    // in world directions while the rings stay centred on the player. Vertex
+    // color RGB carries base forested tint, and alpha encodes haze depth so
+    // ridge.wgsl blends each layer smoothly into sky.wgsl's horizon band.
+    let mut pos: Vec<[f32; 3]> = vec![];
+    let mut normals: Vec<[f32; 3]> = vec![];
+    let mut colors: Vec<[f32; 4]> = vec![];
+    let mut uv: Vec<[f32; 2]> = vec![];
+    let mut indices: Vec<u32> = vec![];
+    // (radius, base height, variation amplitude, noise seed, tint, haze depth)
+    for (radius, base, amp, seed, tint, haze) in [
+        (128., 11., 22., 3.7, [0.065, 0.115, 0.062], 0.18),
+        (215., 20., 34., -11.3, [0.075, 0.125, 0.105], 0.45),
+        (355., 34., 52., 21.9, [0.115, 0.165, 0.215], 0.78),
+    ] {
+        const SEG: u32 = 220;
+        let first = pos.len() as u32;
+        for i in 0..SEG {
+            let a = i as f32 / SEG as f32 * std::f32::consts::TAU;
+            let (dx, dz) = (a.cos(), a.sin());
+            let n1 = crate::world::noise(dx * 2.1 + seed, dz * 2.1 - seed * 0.7);
+            let n2 = crate::world::noise(dx * 6.3 - seed * 1.3, dz * 6.3 + seed);
+            let n3 = crate::world::noise(dx * 15. + seed * 2.9, dz * 15. - seed);
+            let n4 = crate::world::noise(dx * 37. - seed * 0.4, dz * 37. + seed * 1.7);
+            let top = (base
+                + amp * (0.48 + 0.52 * n1)
+                + amp * 0.25 * n2
+                + amp * 0.10 * n3
+                + amp * 0.04 * n4)
+                .max(base * 0.45);
+            let shade = 0.86 + 0.14 * n2;
+            let u = i as f32 / SEG as f32;
+            pos.push([dx * radius, -65., dz * radius]);
+            pos.push([dx * radius, top, dz * radius]);
+            normals.extend([[-dx, 0.22, -dz], [-dx, 0.35, -dz]]);
+            colors.push([tint[0] * shade, tint[1] * shade, tint[2] * shade, haze]);
+            colors.push([
+                tint[0] * (shade + 0.12),
+                tint[1] * (shade + 0.14),
+                tint[2] * (shade + 0.12),
+                haze,
+            ]);
+            uv.push([u, 0.]);
+            uv.push([u, 1.]);
+        }
+        for i in 0..SEG {
+            let a = first + i * 2;
+            let b = first + ((i + 1) % SEG) * 2;
+            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    let ridges = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+    .with_inserted_indices(Indices::U32(indices));
+    c.spawn((
+        crate::stream::Follow,
+        Name::new("Ridges"),
+        Mesh3d(meshes.add(ridges)),
+        MeshMaterial3d(ridge_mats.add(Ridge {
+            clouds: weather.map.clone(),
+            sky_state: Vec4::ZERO,
+            lighting: Vec4::Y,
+        })),
         NotShadowCaster,
     ));
 }

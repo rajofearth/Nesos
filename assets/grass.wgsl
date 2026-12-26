@@ -1,20 +1,15 @@
 #import bevy_pbr::{mesh_functions,forward_io::{Vertex,VertexOutput},mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
+@group(#{MATERIAL_BIND_GROUP}) @binding(106) var clouds: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107) var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> sky_state: vec4<f32>;
+fn shade(pos: vec3<f32>) -> f32 {
+    let density = textureSampleLevel(clouds, cloud_sampler, pos.xz / 512.0 - sky_state.xy, 0.0).r;
+    return 1.0 - 0.26 * sky_state.w * smoothstep(0.91 - sky_state.z, 1.19 - sky_state.z, density);
+}
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> strength:f32;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> contact:vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> weather:vec4<f32>;
-fn h(p:vec2<f32>)->f32{
- let a=fract(p.xyx*vec3(0.1031,0.103,0.0973));
- let b=a+dot(a,a.yzx+33.33);
- return fract((b.x+b.y)*b.z);
-}
-fn n(p:vec2<f32>)->f32{
- let i=floor(p);let f=fract(p);let u=f*f*(3.-2.*f);
- return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+1.),u.x),u.y);
-}
-fn shade(pos:vec3<f32>)->f32{
- let cell=pos.xz*0.016-vec2(0.035,0.012)*globals.time+vec2(0.,-1.17);
- return 1.-0.34*smoothstep(0.38,0.68,n(cell)*0.67+n(cell*2.1)*0.33);
-}
+@group(#{MATERIAL_BIND_GROUP}) @binding(103) var<uniform> trail:array<vec4<f32>,4>;
 @vertex
 fn vertex(v:Vertex)->VertexOutput{
  var out:VertexOutput;
@@ -44,10 +39,25 @@ fn vertex(v:Vertex)->VertexOutput{
  let side=rel-along*axis;
  let pressure=(1.-smoothstep(0.08,0.38,length(side)))*smoothstep(-0.96,-0.16,along)*(1.-smoothstep(0.,0.25,along));
  let push=(side*2.6+axis*0.22)*pressure*length(travel);
+ // Add decaying wake from recent footsteps so bent blades recover smoothly after stopping.
+ var wake=vec2(0.);
+ for(var i=0;i<4;i++){
+  let mark=trail[i];
+  if mark.z>0.01 {
+   let d=p.xz-mark.xy;
+   let d2=dot(d,d);
+   if d2<0.64 {
+    let dir_t=vec2(cos(mark.w),sin(mark.w));
+    let out_t=d*inverseSqrt(max(d2,0.002));
+    let fall=(1.-smoothstep(0.06,0.80,sqrt(d2)))*mark.z;
+    wake+=(out_t*0.85+dir_t*0.35)*fall*0.72;
+   }
+  }
+ }
  let bend=v.uv.x*v.uv.x*abs(v.uv.y)*strength;
  let movement=1.-smoothstep(4.,12.,dist);
  let ripple=sin(dot(p.xz,vec2(0.81,0.48))-t*2.2);
- let delta=bend*(dir*(0.16+0.075*ripple)*gust*movement+push*1.9);
+ let delta=bend*(dir*(0.16+0.075*ripple)*gust*movement+(push*1.9+wake));
  // Alpha 0.25 marks opaque, coarse ground cover. Keep it outside the close view.
  let tuft=v.color.a<0.5;
  let coarse=max(1.-smoothstep(10.,26.,dist),smoothstep(69.,103.,dist));

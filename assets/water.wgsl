@@ -1,7 +1,14 @@
 #import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::shadows::fetch_spot_shadow
-#import bevy_pbr::mesh_view_bindings::{view, globals}
+#import bevy_pbr::mesh_view_bindings::{view, globals, fog}
 
+@group(#{MATERIAL_BIND_GROUP}) @binding(106) var clouds: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107) var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> sky_state: vec4<f32>;
+fn shade(pos: vec3<f32>) -> f32 {
+    let density = textureSampleLevel(clouds, cloud_sampler, pos.xz / 512.0 - sky_state.xy, 0.0).r;
+    return 1.0 - 0.26 * sky_state.w * smoothstep(0.91 - sky_state.z, 1.19 - sky_state.z, density);
+}
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var mirror_map:texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var mirror_map_sampler:sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> lighting: vec4<f32>;
@@ -51,7 +58,7 @@ fn cobble(q:vec2<f32>)->vec3<f32>{
     }
     let closest=sqrt(closest2);
     let next=sqrt(next2);
-    let dome=1.-smoothstep(0.02,0.86,closest);
+    let dome=pow(max(1.-smoothstep(0.02,0.86,closest),0.),1.3);
     let seam=smoothstep(0.,0.2,next-closest);
     return vec3(dome*seam,tint,seam);
 }
@@ -60,6 +67,22 @@ fn cobble(q:vec2<f32>)->vec3<f32>{
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> beam:vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> ray:vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var<uniform> bed:array<vec4<f32>,257>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(7) var<uniform> waves:array<vec4<f32>,513>;
+fn wave_slope(i:u32)->vec2<f32>{
+    let pair=waves[i/2u];
+    return select(pair.xy,pair.zw,i%2u==1u);
+}
+fn patch_slope(p:vec2<f32>)->vec2<f32>{
+    let wave_info=waves[512];
+    let q=(p-wave_info.xy)*wave_info.z;
+    let edge=max(abs(q.x-15.5),abs(q.y-15.5));
+    if wave_info.w<=0. || edge>=14.5 {return vec2(0.);}
+    let i=u32(q.x)+32u*u32(q.y);
+    let f=fract(q);
+    let a=mix(wave_slope(i),wave_slope(i+1u),f.x);
+    let b=mix(wave_slope(i+32u),wave_slope(i+33u),f.x);
+    return mix(a,b,f.y)*(1.-smoothstep(11.,14.5,edge))*wave_info.w;
+}
 fn bottom_depth(q:vec2<u32>)->f32{
  let i=q.x+32u*q.y;
  return bed[i/4u][i%4u];
@@ -72,13 +95,35 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let v = normalize(eye);
     let footprint = length(fwidth(p));
     let inland = 1.0 - smoothstep(174.0, 238.0, max(abs(p.x), abs(p.y)));
-    let drift = vec2(0.13, mix(-0.31, 0.48, inland)) * t;
     let turn = mat2x2<f32>(vec2(0.8, 0.6), vec2(-0.6, 0.8));
-    let long_wave = swell(turn * (p-drift) * vec2(0.85, 1.65));
-    let q = p - drift + 0.13*long_wave.yz;
-    let ripples = swell(q * vec2(3.8, 7.3) + vec2(0.21, 0.32)*t);
-    let detail = swell(turn * q * vec2(12.0, 21.0) - vec2(0.6, 0.3)*t);
-    var wakeSlope=vec2(0.);
+    // Two-phase advection: a low-frequency spatial clock staggers the resets,
+    // and each phase's sample is offset upstream so features travel downstream.
+    // The triangular weights sum to one and vanish exactly at a reset.
+    let clock_field = swell(p * 0.027 + vec2(19.3, 7.7));
+    let cycle = t / 2.6 + 2.0 * (clock_field.x - 0.5);
+    let phase_a = fract(cycle);
+    let phase_b = fract(cycle + 0.5);
+    let weight_a = 1.0 - abs(2.0 * phase_a - 1.0);
+    let weight_b = 1.0 - abs(2.0 * phase_b - 1.0);
+    let bend_sin = 0.814 * cos(p.y * 0.22) + 0.532 * cos(p.y * 0.38);
+    let bend = clamp(0.40 * bend_sin + 0.35 * clock_field.z, -0.60, 0.60);
+    let downstream = normalize(vec2(bend, 1.0));
+    let flow_speed = mix(0.45, 1.05, inland);
+    let adv_a = p - downstream * (flow_speed * 2.6 * (phase_a - 0.5));
+    let adv_b = p - downstream * (flow_speed * 2.6 * (phase_b - 0.5)) + vec2(1.9, 3.3);
+    let long_a = swell(turn * adv_a * vec2(0.85, 1.35));
+    let long_b = swell(turn * adv_b * vec2(0.85, 1.35));
+    let long_wave = long_a * weight_a + long_b * weight_b;
+    let q_a = adv_a + 0.13 * long_a.yz;
+    let q_b = adv_b + 0.13 * long_b.yz;
+    let ripple_freq = vec2(4.2, 5.1);
+    let moving_ripples = swell(q_a * ripple_freq) * weight_a
+        + swell(q_b * ripple_freq) * weight_b;
+    let ripples = moving_ripples * 0.72
+        + swell(turn * (p * 1.27 + vec2(7.7, 2.1)) * vec2(4.6, 5.4)) * 0.45;
+    let detail = swell(turn * q_a * vec2(11.0, 14.5)) * weight_a
+        + swell(turn * q_b * vec2(11.0, 14.5)) * weight_b;
+    var wakeSlope=patch_slope(p);
     for(var i=0;i<4;i++){
       let mark=wake[i];
       let age=mark.z;
@@ -93,22 +138,37 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         wakeSlope+=(lateral*sign(y)+forward*0.42)*ridge*exp(-ridge*ridge*94.)*fade*2.4;
       }
     }
-    let slope = wakeSlope + transpose(turn)*long_wave.yz*0.036
-        + ripples.yz*0.045*(1.0-smoothstep(0.035, 0.26, footprint))
-        + transpose(turn)*detail.yz*0.029*(1.0-smoothstep(0.008, 0.08, footprint));
+    let ripple_fade = 1.0 - smoothstep(0.04, 0.32, footprint);
+    let fine_fade = 1.0 - smoothstep(0.010, 0.09, footprint);
+    let slope = wakeSlope + transpose(turn)*long_wave.yz*0.034
+        + ripples.yz*0.043*ripple_fade
+        + transpose(turn)*detail.yz*0.027*fine_fade;
     let normal = normalize(vec3(slope.x, mix(0.76, 1.35, inland), slope.y));
     let r = reflect(-v, normal);
     let facing = clamp(dot(v, normal), 0.0, 1.0);
     let fresnel = 0.021 + 0.979*pow(1.0-facing, 5.0);
-    let sun = lighting.xyz;
+    let sun = normalize(lighting.xyz);
+    let day = clamp(lighting.w, 0.0, 1.0);
+    let dusk = (1.0 - smoothstep(0.10, 0.50, lighting.y)) * day;
     let alignment = clamp(dot(r, sun), 0.0, 1.0);
     let warmth = vec3(1.0, 0.83, 0.57);
-    let haze = vec3(0.59, 0.70, 0.78);
-    let sky = mix(haze, vec3(0.055, 0.195, 0.38), sqrt(max(r.y, 0.0)))
-        + warmth*0.38*pow(alignment, 12.0);
+    let haze_day = vec3(0.40, 0.53, 0.66);
+    let haze_night = vec3(0.004, 0.008, 0.025);
+    var haze = mix(haze_night, haze_day, day);
+    haze = mix(haze, haze * vec3(1.18, 0.92, 0.72) + vec3(0.05, 0.015, 0.0), dusk);
+    let zenith_day = vec3(0.095, 0.28, 0.64);
+    let zenith_night = vec3(0.006, 0.018, 0.052);
+    let sky = mix(haze, mix(zenith_night, zenith_day, day), pow(max(r.y, 0.0), 0.58))
+        + warmth * (0.28 + 0.42 * dusk) * pow(alignment, 12.0) * day;
+    let cloud_sh = shade(in.world_position.xyz);
     let screen=in.position.xy/view.viewport.zw;
-    let uv=vec2(screen.x,1.0-screen.y)+slope*vec2(0.052,0.072);
-    let reflection=textureSample(mirror_map,mirror_map_sampler,clamp(uv,vec2(0.002),vec2(0.998))).rgb;
+    let refl_fade=1.0-smoothstep(0.08,0.5,footprint);
+    let refl_slope=clamp(slope,vec2(-0.5),vec2(0.5))*(0.32+0.68*refl_fade);
+    let uv=vec2(screen.x,1.0-screen.y)+refl_slope*vec2(0.024,0.036);
+    let uv_c=clamp(uv,vec2(0.002),vec2(0.998));
+    let edge_fade=smoothstep(0.0,0.04,uv.x)*(1.0-smoothstep(0.96,1.0,uv.x))
+        *smoothstep(0.0,0.05,uv.y)*(1.0-smoothstep(0.95,1.0,uv.y));
+    let reflection=mix(sky,textureSample(mirror_map,mirror_map_sampler,uv_c).rgb,edge_fade);
     let body=vec3(0.019,0.046,0.031);
     let path=in.world_position.xyz-beam.xyz;
     // Squared range test: past 28 the falloff term is already zero, so the whole
@@ -124,8 +184,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let moon=vec3(0.62,0.74,0.96);
     // Moonlight sheen and broken glints keep the surface readable after dusk.
     let glint=pow(alignment,24.)*0.10+pow(alignment,300.)*0.7;
-    var color=mix(body*(0.2+0.8*lighting.w),mix(sky*0.045,reflection,lighting.w),0.36+0.64*fresnel)
-        +warmth*pow(alignment,600.)*1.3*lighting.w
+    var color=mix(body*(0.2+0.8*day),mix(sky,reflection,day),0.36+0.64*fresnel)
+        +warmth*pow(alignment,600.)*1.3*day
         +moon*glint*night*(0.35+0.65*fresnel)
         +moon*night*(0.01+0.075*fresnel);
     let grid=clamp(p/1.5-bed[256].xy,vec2(0.),vec2(30.999));
@@ -141,23 +201,43 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // distant water skips them instead of paying for a zero contribution.
     var stone=vec3(0.);
     var grit=vec3(0.);
-    var sediment=vec3(0.30,0.27,0.21);
+    var sediment=vec3(0.32,0.29,0.23);
     var caustic=0.;
     if(detail_fade>0.01){
-        stone=cobble(p*2.05+vec2(0.31,-0.17));
-        grit=cobble((p+stone.y*0.7)*5.4-vec2(0.13,0.29));
-        sediment=mix(vec3(0.30,0.27,0.21),vec3(0.50,0.47,0.39),clamp(stone.y*0.72+grit.y*0.28,0.,1.));
-        // Two drifting wave crests intersect into moving caustic bands on the gravel.
-        let c1=swell(p*vec2(4.3,6.1)+vec2(0.17,-0.26)*t).x;
-        let c2=swell(turn*p*vec2(5.7,3.9)-vec2(0.21,0.13)*t).x;
-        caustic=pow(clamp(1.-abs(c1-c2)*1.8,0.,1.),5.)*detail_fade*stone.z;
+        stone=cobble(p*1.65+vec2(0.31,-0.17));
+        grit=cobble((p+stone.y*0.55)*4.3-vec2(0.13,0.29));
+        sediment=mix(vec3(0.32,0.29,0.23),vec3(0.43,0.40,0.33),clamp(stone.y*0.70+grit.y*0.30,0.,1.)*0.72);
+        // Caustic focus from the moving ripple slope using a small finite-
+        // difference step well inside a ripple wavelength so caustics never
+        // alias into diagonal zebra stripes.
+        let probe_e=clamp(footprint*0.45,0.025,0.055);
+        let probe_fade=1.-smoothstep(0.035,0.16,footprint);
+        let moving_slope=moving_ripples.yz*ripple_freq;
+        let probe_xs=(swell((q_a+vec2(probe_e,0.))*ripple_freq).yz*weight_a
+            +swell((q_b+vec2(probe_e,0.))*ripple_freq).yz*weight_b)*ripple_freq;
+        let probe_zs=(swell((q_a+vec2(0.,probe_e))*ripple_freq).yz*weight_a
+            +swell((q_b+vec2(0.,probe_e))*ripple_freq).yz*weight_b)*ripple_freq;
+        let divergence=(probe_xs.x-moving_slope.x)/probe_e+(probe_zs.y-moving_slope.y)/probe_e;
+        let focus=clamp(1./max(0.55,1.+0.0045*divergence),0.,1.9);
+        let depth_gate=1.-smoothstep(0.5,2.2,bottom);
+        caustic=max(focus-1.,0.)*detail_fade*probe_fade*depth_gate*(0.55+0.45*stone.x);
     }
     // Pebble crests sit proud of the silt, so they read shallower and clearer.
-    let relief=stone.x*0.15+grit.x*0.055;
-    color+=sediment*caustic*(0.06+0.34*lighting.w)+warmth*caustic*0.08*lighting.w;
-    color+=sediment*0.07*detail_fade*(0.3+0.7*lighting.w);
+    let relief=stone.x*0.09+grit.x*0.035;
+    color+=sediment*caustic*(0.04+0.18*day)+warmth*caustic*0.035*day;
+    color+=sediment*0.035*detail_fade*(0.3+0.7*day);
+    // Subtle frothy edge foam where shallow flow meets the gravel bank.
+    let edge_foam=(1.-smoothstep(0.015,0.14,bottom))*smoothstep(0.32,0.78,moving_ripples.x+0.25*detail.x)*detail_fade;
+    let foam_col=mix(vec3(0.08,0.11,0.16),vec3(0.76,0.80,0.82),day);
+    color=mix(color,foam_col,edge_foam*0.28);
     let path_length=max(0.04,bottom-relief*detail_fade)/max(0.18,facing);
     let transmission=min(1.,exp(-0.84*path_length)*(1.-fresnel)*(0.45+0.54*spot)
-        *mix(1.,0.78+0.5*stone.x,detail_fade*0.6));
-    return vec4(color+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path)),clamp(1.-transmission,0.,1.));
+        *mix(1.,0.88+0.26*stone.x,detail_fade*0.5));
+    let out_rgb=color*cloud_sh+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path));
+    // Distance haze matching sky.wgsl and ridge.wgsl (bypasses broken apply_fog on Adreno VK).
+    let view_dist=length(eye);
+    let fog_density=max(fog.be.x*0.68,0.004);
+    let fog_t=clamp(1.-exp(-view_dist*fog_density),0.,0.96);
+    let fogged=mix(out_rgb,haze,fog_t);
+    return vec4(fogged,clamp(mix(1.-transmission,1.,fog_t*0.65),0.,1.));
 }
