@@ -1,5 +1,6 @@
-// High-FPS zero-copy refracting river shader (smartcore-monsoon two-phase flow + Beer absorption + pebbles + caustics).
-// No Mirror RT and no view_transmission_texture GMEM split -> fast 60+ FPS on Adreno X1-45!
+// High-FPS zero-copy refracting river shader (smartcore-monsoon two-phase flow + Beer absorption
+// + refracted pebbles + caustics + 32x32 interactive shallow-water wake/ripple patch + boulder foam).
+// 100% Opaque pass (no Mirror RT, no view_transmission_texture GMEM split, no Transparent3d overhead -> 60+ FPS on Adreno X1-45!).
 
 #import bevy_pbr::{
     forward_io::{Vertex, VertexOutput},
@@ -15,6 +16,9 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var linear_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var pebbles_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var woods: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(7) var<uniform> ripple_info: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8) var ripples_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(9) var<uniform> boulders: array<vec4<f32>, 8>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(12) var sky_radiance: texture_2d<f32>;
 
 fn hash21(p: vec2<f32>) -> f32 {
@@ -121,9 +125,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let t = focus.y;
     let footprint = length(fwidth(p));
 
-    // Two-phase downstream advection (smartcore-monsoon) following the meandering river channel!
+    // Two-phase downstream advection following the meandering river channel
     let slope_x = 44.0 * 0.0068 * cos(p.y * 0.0068 + 0.35) + 19.0 * 0.0155 * cos(p.y * 0.0155 - 0.8);
     let flow_dir = normalize(vec2<f32>(slope_x, 1.0));
+    let flow_perp = vec2<f32>(-flow_dir.y, flow_dir.x);
     let clock = t / 2.6 + 0.9 * snoise(p * 0.028);
     let pa = fract(clock);
     let pb = fract(clock + 0.5);
@@ -143,7 +148,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var rip_h = big.x;
     if rip_fade > 0.01 {
-        // Crisp multi-frequency wind chop + fine capillary wavelets (EnglandRPG pond realism!)
         let rip = swell(adv_a * vec2<f32>(2.9, 3.8)) * wa
                 + swell(adv_b * vec2<f32>(2.9, 3.8)) * wb;
         let chop = swell(turn * (adv_a * 5.8 + vec2<f32>(3.1, -4.7))) * wa
@@ -151,6 +155,65 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let stat = swell(turn * (p * 1.45 + vec2<f32>(7.7, 2.1)) * 2.4);
         slope += (rip.yz * 0.082 + transpose(turn) * chop.yz * 0.055 + transpose(turn) * stat.yz * 0.036) * rip_fade;
         rip_h = rip.x * 0.50 + chop.x * 0.30 + stat.x * 0.20;
+    }
+
+    // 32x32 moving shallow-water PDE wake/ripple patch (wading, boulder current hits, fish rings)
+    var patch_h = 0.0;
+    var patch_foam = 0.0;
+    if ripple_info.w > 0.001 && dist < 66.0 {
+        let ruv = (p - ripple_info.xy) * ripple_info.z;
+        let edge = max(abs(ruv.x - 0.5), abs(ruv.y - 0.5));
+        if edge < 0.48 {
+            let fade = (1.0 - smoothstep(0.34, 0.48, edge)) * ripple_info.w;
+            let rs = textureSampleLevel(
+                ripples_tex,
+                linear_sampler,
+                clamp(ruv, vec2<f32>(0.016), vec2<f32>(0.984)),
+                0.0,
+            );
+            slope += rs.xy * 0.65 * fade;
+            patch_h = rs.z * fade;
+            patch_foam = rs.w * fade;
+        }
+    }
+
+    // Delicate whitewater foam collars & downstream riffle V-wakes around nearby river boulders
+    var boulder_foam = 0.0;
+    var boulder_wake = 0.0;
+    if dist < 54.0 && clean_depth < 2.7 {
+        let b_fade = 1.0 - smoothstep(38.0, 54.0, dist);
+        for (var i = 0; i < 8; i = i + 1) {
+            let b = boulders[i];
+            if b.z <= 0.01 {
+                break;
+            }
+            let dvec = p - b.xy;
+            let max_r = b.z + 3.4;
+            let d2 = dot(dvec, dvec);
+            if d2 < max_r * max_r {
+                let r_len = sqrt(max(d2, 0.0001));
+                let rim = r_len - b.z;
+                let along = dot(dvec, flow_dir);
+                let across = abs(dot(dvec, flow_perp));
+                let rad_dir = dvec / r_len;
+
+                let up_bias = 0.78 + 0.42 * smoothstep(0.45, -0.55, along / max(b.z, 0.35));
+                let ring_wave = sin(rim * 13.0 - t * 4.0 + rip_h * 3.4);
+                let collar = (1.0 - smoothstep(-0.10, 0.58, rim)) * up_bias
+                           * smoothstep(0.10, 0.68, rip_h + 0.30 * ring_wave) * b.w;
+
+                let wake_len = clamp(along / (b.z * 2.5 + 1.4), 0.0, 1.0);
+                let v_width = b.z * (0.78 + 0.58 * wake_len);
+                let v_band = smoothstep(0.0, 0.22, along)
+                           * (1.0 - smoothstep(b.z * 0.65, b.z * 2.8 + 1.5, along))
+                           * (1.0 - smoothstep(v_width * 0.42, v_width * 1.15, across));
+                let v_froth = v_band * smoothstep(0.24, 0.72, rip_h + 0.25 * sin(along * 6.0 - t * 5.0)) * b.w;
+
+                boulder_foam = max(boulder_foam, max(collar * 0.96, v_froth * 0.76) * b_fade);
+                boulder_wake += (1.0 - smoothstep(0.0, 1.7, abs(rim))) * b.w * b_fade;
+                slope += rad_dir * (ring_wave * 0.105 * (1.0 - smoothstep(0.0, 1.2, abs(rim))) * b.w * b_fade);
+            }
+        }
     }
 
     let N = normalize(vec3<f32>(slope.x, 1.0, slope.y));
@@ -166,37 +229,47 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
-    // Refracted natural river-pebble streambed + subtle caustics + rich dark European pond/river absorption (EnglandRPG #2!)
+    // Refracted natural river-pebble streambed + sunlit caustics modulated by ripples & boulder wakes
     let refract_uv = p * 0.55 + slope * min(clean_depth, 1.2) * 0.85;
     let bed_pebbles = textureSample(pebbles_tex, linear_sampler, refract_uv).rgb * vec3<f32>(0.54, 0.52, 0.46);
-    let caustic_wave = pow(clamp(1.0 - abs(rip_h - 0.52) * 4.2, 0.0, 1.0), 3.0) * rip_fade * (1.0 - smoothstep(0.35, 1.9, clean_depth));
-    let bed_lit = bed_pebbles * (vec3<f32>(0.18, 0.22, 0.20) * day + sun_col * csh * (0.52 + 0.65 * caustic_wave));
+    let caustic_wave = (
+        pow(clamp(1.0 - abs(rip_h - 0.52) * 4.2, 0.0, 1.0), 3.0) * rip_fade
+        + clamp(abs(patch_h) * 6.5 + boulder_wake * 0.22, 0.0, 0.85)
+    ) * (1.0 - smoothstep(0.35, 1.95, clean_depth));
+    let bed_lit = bed_pebbles * (vec3<f32>(0.18, 0.22, 0.20) * day + sun_col * csh * (0.52 + 0.68 * caustic_wave));
 
     let path_len = clean_depth / max(ndv, 0.22);
     let transmittance = exp(-vec3<f32>(1.15, 0.72, 0.88) * path_len);
     let deep_water = vec3<f32>(0.022, 0.036, 0.024) * (0.20 + 0.80 * day) * csh;
     let under_col = mix(deep_water, bed_lit, transmittance);
 
-    // Trace the reflected ray through the bank canopy height field.
+    // Trace the reflected ray through the bank canopy height field
     let bank_occ = 0.52 + 0.48 * smoothstep(0.15, 1.35, clean_depth);
-    var cover=0.;
-    if dist<100. && R.y<0.72 {
-        for(var i=0;i<15;i++){
-            let s=f32(i)*2.9+1.;
-            let h=textureSampleLevel(woods,linear_sampler,fract((p+R.xz*s)/1024.),0.).g*20.;
-            cover=max(cover,smoothstep(0.2,2.6,h-max(0.,R.y)*s)*smoothstep(.18,.48,s*R.y/max(h,.1)));
+    var cover = 0.0;
+    if dist < 100.0 && R.y < 0.72 {
+        for (var i = 0; i < 15; i = i + 1) {
+            let s = f32(i) * 2.9 + 1.0;
+            let h = textureSampleLevel(woods, linear_sampler, fract((p + R.xz * s) / 1024.0), 0.0).g * 20.0;
+            cover = max(cover, smoothstep(0.2, 2.6, h - max(0.0, R.y) * s) * smoothstep(0.18, 0.48, s * R.y / max(h, 0.1)));
         }
     }
     var refl_col = eval_sky(R, sun_dir, day, dusk) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
-    refl_col=mix(refl_col,vec3(.052,.089,.056)*csh,cover*.84*(1.-smoothstep(64.,100.,dist)));
+    refl_col = mix(refl_col, vec3<f32>(0.052, 0.089, 0.056) * csh, cover * 0.84 * (1.0 - smoothstep(64.0, 100.0, dist)));
+
     let alignment = max(dot(R, sun_dir), 0.0);
-    let glint = sun_col * (pow(alignment, 420.0) * 1.45 + pow(alignment, 36.0) * 0.12) * csh * day;
+    let wake_glint = 1.0 + clamp(abs(patch_h) * 8.0 + boulder_wake * 0.35, 0.0, 1.2);
+    let glint = sun_col * (pow(alignment, 420.0) * 1.45 + pow(alignment, 36.0) * 0.12) * wake_glint * csh * day;
 
     var color = mix(under_col, refl_col, clamp(fresnel * 0.90, 0.0, 0.94)) + glint;
 
-    // Subtle edge meniscus / pebble foam only on shallow ripple crests
-    let edge_foam = (1.0 - smoothstep(0.01, 0.14, clean_depth)) * smoothstep(0.38, 0.74, rip_h) * rip_fade;
-    color = mix(color, vec3<f32>(0.68, 0.70, 0.68) * (0.2 + 0.8 * day) * csh, edge_foam * 0.26);
+    // Delicate white shoreline meniscus, live PDE wake crest foam, and boulder collar/V-wake foam
+    let shore_foam = (1.0 - smoothstep(0.01, 0.20, clean_depth))
+                   * smoothstep(0.32, 0.74, rip_h + 0.18 * bed_pebbles.r)
+                   * (0.45 + 0.55 * rip_fade);
+    let pde_foam = smoothstep(0.14, 0.72, patch_foam) * (0.60 + 0.40 * bed_pebbles.r);
+    let foam_a = clamp(max(max(shore_foam * 0.50, boulder_foam * 0.86), pde_foam * 0.46), 0.0, 0.88);
+    let foam_col = vec3<f32>(0.84, 0.87, 0.86) * (0.22 + 0.78 * day) * csh;
+    color = mix(color, foam_col, foam_a);
 
     let fog_day = vec3<f32>(0.54, 0.61, 0.70);
     let fog_night = vec3<f32>(0.008, 0.018, 0.042);

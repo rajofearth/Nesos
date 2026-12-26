@@ -64,6 +64,7 @@ fn main() {
             },
             downs::grass::DownsGrassPlugin,
             downs::understory::UnderstoryPlugin,
+            downs::river_life::RiverLifePlugin,
             downs::weather::WeatherPlugin,
             downs::wildlife::WildlifePlugin,
         ))
