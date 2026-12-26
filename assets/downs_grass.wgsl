@@ -29,7 +29,7 @@ struct GrassUniforms {
 @group(3) @binding(6) var woods: texture_2d<f32>;
 
 struct Vertex {
-    @location(2) cell: vec2<f32>,
+    @location(2) root_xz: vec2<f32>,
     @location(0) position: vec3<f32>,
     @location(1) extra: vec4<f32>, // x = across [-1..1], y = t [0..1], z = strand_id, w = part_id
 };
@@ -37,18 +37,20 @@ struct Vertex {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
-    @location(1) world_normal: vec3<f32>,
-    @location(2) base_col: vec3<f32>,
-    @location(3) look_a: vec4<f32>, // x = root_ao, y = sheen, z = translucency, w = dist
-    @location(4) t_val: f32,
+    @location(1) @interpolate(perspective, centroid) world_normal: vec3<f32>,
+    @location(2) @interpolate(perspective, centroid) base_col: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) look_a: vec4<f32>, // x = root_ao, y = sheen, z = translucency, w = dist
+    @location(4) @interpolate(perspective, centroid) t_val: f32,
+    @location(5) edge: vec2<f32>,
 };
 
 const TAU: f32 = 6.283185307;
 
 fn hash21(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(127.1, 311.7));
-    let d = dot(q, q + 34.345);
-    return fract(d * (q.x + q.y));
+    // Mix both axes before folding so adjacent plants have independent traits.
+    var q = fract(p.xyx * vec3<f32>(0.1031, 0.11369, 0.13787));
+    q += dot(q, q.yzx + 19.19);
+    return fract((q.x + q.y) * q.z);
 }
 
 fn hash22(p: vec2<f32>) -> vec2<f32> {
@@ -58,36 +60,19 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     );
 }
 
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = hash21(i);
-    let b = hash21(i + vec2<f32>(1.0, 0.0));
-    let c = hash21(i + vec2<f32>(0.0, 1.0));
-    let d = hash21(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-/// Shared organic meadow micro-patch field:
-///   x = exposed-soil / worn-track openness [0..1] (high => bare earth pocket)
-///   y = natural height patch factor [0.42..1.72] (short grazed hollows <-> tall tussocks)
+// Broad grazed hollows, finer tussocks and a few narrow worn pockets.
+// Both layers shorten here, but the low shoots keep the ground covered.
 fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
-    let warp = vec2<f32>(vnoise(p * 0.09 + vec2<f32>(4.1, 9.2)), vnoise(p * 0.09 + vec2<f32>(17.3, 2.7))) - 0.5;
-    let q = p + warp * 5.2;
-    let broad = vnoise(q * 0.11 + vec2<f32>(1.7, -3.4));
-    let detail = vnoise(q * 0.31 + vec2<f32>(-8.2, 5.1));
-    let turf_mix = broad * 0.64 + detail * 0.36;
-    // ~7-10% irregular worn-earth & sheep-track pockets where soil & low clover peek through
-    let bare = smoothstep(0.75, 0.90, turf_mix);
-    // Strong organic height rhythm: short grazed pockets (0.44x) to lush tall tussocks (1.72x)
-    let tussock = vnoise(p * 0.23 + vec2<f32>(21.4, -14.8));
-    let h_raw = broad * 0.52 + tussock * 0.48;
-    let h_mul = mix(0.44, 1.68, smoothstep(0.16, 0.86, h_raw)) + smoothstep(0.74, 0.94, detail) * 0.24;
-    return vec2<f32>(bare, h_mul);
+    // Reuse the seamless four-octave noise tile in stationary world space.
+    // Rotating the second octave keeps its lobes off the broad field's axes.
+    let broad = textureSampleLevel(clouds_tex, linear_sampler, p / 57.0, 0.0).r;
+    let q = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+    let detail = textureSampleLevel(clouds_tex, linear_sampler, q / 13.7, 0.0).r;
+    let wear = smoothstep(0.64, 0.78, broad * 0.32 + detail * 0.68);
+    let growth = broad * 0.58 + detail * 0.42;
+    return vec2<f32>(wear, mix(0.68, 1.52, smoothstep(0.29, 0.68, growth)));
 }
 
-/// Travelling localized wind gusts + swirling cross-eddies so foreground blades never lean in lockstep.
 fn local_wind_gust(p: vec2<f32>, time: f32, wind_vec: vec2<f32>, gust: f32) -> vec2<f32> {
     let wlen = length(wind_vec);
     let wdir = select(vec2<f32>(0.78, -0.62), wind_vec / max(wlen, 1e-4), wlen > 1e-4);
@@ -142,12 +127,12 @@ fn cull_vert() -> VertexOutput {
     out.base_col = vec3<f32>(0.0);
     out.look_a = vec4<f32>(0.0);
     out.t_val = 0.0;
+    out.edge = vec2<f32>(1.0);
     return out;
 }
 
 @vertex
 fn vertex(v: Vertex) -> VertexOutput {
-    let spacing = grass.ring.y;
     let min_r = grass.ring.z;
     let max_r = grass.ring.w;
     let mode = grass.style.z;
@@ -157,11 +142,11 @@ fn vertex(v: Vertex) -> VertexOutput {
     let fwd_xz = normalize(vec2<f32>(cam_fwd.x, cam_fwd.z) + vec2<f32>(1e-5, 0.0));
 
     let is_close = (mode < 0.5) && (min_r < 0.5);
-    let cell_f = v.cell;
+    let seed = v.root_xz;
 
-    let rand2 = hash22(cell_f + vec2<f32>(mode * 47.3, mode * 19.1));
-    let rand3 = hash21(cell_f + vec2<f32>(91.7 + mode * 13.0, 23.4));
-    var tuft_xz = (cell_f + 0.06 + rand2 * 0.88) * spacing;
+    let rand2 = hash22(seed + vec2<f32>(mode * 47.3, mode * 19.1));
+    let rand3 = hash21(seed + vec2<f32>(91.7 + mode * 13.0, 23.4));
+    var tuft_xz = v.root_xz;
 
     let rel = tuft_xz - cam_xz;
     let dist2 = dot(rel, rel);
@@ -221,11 +206,11 @@ fn vertex(v: Vertex) -> VertexOutput {
         }
         // Subtle natural upland grazing thinning + irregular worn exposed-soil pockets (kept out of lush wet banks)
         let dry_bare = bare_soil * (1.0 - clamp(bank_moisture * 0.85, 0.0, 0.85));
-        let hill_keep = mix(1.0, 0.78, upland_t * (1.0 - clump_core * 0.5)) * (1.0 - steep_slope * 0.45) * (1.0 - dry_bare * 0.88);
+        let hill_keep = mix(1.0, 0.90, upland_t * (1.0 - clump_core * 0.5)) * (1.0 - steep_slope * 0.45) * (1.0 - dry_bare * 0.48);
         if rand3 > hill_keep {
             return cull_vert();
         }
-        species_scale *= 1.0 - dry_bare * 0.42;
+        species_scale *= 1.0 - dry_bare * 0.32;
     } else if mode < 3.5 {
         // Mode 3: KCD2 Tall Tawny-Amber Seed Plumes & Reddish Meadow Sorrel
         if ground_y < 0.42 || puddle_d > 0.01 || bare_soil > 0.35 {
@@ -247,30 +232,10 @@ fn vertex(v: Vertex) -> VertexOutput {
         species_scale = smoothstep(0.12, 0.52, rip_mask);
     }
 
-    // Stochastic dithered LOD handoff (`bevy-grass` `select_lod` principle):
-    // Internal ring overlaps (Close->Near @ 6.8-11.5 m, Near->Mid @ 22-36 m) dither instance count
-    // while keeping blades at 100% FULL HEIGHT -> ZERO circular "fold ring" / mowed trench!
-    let fade_span = grass.style.w;
-    let lod_dither = hash21(cell_f + vec2<f32>(31.7, 73.1));
+    // CPU compaction already dithered both sides of the fescue overlaps.
     var scale_fade = species_scale;
-
-    if min_r > 0.0 {
-        let in_span = select(4.8, 13.0, mode > 0.5);
-        let in_prob = smoothstep(min_r, min_r + in_span, dist);
-        if lod_dither > in_prob {
-            return cull_vert();
-        }
-    }
-
-    if mode < 0.5 {
-        // Close & Near hand off cleanly to the next ring via stochastic dither (NO height dip!).
-        let out_prob = 1.0 - smoothstep(max_r - fade_span, max_r, dist);
-        if lod_dither > out_prob {
-            return cull_vert();
-        }
-    } else {
-        // Horizon-facing rings (Mid @ 92-124 m, plus oats/reeds) gently tuck down into the turf at max_r.
-        scale_fade *= 1.0 - smoothstep(max_r - fade_span, max_r, dist);
+    if mode > 0.5 {
+        scale_fade *= 1.0 - smoothstep(max_r - grass.style.w, max_r, dist);
     }
 
     if scale_fade < 0.03 {
@@ -293,8 +258,8 @@ fn vertex(v: Vertex) -> VertexOutput {
     let strand_id = v.extra.z;
     let part_id = v.extra.w;
 
-    let strand_hash = hash22(cell_f + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
-    let strand_r3 = hash21(cell_f + vec2<f32>(strand_id * 53.1 + 11.4, strand_id * 7.3 + 41.2));
+    let strand_hash = hash22(seed + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
+    let strand_r3 = hash21(seed + vec2<f32>(strand_id * 53.1 + 11.4, strand_id * 7.3 + 41.2));
     let time = grass.focus.y;
 
     // Player wake / footstep parting (guarded to <12 m so 85% of vertices skip 5 distance checks!).
@@ -348,7 +313,7 @@ fn vertex(v: Vertex) -> VertexOutput {
         let crown_r = (0.022 + 0.048 * strand_hash.y) * mix(1.0, 2.6, smoothstep(12.0, 80.0, dist));
         let root_xz = tuft_xz + blade_dir * crown_r;
 
-        // Ecological height: short grazed pockets (0.44x) <-> lush tall tussock clumps (1.7x) + wet-bank sedge
+        // Ecological height: short grazed pockets (0.68x) <-> lush tall tussock clumps (1.52x) + wet-bank sedge
         let clump_h = mix(0.76, 1.28, clump_hash) * patch_height;
         let bank_tall = 1.0 + 0.46 * clamp(bank_moisture, 0.0, 1.0);
         let hill_trim = mix(1.0, 0.72, upland_t);
@@ -359,18 +324,19 @@ fn vertex(v: Vertex) -> VertexOutput {
             H *= 1.22;
         }
 
-        // Clean lifelike meadow blade width (7.2-10.8 mm half-width -> crisp, zero dashed sub-pixel aliasing!)
-        // Plus exact bevy-grass `min_width_px` screen-pixel floor so far blades never shimmer!
-        var root_w = (0.0072 + 0.0036 * strand_hash.y) * grass.style.x * select(1.0, 1.35, is_low);
-        let metres_per_px = dist * 0.00105;
-        let widen = max(1.0, (1.45 * metres_per_px) / max(root_w, 1e-4));
-        var width = root_w * widen * (1.0 - pow(t, 1.45));
+        // Convert the coverage floor from pixels to metres at this plant's
+        // view depth. Horizontal distance alone collapses it looking down.
+        let root_w = (0.0072 + 0.0036 * strand_hash.y) * grass.style.x * select(1.0, 1.35, is_low);
+        let depth = dot(vec3<f32>(rel.x, ground_y - view.world_position.y, rel.y), cam_fwd);
+        let metres_per_px = 2.0 * max(depth, 0.0) / (view.viewport.w * view.clip_from_view[1][1]);
+        let base_width = max(root_w, 1.20 * metres_per_px);
+        var width = base_width * (1.0 - pow(t, 1.45));
 
         // Built-in KCD2 feathery tawny seed-head tip expansion on emergent strands (`bevy-grass` `in_head` trick!)
         let in_head = is_seed_strand && t > 0.65 && (strand_r3 > 0.30);
         if in_head {
             let head_bulge = sin(clamp((t - 0.65) / 0.35, 0.0, 1.0) * 3.14159);
-            width = max(width, root_w * widen * (1.0 + 1.35 * head_bulge));
+            width = max(width, base_width * (1.0 + 1.35 * head_bulge));
         }
 
         // Graceful botanical twist, gentle KCD2/bevy-grass droop (0.20-0.36, NOT flat horizontal sticks!) & V-fold!
@@ -389,9 +355,14 @@ fn vertex(v: Vertex) -> VertexOutput {
         let ts = sin(twist * t);
         let turned = vec2<f32>(face.x * tc + face.y * ts, face.y * tc - face.x * ts);
         let side3 = vec3<f32>(turned.y, 0.0, -turned.x);
+        // Correct foreshortening after twist. Leave the last triangle pointed
+        // and cap compensation so edge-on blades never inflate into sheets.
+        let projection = max(abs(dot(turned, to_eye_xz)), 0.42);
+        width = max(width, min(0.63 / projection, 1.12) * metres_per_px);
 
         // Arclength-preserving drooping curve (`blade_curve`) + localized travelling gusts + wide stiffness variation!
-        let local_gust = local_wind_gust(root_xz, time, wind_vec, gust);
+        // Neighbouring blades share a front but flex at different times.
+        let local_gust = local_wind_gust(root_xz, time + 0.27 * (strand_r3 - 0.5), wind_vec, gust);
         let stiffness = mix(0.28, 1.65, strand_hash.y * strand_hash.y) * mix(0.75, 1.25, strand_r3);
         let base_lean = select(0.12, 0.38, is_low) + 0.24 * strand_hash.x;
         let wind_frac = local_gust * (select(0.44, 0.20, is_low) * stiffness) + wake * 0.85;
@@ -523,6 +494,9 @@ fn vertex(v: Vertex) -> VertexOutput {
     out.base_col = base_col;
     out.look_a = vec4<f32>(root_ao, sheen, translucency, dist);
     out.t_val = t;
+    // Distances to the two ribbon sides. They meet at the tip vertex.
+    out.edge = select(vec2<f32>(1.0), vec2<f32>(1.0 + across, 1.0 - across)
+        * (1.0 - t), mode < 1.5);
     return out;
 }
 
@@ -552,8 +526,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let backlit = raw_sun < 0.0;
     let lit_n = select(N, -N, backlit);
     let ndl = clamp(dot(lit_n, sun_dir) * 0.84 + 0.16, 0.10, 1.0);
-    let tip_thin = smoothstep(0.24, 1.0, t);
-    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.05, 1.24, 0.52) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
+    // Fade narrow highlights as the last section falls below a pixel.
+    let tip_coverage = 1.0 - 0.55 * smoothstep(0.045, 0.24, fwidth(t));
+    let tip_thin = smoothstep(0.24, 1.0, t) * tip_coverage;
+    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.14, 1.12, 0.61) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
     // Soft all-angle tip rim/backlighting + strong sun-facing forward scatter through thin sunlit tips
     let back_align = clamp(dot(-V, normalize(sun_dir + lit_n * 0.18)), 0.0, 1.0);
     let view_sss = pow(back_align, 2.8) * translucency * (0.20 + 1.05 * tip_thin);
@@ -564,10 +540,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let dny = dpdy(raw_n);
     let spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.22);
     let rough_base = 0.74 - 0.26 * sheen;
-    let alpha_ggx = sqrt(min(rough_base * rough_base + spread, 1.0));
-    let spec_pow = clamp(2.0 / max(alpha_ggx * alpha_ggx, 0.03) - 2.0, 4.0, 28.0);
+    let alpha_sq = min(rough_base * rough_base + spread, 1.0);
+    // The old exponent floor of four clamped away the entire roughness range.
+    let spec_pow = clamp(2.0 / max(alpha_sq, 0.03) - 2.0, 1.0, 28.0);
     let H = normalize(sun_dir + V);
-    let spec = pow(max(dot(lit_n, H), 0.0), spec_pow) * min(0.10 + 0.28 * sheen, 0.24) * select(1.0, 0.25, backlit);
+    let spec = pow(max(dot(lit_n, H), 0.0), spec_pow) * (0.055 + 0.22 * sheen) * (1.0 - 3.0 * spread) * select(1.0, 0.25, backlit);
 
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.72, 1.54, 1.26), vec3<f32>(2.20, 1.00, 0.44), dusk), day);
     let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
@@ -582,7 +559,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
                 * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.72, 0.82), woods_s.b);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.14, 1.24, 0.52) * (view_sss * 0.92 + tip_glow));
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.32, 1.13, 0.54) * (view_sss * 0.92 + tip_glow));
     let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
     let root_amb = mix(0.64, 1.0, smoothstep(0.0, 0.60, t));
     var color = (in.base_col * ambient * root_amb + sun_col * csh * (1.0 - 0.78 * woods_s.r) * (direct_diffuse + spec_tint * spec)) * root_ao;
@@ -600,5 +577,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let fog_t = 1.0 - exp(-fog_d * mix(0.00125, 0.0030, 1.0 - day) * (0.55 + 0.65 * h_fall));
     color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
 
+    // Thin edges flicker between the sunlit blade and its darker neighbours.
+    // Estimate the fraction of each pixel inside the ribbon, then filter
+    // that contrast toward shaded foliage under the same sky and canopy.
+    let footprint = max(fwidth(in.edge), vec2<f32>(0.0001));
+    let coverage = smoothstep(vec2<f32>(0.0), footprint * 0.85, in.edge);
+    let turf = vec3<f32>(0.105, 0.145, 0.041)
+        * (ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * 0.55);
+    color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.54 * (1.0 - fog_t));
     return vec4<f32>(color, 1.0);
 }
