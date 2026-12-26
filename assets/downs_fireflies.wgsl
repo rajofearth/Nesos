@@ -11,7 +11,7 @@
 struct FireflyUniforms {
     params: vec4<f32>,          // x = visibility, y = time, z = sun_elevation, w = rain_intensity
     pos_pulse: array<vec4<f32>, 64>,
-    style: array<vec4<f32>, 64>, // x = base_radius, y = hue_tint, z = shimmer_phase, w = reserved
+    style: array<vec4<f32>, 64>, // x = base_radius, y = hue_tint, z = phase, w = emergence
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> u: FireflyUniforms;
@@ -19,7 +19,7 @@ struct FireflyUniforms {
 struct FireflyOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) info: vec4<f32>, // x = pulse, y = hue_tint, z = dist, w = visibility
+    @location(1) info: vec4<f32>, // x = pulse, y = hue_tint, z = dist, w = pulse slope
 }
 
 fn cull_vert() -> FireflyOut {
@@ -40,7 +40,7 @@ fn vertex(v: Vertex) -> FireflyOut {
     let idx = clamp(u32(round(v.color.x)), 0u, 63u);
     let pp = u.pos_pulse[idx];
     let pulse = pp.w;
-    if pulse <= 0.03 {
+    if pulse <= 0.012 {
         return cull_vert();
     }
 
@@ -65,7 +65,9 @@ fn vertex(v: Vertex) -> FireflyOut {
     // Compact glowing core with subtle distance compensation so valley fireflies stay crisp
     // and catch HDR Bloom cleanly without oversized billboards.
     let base_r = st.x;
-    let pulse_scale = 0.62 + 0.56 * clamp(pulse, 0.0, 1.0);
+    // Newly emerging adults have a small, dim lantern. The answer fades
+    // smoothly down to a pinprick between flashes.
+    let pulse_scale = (0.44 + 0.74 * sqrt(pulse)) * st.w;
     let dist_pad = clamp(dist * 0.00145, 0.0, 0.095);
     let radius = (base_r + dist_pad) * pulse_scale;
 
@@ -74,7 +76,7 @@ fn vertex(v: Vertex) -> FireflyOut {
     var out: FireflyOut;
     out.clip_position = position_world_to_clip(world_pos);
     out.uv = v.uv;
-    out.info = vec4<f32>(pulse, st.y, dist, vis);
+    out.info = vec4<f32>(pulse, st.y, dist, sin(st.z));
     return out;
 }
 
@@ -100,7 +102,8 @@ fn fragment(in: FireflyOut) -> @location(0) vec4<f32> {
     let core_t = exp(-r2 * 3.8);
     let rim_glow = 0.68 + 0.32 * (1.0 - r2);
     let dist_fade = 1.0 - smoothstep(95.0, 160.0, dist);
-    let hdr_gain = (2.1 + 7.2 * pulse) * dist_fade;
+    let afterglow = max(in.info.w, 0.0) * 0.42;
+    let hdr_gain = (1.05 + 8.25 * pulse + afterglow) * dist_fade;
 
     let col = mix(body_col * rim_glow, hot_core, core_t * 0.52) * hdr_gain;
     return vec4<f32>(col, 1.0);
