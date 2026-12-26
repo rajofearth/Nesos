@@ -3,7 +3,9 @@
 //! wide meandering river, reflective rain puddles, pre-baked local height/clump field,
 //! 6-species GPU-instanced opaque meadow flora, and live 2D spatial wind simulation.
 
+pub mod audio;
 pub mod field;
+pub mod fireflies;
 pub mod grass;
 pub mod river_life;
 pub mod understory;

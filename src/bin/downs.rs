@@ -67,6 +67,8 @@ fn main() {
             downs::river_life::RiverLifePlugin,
             downs::weather::WeatherPlugin,
             downs::wildlife::WildlifePlugin,
+            downs::audio::AudioPlugin,
+            downs::fireflies::FirefliesPlugin,
         ))
         .add_systems(
             Startup,
