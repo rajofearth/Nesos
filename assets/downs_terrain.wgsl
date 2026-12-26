@@ -98,6 +98,120 @@ fn terrain_normal(p: vec2<f32>, eps: f32) -> vec3<f32> {
     return normalize(vec3<f32>(hl - hr, 2.0 * eps, hd - hu));
 }
 
+struct FieldPatch {
+    albedo: vec3<f32>,
+    hedge: f32,
+    edge_dir: vec2<f32>,
+    hedge_shadow: f32,
+}
+
+// Organic domain-warped Voronoi countryside closes: muted pasture vs golden hay/arable strips,
+// faint chalky headlands, and bumpy dark bushy hedgerows framing hillside fields.
+fn eval_countryside_patchwork(xz: vec2<f32>, sun_xz: vec2<f32>, arable: f32) -> FieldPatch {
+    let rot = vec2<f32>(xz.x * 0.85 - xz.y * 0.52, xz.x * 0.52 + xz.y * 0.85);
+    let warp = vec2<f32>(
+        snoise(xz * 0.0029 + vec2<f32>(4.7, -9.1)),
+        snoise(xz * 0.0029 + vec2<f32>(-13.2, 6.4)),
+    ) * 36.0;
+    let wp = rot + warp;
+    let gp = wp * vec2<f32>(0.0082, 0.0060);
+    let cell = floor(gp);
+    let frac_p = fract(gp);
+
+    var d1 = 8.0;
+    var d2 = 8.0;
+    var v1 = vec2<f32>(0.0);
+    var v2 = vec2<f32>(0.0);
+    var id1 = vec2<f32>(0.0);
+    var id2 = vec2<f32>(0.0);
+
+    for (var j: i32 = -1; j <= 1; j = j + 1) {
+        for (var i: i32 = -1; i <= 1; i = i + 1) {
+            let nb = vec2<f32>(f32(i), f32(j));
+            let c = cell + nb;
+            let jitter = vec2<f32>(hash21(c + vec2<f32>(1.7, 9.2)), hash21(c + vec2<f32>(8.3, 2.8)));
+            let diff = nb + (0.16 + 0.68 * jitter) - frac_p;
+            let d = dot(diff, diff);
+            if d < d1 {
+                d2 = d1;
+                v2 = v1;
+                id2 = id1;
+                d1 = d;
+                v1 = diff;
+                id1 = c;
+            } else if d < d2 {
+                d2 = d;
+                v2 = diff;
+                id2 = c;
+            }
+        }
+    }
+
+    let delta = v2 - v1;
+    let delta_len = max(length(delta), 0.001);
+    let edge_n = delta / delta_len;
+    let edge_d = dot(0.5 * (v1 + v2), edge_n);
+    // Rotate Voronoi edge normal back to world XZ for sun-aligned hedgerow lighting & cast shadow.
+    let edge_world = normalize(vec2<f32>(edge_n.x * 0.85 + edge_n.y * 0.52, -edge_n.x * 0.52 + edge_n.y * 0.85));
+
+    let cid = hash21(id1 + vec2<f32>(5.1, 13.7));
+    let cid2 = hash21(id1 + vec2<f32>(19.4, 3.3));
+    let e_pair = min(id1, id2) * 1.13 + max(id1, id2) * 2.41;
+    let edge_id = hash21(e_pair + vec2<f32>(7.7, -4.3));
+
+    // Per-parcel furrow orientation for subtle mowed hay / ploughed strip grain.
+    let ang = cid2 * 3.14159;
+    let strip_dir = vec2<f32>(cos(ang), sin(ang));
+    let furrow = 0.5 + 0.5 * sin(dot(wp, strip_dir) * 0.36 + snoise(xz * 0.015) * 0.9);
+    let tone_var = 0.90 + 0.20 * snoise(xz * 0.011 + vec2<f32>(-3.4, 6.2));
+
+    var col: vec3<f32>;
+    if cid < 0.30 {
+        // Grazed deep green pasture
+        col = mix(vec3<f32>(0.088, 0.138, 0.045), vec3<f32>(0.118, 0.164, 0.054), furrow * 0.55);
+    } else if cid < 0.54 {
+        // Warm upland meadow grass
+        col = mix(vec3<f32>(0.145, 0.184, 0.064), vec3<f32>(0.184, 0.206, 0.075), furrow * 0.65);
+    } else if cid < 0.78 {
+        // Golden hay / ripening wheat strip
+        col = mix(vec3<f32>(0.228, 0.198, 0.088), vec3<f32>(0.278, 0.232, 0.104), furrow * 0.82);
+    } else if cid < 0.90 {
+        // Harvested pale straw / dry stubble
+        col = mix(vec3<f32>(0.252, 0.218, 0.114), vec3<f32>(0.296, 0.252, 0.132), furrow * 0.72);
+    } else {
+        // Fallow tilled loam & clover
+        col = mix(vec3<f32>(0.135, 0.116, 0.074), vec3<f32>(0.168, 0.145, 0.088), furrow * 0.60);
+    }
+    col *= tone_var;
+
+    // Faint chalky/dirt headland & farm track bordering selected parcels.
+    let track_band = 1.0 - smoothstep(0.012, 0.052, abs(edge_d - 0.032));
+    let track_gate = smoothstep(0.35, 0.46, edge_id) * (1.0 - smoothstep(0.84, 0.92, edge_id));
+    let track_t = track_band * track_gate * arable * 0.58;
+    col = mix(col, vec3<f32>(0.265, 0.238, 0.172) * tone_var, track_t);
+
+    // Bumpy dark bushy hedgerow bands framing ~74% of field borders.
+    let bush_coarse = snoise(xz * 0.072 + vec2<f32>(3.1, -5.7));
+    let bush_fine = snoise(xz * 0.195 + vec2<f32>(-9.2, 4.4));
+    let hedge_w = 0.028 + 0.013 * bush_coarse + 0.006 * bush_fine;
+    let hedge_gate = (1.0 - smoothstep(0.72, 0.78, edge_id)) * smoothstep(-0.68, -0.26, bush_coarse);
+    let hedge_t = (1.0 - smoothstep(hedge_w * 0.45, hedge_w * 1.15, edge_d)) * hedge_gate * arable;
+    let hedge_col = mix(vec3<f32>(0.022, 0.042, 0.016), vec3<f32>(0.052, 0.082, 0.027), 0.5 + 0.5 * bush_fine);
+    col = mix(col, hedge_col, hedge_t * 0.95);
+
+    // Subtle cast shadow on the lee side of the hedgerow away from the sun.
+    let lee = clamp(dot(edge_world, sun_xz), 0.0, 1.0);
+    let shadow_strip = (1.0 - smoothstep(hedge_w * 0.65, hedge_w * 2.25, edge_d)) * (1.0 - hedge_t) * hedge_gate * arable;
+    let hedge_shadow = 1.0 - 0.42 * shadow_strip * lee;
+
+    var res: FieldPatch;
+    res.albedo = col;
+    res.hedge = hedge_t;
+    res.edge_dir = edge_world;
+    res.hedge_shadow = hedge_shadow;
+    return res;
+}
+
 fn sky_irradiance(n: vec3<f32>, dusk: f32) -> vec3<f32> {
     let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
         + vec3<f32>(0.067170, 0.088842, 0.120590) * n.x
@@ -181,18 +295,29 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var meadow_col = mix(olive_turf, warm_pasture, smoothstep(0.14, 0.78, turf_macro.g * 1.45 + 0.28 * macro_n));
     meadow_col = mix(meadow_col, golden_hay, dry_patch * 0.44);
 
-    // Subtle distant farmland/pasture patchwork + scattered dark turf clumps + pale chalky scars on slopes (EnglandRPG #3 & KCD2 #1!)
-    let far_t = smoothstep(65.0, 240.0, dist);
+    // KCD2-style distant farmland/pasture patchwork + dark bushy hedgerow bands + exposed dry chalk banks
+    let far_t = smoothstep(48.0, 145.0, dist);
     let far_grain = textureSample(litter_tex, linear_sampler, rot_xz * 0.017).rgb;
-    let field_cell = snoise(rot_xz * 0.0055 + vec2<f32>(2.1, -3.7));
-    let strip_mow = 0.5 + 0.5 * sin(rot_xz.x * 0.032 + snoise(p.xz * 0.006) * 1.6);
-    let far_field = mix(vec3<f32>(0.088, 0.122, 0.045), vec3<f32>(0.245, 0.215, 0.105), smoothstep(-0.25, 0.55, field_cell) * (0.65 + 0.35 * strip_mow));
-    meadow_col = mix(meadow_col, far_field, far_t * 0.58);
+    var hedge_shadow = 1.0;
+    if far_t > 0.01 {
+        // Keep riverbanks and steep bluffs natural meadow/bank; place patchwork closes on rolling upland slopes.
+        let arable = smoothstep(2.2, 5.2, p.y) * (1.0 - smoothstep(0.14, 0.25, slope));
+        let sun_xz = normalize(sun_dir.xz + vec2<f32>(0.0001));
+        let fp = eval_countryside_patchwork(p.xz, sun_xz, arable);
+        let patch_blend = far_t * (0.34 + 0.58 * arable);
+        meadow_col = mix(meadow_col, fp.albedo, patch_blend);
+        // Sculpt subtle 3D bush rounding along hedgerow edges so distant hedges catch light & shade.
+        let bush_tilt = fp.hedge * far_t * 0.48;
+        N = normalize(N + vec3<f32>(fp.edge_dir.x, 0.0, fp.edge_dir.y) * bush_tilt);
+        hedge_shadow = mix(1.0, fp.hedge_shadow, far_t);
+    }
 
-    // Exposed chalky-limestone loam on steeper hill faces (exact EnglandRPG #3 chalk downs signature!)
-    let chalk_scar = smoothstep(0.11, 0.27, slope + 0.06 * far_grain.r) * (0.45 + 0.55 * upland_t);
-    let chalk_col = vec3<f32>(0.34, 0.31, 0.24) * (0.76 + 0.44 * far_grain.r);
-    meadow_col = mix(meadow_col, chalk_col, chalk_scar * 0.62);
+    // Exposed dry chalky-limestone & earth banks on steeper hill faces (EnglandRPG #3 & KCD2 dry cuts!)
+    let bank_strata = 0.5 + 0.5 * snoise(p.xz * 0.045 + vec2<f32>(p.y * 0.22, -p.y * 0.14));
+    let chalk_scar = smoothstep(0.10, 0.25, slope + 0.055 * far_grain.r + 0.025 * bank_strata) * (0.48 + 0.52 * upland_t);
+    let dry_earth = vec3<f32>(0.215, 0.185, 0.128);
+    let chalk_col = mix(dry_earth, vec3<f32>(0.34, 0.31, 0.24), smoothstep(0.28, 0.78, bank_strata)) * (0.76 + 0.44 * far_grain.r);
+    meadow_col = mix(meadow_col, chalk_col, chalk_scar * 0.68);
 
     // Scattered darker scrub/clump speckles across distant hills (breaks up smooth green plastic completely!)
     let clump_here = textureSample(clump_tex, linear_sampler, p.xz / 14.0);
@@ -270,7 +395,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 * mix(1.0, micro_tuft_ao, grass_zone)
                 * mix(vec3<f32>(1.0), vec3<f32>(0.58, 0.68, 0.78), woods_s.b);
 
-    var color = albedo * (ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * tuft_shadow * ndl);
+    var color = albedo * (ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * tuft_shadow * hedge_shadow * ndl);
 
     if wet_total > 0.02 {
         let R = reflect(-V, N);

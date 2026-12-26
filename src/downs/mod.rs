@@ -5,7 +5,10 @@
 
 pub mod field;
 pub mod grass;
+pub mod river_life;
 pub mod understory;
+pub mod weather;
+pub mod wildlife;
 pub mod wind;
 pub mod woods;
 
@@ -214,6 +217,12 @@ pub struct DownsWaterMat {
     pub pebbles: Handle<Image>,
     #[texture(6)]
     pub woods: Handle<Image>,
+    #[uniform(7)]
+    pub ripple_info: Vec4,
+    #[texture(8)]
+    pub ripples: Handle<Image>,
+    #[uniform(9)]
+    pub boulders: [Vec4; river_life::MAX_WATER_BOULDERS],
 }
 impl Material for DownsWaterMat {
     fn vertex_shader() -> ShaderRef {
@@ -500,6 +509,7 @@ pub fn setup(
             intensity: 0.042,
             ..bevy::post_process::bloom::Bloom::NATURAL
         },
+        bevy::render::view::NoIndirectDrawing,
         Msaa::Off,
         Projection::Perspective(PerspectiveProjection {
             fov: 62.0f32.to_radians(),
@@ -560,7 +570,7 @@ pub fn setup(
         NotShadowCaster,
     ));
 
-    // Wide refracting pebble river (1 opaque depth-buffered draw call)
+    // Wide refracting pebble river (1 zero-copy premultiplied draw call so submerged boulders, weeds & fish shine through)
     commands.spawn((
         Name::new("Wide River"),
         Mesh3d(meshes.add(build_unit_grid(88))),
@@ -572,6 +582,9 @@ pub fn setup(
             clouds: clouds.clone(),
             pebbles,
             woods: default(),
+            ripple_info: Vec4::ZERO,
+            ripples: default(),
+            boulders: [Vec4::ZERO; river_life::MAX_WATER_BOULDERS],
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -642,6 +655,7 @@ pub fn control(
     mut state: ResMut<SceneState>,
     woods: Res<woods::Woods>,
     mut wind_field: ResMut<wind::WindField>,
+    weather: Res<weather::WeatherState>,
     mut cam: Single<&mut Transform, With<DownsCamera>>,
     mut sky_follow: Query<&mut Transform, (With<FollowSky>, Without<DownsCamera>)>,
     mut hud: Single<&mut Text, With<HudText>>,
@@ -766,27 +780,34 @@ pub fn control(
                 "VSync"
             };
             format!(
-                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nWind [G]: {}   Sun [T]   VSync [V]   Views [1-5]\nXYZ {:.0}, {:.1}, {:.0}",
+                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nWind [G]: {}   Weather [R]: {}   Sun [T]   VSync [V]   Views [1-5]\nXYZ {:.0}, {:.1}, {:.0}",
                 state.fps,
                 1000.0 / state.fps.max(1.0),
                 win.physical_width(),
                 win.physical_height(),
                 wind_field.preset_name(),
+                weather.label(),
                 cam.translation.x,
                 cam.translation.y,
                 cam.translation.z,
             )
         } else {
-            format!("{:.0} FPS  |  {}", state.fps, wind_field.preset_name())
+            format!(
+                "{:.0} FPS  |  {}  |  {}",
+                state.fps,
+                wind_field.preset_name(),
+                weather.label()
+            )
         };
 
         if state.smoke {
             println!(
-                "sample={} fps={:.1} ms={:.1} wind={}",
+                "sample={} fps={:.1} ms={:.1} wind={} weather={}",
                 state.samples,
                 state.fps,
                 1000.0 / state.fps.max(1.0),
-                wind_field.preset_name()
+                wind_field.preset_name(),
+                weather.label()
             );
             let out_name = std::env::args()
                 .skip_while(|a| a != "--out")
@@ -809,7 +830,8 @@ pub fn sync_materials(
     state: Res<SceneState>,
     wind_field: Res<wind::WindField>,
     local_field: Res<field::LocalField>,
-    cam: Single<&Transform, With<DownsCamera>>,
+    weather: Res<weather::WeatherState>,
+    mut cam: Single<(&Transform, &mut ColorGrading), With<DownsCamera>>,
     mut terrain_mats: ResMut<Assets<DownsTerrainMat>>,
     mut mountain_mats: ResMut<Assets<DownsMountainsMat>>,
     mut water_mats: ResMut<Assets<DownsWaterMat>>,
@@ -817,7 +839,7 @@ pub fn sync_materials(
     mut grass_rings: Query<&mut grass::GrassRing>,
     mut canopy: ResMut<Assets<woods::Canopy>>,
 ) {
-    let day = 1.0f32;
+    let day = weather.day_factor();
     let sun_dir = if state.golden_hour {
         Vec3::new(0.64, 0.165, -0.75).normalize()
     } else {
@@ -825,10 +847,17 @@ pub fn sync_materials(
     };
     let lighting = sun_dir.extend(day);
 
-    let cover = 0.47 + 0.06 * (wind_field.time * 0.025).sin();
-    let sky_state = Vec4::new(state.drift.x, state.drift.y, cover, wind_field.strength);
+    let base_cover = 0.47 + 0.06 * (wind_field.time * 0.025).sin();
+    let cover = weather.cloud_cover(base_cover);
+    let wind_strength = wind_field.strength * weather.wind_boost();
+    let sky_state = Vec4::new(state.drift.x, state.drift.y, cover, wind_strength);
 
-    let pos_xz = cam.translation.xz();
+    let (cam_tf, ref mut grading) = *cam;
+    grading.global.exposure = weather.exposure_offset();
+    grading.global.post_saturation = weather.post_saturation();
+    grading.midtones.contrast = weather.midtones_contrast();
+
+    let pos_xz = cam_tf.translation.xz();
     let snapped = (pos_xz / 2.0).floor() * 2.0;
     let focus_terrain = Vec4::new(snapped.x, wind_field.time, snapped.y, 0.0);
     let focus_wind = Vec4::new(

@@ -132,15 +132,58 @@ fn build_fescue_mid_mesh() -> Mesh {
     build_ribbon_tuft(&[(2, 0.0, 0.0), (2, 1.0, 2.0)])
 }
 
-/// Species 2: Broadleaf Meadow Herb Rosette (Dock / Plantain / Sorrel) —
-/// 5 broad ovate leaves radiating outward close to the ground (2 segments each = 15 tris).
+/// Species 2: Broadleaf Meadow Clover Mats & Compact Ground Rosettes —
+/// 5 rounded-tip 2-quad ovate/obovate leaves (20 tris, 30 verts) morphing between
+/// 3-leaf clover clusters (+2 companion leaflets) and compact broadleaf rosettes hugging the soil.
 fn build_herb_rosette_mesh() -> Mesh {
+    let mut pos = Vec::new();
+    let mut extra = Vec::new();
+    let mut idx = Vec::new();
+
+    for &(strand_id, part_id) in &[
+        (0.0f32, 0.0f32),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        (3.0, 1.0),
+        (4.0, 1.0),
+    ] {
+        let base = pos.len() as u32;
+        for t in [0.0f32, 0.52, 0.96] {
+            pos.push([-1.0, t, strand_id]);
+            extra.push([-1.0, t, strand_id, part_id]);
+            pos.push([1.0, t, strand_id]);
+            extra.push([1.0, t, strand_id, part_id]);
+        }
+        for s in 0..2u32 {
+            let a = base + s * 2;
+            idx.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+        }
+    }
+    finish_mesh(pos, extra, idx)
+}
+
+/// Species 6: Short Dense Ground-Hugging Under-Grass Carpet —
+/// 5 wide splayed 1-segment blades (5 tris, 15 verts): 3 low sprawling turf shoots (part_id=1)
+/// + 2 short fine young shoots (part_id=0) filling bare soil gaps underneath tall fescue.
+fn build_undergrass_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (2, 0.0, 1.0),
-        (2, 1.0, 1.0),
-        (2, 2.0, 1.0),
-        (2, 3.0, 1.0),
-        (2, 4.0, 1.0),
+        (1, 0.0, 1.0),
+        (1, 1.0, 1.0),
+        (1, 2.0, 1.0),
+        (1, 3.0, 0.0),
+        (1, 4.0, 0.0),
+    ])
+}
+
+/// Species 8: Damp-Ground Broad Sedge & Reddish Meadow Sorrel Tuft —
+/// 4 wide arching 1-segment sedge blades (part_id=0) + 1 emergent 2-segment sorrel plume (part_id=2) = 7 tris.
+fn build_sedge_tuft_mesh() -> Mesh {
+    build_ribbon_tuft(&[
+        (1, 0.0, 0.0),
+        (1, 1.0, 0.0),
+        (1, 2.0, 0.0),
+        (1, 3.0, 0.0),
+        (2, 4.0, 2.0),
     ])
 }
 
@@ -209,29 +252,55 @@ fn build_oat_panicle_mesh() -> Mesh {
 }
 
 /// Species 4: Ecological-Drift Wildflower Cluster (normalized unit height ~1.0).
-/// 2 stems + 2 open 5-petal star blossom cups with raised pollen centers (30 tris!).
+/// 2 varied-height stems + 2 basal leaves + 2 attached 5-petal blossoms with domed centers (34 tris).
+/// Every petal shares the exact `head` anchor of its stem so petals never detach or float.
 fn build_flower_cluster_mesh() -> Mesh {
     let mut pos = Vec::new();
     let mut extra = Vec::new();
     let mut idx = Vec::new();
 
-    for (ox, oz, h, tilt_ang) in [(0.0f32, 0.0f32, 1.0f32, 0.4f32), (0.16, 0.09, 0.80, 2.6)] {
+    for (k, la) in [0.9f32, 3.9f32].into_iter().enumerate() {
+        let dir = Vec3::new(la.cos(), 0.0, la.sin());
+        let side = Vec3::new(-dir.z, 0.0, dir.x);
+        let root = Vec3::new(0.0, -0.02, 0.0);
+        let mid = dir * 0.11 + Vec3::Y * 0.09;
+        let tip = dir * 0.21 + Vec3::Y * 0.10;
+        let b0 = pos.len() as u32;
+        for (pt, u, tv) in [
+            (root, 0.0f32, 0.0f32),
+            (mid - side * 0.036, -1.0, 0.12),
+            (mid + side * 0.036, 1.0, 0.12),
+            (tip, 0.0, 0.18),
+        ] {
+            pos.push(pt.to_array());
+            extra.push([u, tv, k as f32, 1.0]);
+        }
+        idx.extend([b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2]);
+    }
+
+    for (si, (ox, oz, h, tilt_ang)) in [
+        (0.0f32, 0.0f32, 1.0f32, 0.35f32),
+        (0.16, 0.10, 0.76, 2.65),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let dir = Vec3::new(tilt_ang.cos(), 0.0, tilt_ang.sin());
         let side = Vec3::new(-dir.z, 0.0, dir.x);
-        let root = Vec3::new(ox, 0.0, oz);
-        let head = root + Vec3::Y * h + dir * (0.14 * h);
+        let root = Vec3::new(ox, -0.025, oz);
+        let head = root + Vec3::Y * (h + 0.025) + dir * (0.14 * h);
 
-        let stem = [(root, side * 0.011, 0.0), (head, side * 0.007, 1.0)];
+        let stem = [(root, side * 0.011, 0.0), (head, side * 0.0065, h)];
         push_strip(&mut pos, &mut extra, &mut idx, &stem, 0.0);
 
-        let petal_len = 0.095 * (0.8 + 0.25 * h);
-        let petal_w = 0.036 * (0.8 + 0.25 * h);
+        let petal_len = 0.104 * (0.80 + 0.24 * h);
+        let petal_w = 0.038 * (0.80 + 0.24 * h);
         for p in 0..5 {
             let pa = tilt_ang + p as f32 * (TAU / 5.0);
             let pd = Vec3::new(pa.cos(), 0.0, pa.sin());
             let ps = Vec3::new(-pd.z, 0.0, pd.x);
-            let p_mid = head + pd * (petal_len * 0.55) + Vec3::Y * (petal_len * 0.16);
-            let p_tip = head + pd * petal_len + Vec3::Y * (petal_len * 0.04);
+            let p_mid = head + pd * (petal_len * 0.56) + Vec3::Y * (petal_len * 0.18);
+            let p_tip = head + pd * petal_len + Vec3::Y * (petal_len * 0.05);
             let b0 = pos.len() as u32;
             for (pt, u) in [
                 (head, 0.0),
@@ -240,24 +309,85 @@ fn build_flower_cluster_mesh() -> Mesh {
                 (p_tip, 0.0),
             ] {
                 pos.push(pt.to_array());
-                extra.push([u, 1.0, p as f32, 2.0]);
+                extra.push([u, h, si as f32, 2.0]);
             }
             idx.extend([b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2]);
         }
 
         let cr = petal_len * 0.30;
-        let c_top = head + Vec3::Y * (cr * 0.95);
+        let c_top = head + Vec3::Y * (cr * 0.92);
         let b0 = pos.len() as u32;
         pos.push(c_top.to_array());
-        extra.push([0.0, 1.0, 0.0, 3.0]);
-        for s in 0..4 {
-            let a = s as f32 * (TAU / 4.0);
+        extra.push([0.0, h, si as f32, 3.0]);
+        for s in 0..3 {
+            let a = tilt_ang + s as f32 * (TAU / 3.0);
+            let rim = head + Vec3::new(a.cos() * cr, cr * 0.20, a.sin() * cr);
+            pos.push(rim.to_array());
+            extra.push([0.0, h, si as f32, 3.0]);
+        }
+        for s in 0..3u32 {
+            idx.extend([b0, b0 + 1 + s, b0 + 1 + ((s + 1) % 3)]);
+        }
+    }
+    finish_mesh(pos, extra, idx)
+}
+
+/// Species 7: Low Ground-Hugging Meadow Blooms (Lawn Daisies, Clover Flowers, Buttercups & Speedwell).
+/// 2 short stems + 2 low 4-petal miniature blossom cups with domed centers (26 tris).
+fn build_ground_bloom_mesh() -> Mesh {
+    let mut pos = Vec::new();
+    let mut extra = Vec::new();
+    let mut idx = Vec::new();
+
+    for (si, (ox, oz, h, tilt_ang)) in [
+        (0.0f32, 0.0f32, 1.0f32, 0.5f32),
+        (0.24, 0.14, 0.74, 3.1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = Vec3::new(tilt_ang.cos(), 0.0, tilt_ang.sin());
+        let side = Vec3::new(-dir.z, 0.0, dir.x);
+        let root = Vec3::new(ox, -0.04, oz);
+        let head = root + Vec3::Y * (h + 0.04) + dir * (0.16 * h);
+
+        let stem = [(root, side * 0.022, 0.0), (head, side * 0.014, h)];
+        push_strip(&mut pos, &mut extra, &mut idx, &stem, 0.0);
+
+        let petal_len = 0.21 * (0.82 + 0.22 * h);
+        let petal_w = 0.088 * (0.82 + 0.22 * h);
+        for p in 0..4 {
+            let pa = tilt_ang + p as f32 * (TAU / 4.0);
+            let pd = Vec3::new(pa.cos(), 0.0, pa.sin());
+            let ps = Vec3::new(-pd.z, 0.0, pd.x);
+            let p_mid = head + pd * (petal_len * 0.54) + Vec3::Y * (petal_len * 0.18);
+            let p_tip = head + pd * petal_len + Vec3::Y * (petal_len * 0.06);
+            let b0 = pos.len() as u32;
+            for (pt, u) in [
+                (head, 0.0),
+                (p_mid - ps * petal_w, -1.0),
+                (p_mid + ps * petal_w, 1.0),
+                (p_tip, 0.0),
+            ] {
+                pos.push(pt.to_array());
+                extra.push([u, h, si as f32, 2.0]);
+            }
+            idx.extend([b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2]);
+        }
+
+        let cr = petal_len * 0.34;
+        let c_top = head + Vec3::Y * (cr * 0.90);
+        let b0 = pos.len() as u32;
+        pos.push(c_top.to_array());
+        extra.push([0.0, h, si as f32, 3.0]);
+        for s in 0..3 {
+            let a = tilt_ang + s as f32 * (TAU / 3.0);
             let rim = head + Vec3::new(a.cos() * cr, cr * 0.22, a.sin() * cr);
             pos.push(rim.to_array());
-            extra.push([0.0, 1.0, 0.0, 3.0]);
+            extra.push([0.0, h, si as f32, 3.0]);
         }
-        for s in 0..4u32 {
-            idx.extend([b0, b0 + 1 + s, b0 + 1 + ((s + 1) % 4)]);
+        for s in 0..3u32 {
+            idx.extend([b0, b0 + 1 + s, b0 + 1 + ((s + 1) % 3)]);
         }
     }
     finish_mesh(pos, extra, idx)
@@ -344,16 +474,35 @@ impl Plugin for DownsGrassPlugin {
 #[derive(Resource)]
 struct DownsGrassPipeline {
     shader: Handle<Shader>,
+    flora_shader: Handle<Shader>,
     mesh_pipeline: MeshPipeline,
     grass_layout: BindGroupLayout,
     sampler: Sampler,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GrassPipelineKey {
+    mesh_key: MeshPipelineKey,
+    shader_kind: u8, // 0 = downs_grass.wgsl, 1 = downs_flora.wgsl::vs_undergrass, 2 = downs_flora.wgsl::vs_flora
+}
+
+fn shader_kind_for_mode(mode: f32) -> u8 {
+    if mode > 5.5 && mode < 6.5 {
+        1
+    } else if (mode > 1.5 && mode < 2.5) || (mode > 3.5 && mode < 4.5) || mode > 6.5 {
+        2
+    } else {
+        0
+    }
 }
 
 impl FromWorld for DownsGrassPipeline {
     fn from_world(world: &mut World) -> Self {
         let render_device = world.resource::<RenderDevice>();
         let mesh_pipeline = world.resource::<MeshPipeline>().clone();
-        let shader = world.resource::<AssetServer>().load("downs_grass.wgsl");
+        let asset_server = world.resource::<AssetServer>();
+        let shader = asset_server.load("downs_grass.wgsl");
+        let flora_shader = asset_server.load("downs_flora.wgsl");
 
         let grass_layout = render_device.create_bind_group_layout(
             "downs_grass_bind_group_layout",
@@ -412,6 +561,7 @@ impl FromWorld for DownsGrassPipeline {
 
         Self {
             shader,
+            flora_shader,
             mesh_pipeline,
             grass_layout,
             sampler,
@@ -420,17 +570,31 @@ impl FromWorld for DownsGrassPipeline {
 }
 
 impl SpecializedMeshPipeline for DownsGrassPipeline {
-    type Key = MeshPipelineKey;
+    type Key = GrassPipelineKey;
 
     fn specialize(
         &self,
         key: Self::Key,
         layout: &MeshVertexBufferLayoutRef,
     ) -> Result<RenderPipelineDescriptor, SpecializedMeshPipelineError> {
-        let mut desc = self.mesh_pipeline.specialize(key, layout)?;
-        desc.label = Some("downs_grass_instanced_pipeline".into());
+        let mut desc = self.mesh_pipeline.specialize(key.mesh_key, layout)?;
+        desc.label = Some(match key.shader_kind {
+            1 => "downs_undergrass_instanced_pipeline".into(),
+            2 => "downs_flora_instanced_pipeline".into(),
+            _ => "downs_grass_instanced_pipeline".into(),
+        });
         desc.layout.push(self.grass_layout.clone());
-        desc.vertex.shader = self.shader.clone();
+        let shader = if key.shader_kind == 0 {
+            self.shader.clone()
+        } else {
+            self.flora_shader.clone()
+        };
+        desc.vertex.shader = shader.clone();
+        desc.vertex.entry_point = Some(match key.shader_kind {
+            1 => "vs_undergrass".into(),
+            2 => "vs_flora".into(),
+            _ => "vertex".into(),
+        });
         desc.vertex.buffers = vec![layout.0.get_layout(&[
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_COLOR.at_shader_location(1),
@@ -445,7 +609,7 @@ impl SpecializedMeshPipeline for DownsGrassPipeline {
             }],
         });
         if let Some(frag) = desc.fragment.as_mut() {
-            frag.shader = self.shader.clone();
+            frag.shader = shader;
         }
         desc.primitive.cull_mode = None;
         Ok(desc)
@@ -464,14 +628,13 @@ struct VisibleCells {
     projection: Vec2,
 }
 
-fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring: Vec4, mode: f32) {
+fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring: Vec4, style: Vec4) {
     let [side, spacing, inner, outer] = ring.to_array();
+    let mode = style.z;
+    let fade_span = style.w;
     let dir = (forward.xz() + Vec2::new(1e-5, 0.)).normalize_or_zero();
-    let shifted = if inner < 0.5 && mode < 0.5 {
-        0.
-    } else {
-        outer * 0.42
-    };
+    let centered = inner < 0.5 && (mode < 0.5 || (mode > 5.5 && mode < 7.5));
+    let shifted = if centered { 0. } else { outer * 0.42 };
     let origin = ((eye.xz() + dir * shifted) / spacing).floor() - side * 0.5;
 
     // Only cull cells entirely outside the WGSL distance and view tests.
@@ -495,6 +658,9 @@ fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring
     } else {
         max2
     };
+    let is_undergrass = mode > 5.5 && mode < 6.5;
+    let is_flora = (mode > 1.5 && mode < 2.5) || (mode > 3.5 && mode < 4.5) || mode > 6.5;
+
     for z in 0..side as i32 {
         let row = origin.y + z as f32;
         let dz = (row + 0.5) * spacing - eye.z;
@@ -508,6 +674,49 @@ fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring
             let front = delta.dot(dir);
             if d2 > safe2 && front < d2.sqrt() * limit - 1.2 - 2. * pad {
                 continue;
+            }
+            // CPU-side ecological patch + stochastic dither pre-culling for under-grass & flora
+            // so culled botanical cells never waste GPU vertex shader invocations!
+            if is_undergrass {
+                let cell_v = Vec2::new(col, row);
+                let dist = d2.sqrt();
+                if dist > outer - fade_span {
+                    let out_prob = 1.0 - super::smoothstep(outer - fade_span, outer, dist);
+                    let dither = super::hash21(cell_v + Vec2::new(31.7, 73.1));
+                    if dither > out_prob {
+                        continue;
+                    }
+                }
+            } else if is_flora {
+                let cell_v = Vec2::new(col, row);
+                let dist = d2.sqrt();
+                if dist > outer - fade_span {
+                    let out_prob = 1.0 - super::smoothstep(outer - fade_span, outer, dist);
+                    let dither = super::hash21(cell_v + Vec2::new(31.7, 73.1));
+                    if dither > out_prob {
+                        continue;
+                    }
+                }
+                let r2x = super::hash21(cell_v + Vec2::new(mode * 47.3, mode * 19.1));
+                let r2y = super::hash21(cell_v + Vec2::new(mode * 47.3 + 37.2, mode * 19.1 + 17.9));
+                let r3 = super::hash21(cell_v + Vec2::new(91.7 + mode * 13.0, 23.4));
+                let wxz = (cell_v + Vec2::new(0.06 + r2x * 0.88, 0.06 + r2y * 0.88)) * spacing;
+                // Natural ~6 m ecological clustering patches (zero uniform confetti!)
+                let patch = 0.5 + 0.5 * super::snoise(wxz * 0.14 + Vec2::new(mode * 5.1, -mode * 3.7));
+                let sub = 0.5 + 0.5 * super::snoise(wxz * 0.36 + Vec2::new(-7.3, 11.2));
+                let cluster = 0.68 * patch + 0.32 * sub;
+                let (thresh, max_keep) = if mode < 3.0 {
+                    (0.43f32, 0.70f32) // Clover & compact ground rosettes
+                } else if mode < 5.0 {
+                    (0.48, 0.64) // Ecological wildflower drifts
+                } else if mode < 7.5 {
+                    (0.46, 0.66) // Close ground-hugging meadow blooms
+                } else {
+                    (0.42, 0.66) // Damp-ground sedge & sorrel tufts (also gated by moisture in WGSL)
+                };
+                if cluster < thresh || r3 > (0.30 + max_keep * super::smoothstep(thresh, 0.76, cluster)) {
+                    continue;
+                }
             }
             bytes.extend_from_slice(&col.to_le_bytes());
             bytes.extend_from_slice(&row.to_le_bytes());
@@ -548,7 +757,7 @@ fn prepare_visible_cells(
                 forward,
                 projection,
                 ring.uniforms.ring,
-                ring.uniforms.style.z,
+                ring.uniforms.style,
             );
             ranges.push((id, start..scratch.len() as u32 / 8));
         }
@@ -579,6 +788,7 @@ fn prepare_visible_cells(
 struct GrassPrepared {
     _uniform_buffer: Buffer,
     bind_group: BindGroup,
+    shader_kind: u8,
 }
 
 fn prepare_grass_bind_groups(
@@ -624,6 +834,7 @@ fn prepare_grass_bind_groups(
         commands.entity(entity).insert(GrassPrepared {
             _uniform_buffer: buffer,
             bind_group,
+            shader_kind: shader_kind_for_mode(ring.uniforms.style.z),
         });
     }
 }
@@ -731,7 +942,7 @@ fn queue_grass(
     pipeline_cache: Res<PipelineCache>,
     meshes: Res<RenderAssets<RenderMesh>>,
     render_mesh_instances: Res<RenderMeshInstances>,
-    rings: Query<(Entity, &MainEntity), (With<GrassRing>, With<GrassPrepared>)>,
+    rings: Query<(Entity, &MainEntity, &GrassPrepared), With<GrassRing>>,
     mut opaque_render_phases: ResMut<ViewBinnedRenderPhases<Opaque3d>>,
     views: Query<(&ExtractedView, &Msaa)>,
 ) {
@@ -743,7 +954,7 @@ fn queue_grass(
         let msaa_key = MeshPipelineKey::from_msaa_samples(msaa.samples());
         let view_key = msaa_key | MeshPipelineKey::from_hdr(view.hdr);
 
-        for (render_entity, main_entity) in &rings {
+        for (render_entity, main_entity, prepared) in &rings {
             let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(*main_entity)
             else {
                 continue;
@@ -751,8 +962,10 @@ fn queue_grass(
             let Some(mesh) = meshes.get(mesh_instance.mesh_asset_id) else {
                 continue;
             };
-            let key =
-                view_key | MeshPipelineKey::from_primitive_topology(mesh.primitive_topology());
+            let key = GrassPipelineKey {
+                mesh_key: view_key | MeshPipelineKey::from_primitive_topology(mesh.primitive_topology()),
+                shader_kind: prepared.shader_kind,
+            };
             let Ok(pipeline_id) =
                 pipelines.specialize(&pipeline_cache, &grass_pipeline, key, &mesh.layout)
             else {
@@ -790,9 +1003,12 @@ pub fn spawn_rings(
     let close_fescue = meshes.add(build_fescue_close_mesh());
     let near_fescue = meshes.add(build_fescue_near_mesh());
     let mid_fescue = meshes.add(build_fescue_mid_mesh());
+    let undergrass_mesh = meshes.add(build_undergrass_mesh());
     let herb_mesh = meshes.add(build_herb_rosette_mesh());
     let oat_mesh = meshes.add(build_oat_panicle_mesh());
     let flower_mesh = meshes.add(build_flower_cluster_mesh());
+    let ground_bloom_mesh = meshes.add(build_ground_bloom_mesh());
+    let sedge_mesh = meshes.add(build_sedge_tuft_mesh());
     let reed_mesh = meshes.add(build_reed_cattail_mesh());
 
     let base_uniforms = GrassUniforms {
@@ -806,17 +1022,23 @@ pub fn spawn_rings(
         trail: [Vec4::ZERO; 4],
     };
 
-    // KCD2 + EnglandRPG + GEMI/bevy-grass hybrid meadow:
-    //   Close (0-12.5 m, 360 deg centered): 106x106 @ 0.235 m x 6 curved blades in tight root crowns = ~109 strands/m^2!
-    //   Near  (7.0-36 m, forward-shifted):  132x132 @ 0.39 m x 4 curved strands -> seamless KCD2 meadow wave!
-    //   Mid   (26-130 m, forward-shifted):  136x136 @ 1.38 m x 2 curved strands -> sweeping hills!
+    // Multi-layered meadow carpet:
+    //   - Tall fescue rings (Close/Near/Mid) keep their exact original density & graceful sway.
+    //   - Short Under-Grass Carpet (mode 6, 0-11.5 m, 360 deg centered): dense 0.08-0.22 m splayed shoots
+    //     filling bare-soil gaps underneath & between tall tufts with stochastic dithered handoff.
+    //   - Ecological flora layers: clover mats & broadleaf ground rosettes (mode 2), golden oats & sorrel (mode 3),
+    //     multi-species wildflower drifts (mode 4), close ground-hugging blooms (mode 7), damp sedge tufts (mode 8),
+    //     and riverside reeds/cattails (mode 5).
     for (name, mesh, grid_side, spacing, min_r, max_r, width_mul, height_mul, mode, fade_span) in [
         ("Fescue Close Carpet", close_fescue, 102u32, 0.225f32, 0.0f32, 11.5f32, 1.0f32, 1.05f32, 0.0f32, 4.8f32),
         ("Fescue Near Ring", near_fescue, 134u32, 0.37f32, 6.8f32, 36.0f32, 1.38f32, 1.07f32, 0.0f32, 10.0f32),
         ("Fescue Mid Carpet", mid_fescue, 144u32, 1.18f32, 22.0f32, 124.0f32, 2.25f32, 1.06f32, 1.0f32, 32.0f32),
-        ("Broadleaf Herb Rosettes", herb_mesh, 52u32, 0.86f32, 0.0f32, 26.0f32, 1.0f32, 1.0f32, 2.0f32, 7.0f32),
-        ("Golden Oat Panicles", oat_mesh, 86u32, 0.78f32, 0.0f32, 48.0f32, 1.0f32, 1.08f32, 3.0f32, 14.0f32),
-        ("Wildflower Drifts", flower_mesh, 72u32, 0.76f32, 0.0f32, 38.0f32, 1.0f32, 1.04f32, 4.0f32, 10.0f32),
+        ("Short Under-Grass Carpet", undergrass_mesh, 94u32, 0.20f32, 0.0f32, 9.0f32, 1.0f32, 1.0f32, 6.0f32, 3.4f32),
+        ("Clover & Broadleaf Rosettes", herb_mesh, 66u32, 0.48f32, 0.0f32, 18.0f32, 1.0f32, 1.0f32, 2.0f32, 5.5f32),
+        ("Golden Oat & Sorrel Plumes", oat_mesh, 86u32, 0.78f32, 0.0f32, 48.0f32, 1.0f32, 1.08f32, 3.0f32, 14.0f32),
+        ("Wildflower Drifts", flower_mesh, 82u32, 0.68f32, 0.0f32, 34.0f32, 1.0f32, 1.04f32, 4.0f32, 9.0f32),
+        ("Ground Meadow Blooms", ground_bloom_mesh, 48u32, 0.56f32, 0.0f32, 12.5f32, 1.0f32, 1.0f32, 7.0f32, 4.0f32),
+        ("Damp Sedge & Sorrel Tufts", sedge_mesh, 60u32, 0.78f32, 0.0f32, 28.0f32, 1.0f32, 1.0f32, 8.0f32, 8.0f32),
         ("Riverside Reeds & Cattails", reed_mesh, 74u32, 1.42f32, 0.0f32, 72.0f32, 1.0f32, 1.06f32, 5.0f32, 14.0f32),
     ] {
         let mut uniforms = base_uniforms;
@@ -846,7 +1068,14 @@ mod tests {
 
     fn visible(eye: Vec3, forward: Vec3, ring: Vec4, mode: f32) -> HashSet<IVec2> {
         let mut bytes = Vec::new();
-        collect_cells(&mut bytes, eye, forward, Vec2::new(1.04, 1.66), ring, mode);
+        collect_cells(
+            &mut bytes,
+            eye,
+            forward,
+            Vec2::new(1.04, 1.66),
+            ring,
+            Vec4::new(1.0, 1.0, mode, 3.4),
+        );
         bytes
             .chunks_exact(8)
             .map(|v| {
@@ -899,5 +1128,21 @@ mod tests {
         }
         let far = visible(eye, forward, Vec4::new(144., 1.18, 22., 124.), 1.);
         assert!(far.len() < 144 * 144 / 10);
+    }
+
+    #[test]
+    fn undergrass_carpet_stays_centered_in_lookdown() {
+        let eye = Vec3::new(-54.0, 3.2, 38.0);
+        let forward = Vec3::new(0., -0.99, -0.141).normalize();
+        let under = visible(eye, forward, Vec4::new(94., 0.20, 0., 9.0), 6.);
+        let center = (eye.xz() / 0.20).floor().as_ivec2();
+        for x in -10..=10 {
+            for z in -10..=10 {
+                assert!(under.contains(&(center + IVec2::new(x, z))));
+            }
+        }
+        assert!(under.len() < 94 * 94 * 3 / 4);
+        let horiz = visible(eye, Vec3::NEG_Z, Vec4::new(94., 0.20, 0., 9.0), 6.);
+        assert!(horiz.len() < 94 * 94 / 2);
     }
 }

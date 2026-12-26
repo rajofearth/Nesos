@@ -1,4 +1,4 @@
-//! Three Poly Haven CC0 trees. The near meshes and far views share a root and crown shape.
+//! Four woodland trees (three Poly Haven CC0 oaks + Silver Birch). Near meshes and far views share root and crown shape.
 use super::*;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -12,6 +12,8 @@ pub struct Canopy {
     atlas: Handle<Image>,
     #[texture(5)]
     bark: Handle<Image>,
+    #[texture(6)]
+    birch_bark: Handle<Image>,
     #[texture(4)]
     clouds: Handle<Image>,
 }
@@ -57,8 +59,8 @@ impl Tree {
 
     fn species(mut self, kind: usize) -> Self {
         self.kind = kind;
-        // The larger forked canopies need less horizontal scaling.
-        self.breadth *= [1., 0.91, 0.9][kind];
+        // Larger forked canopies and slender birches need less horizontal scaling.
+        self.breadth *= [1., 0.91, 0.9, 0.86][kind];
         self
     }
 }
@@ -93,61 +95,82 @@ fn stands(origin: Vec2) -> Vec<Tree> {
                 continue;
             }
             let size = (1.15 + 1.75 * r(7.) + 0.65 * grove) * (1. - 0.26 * riparian);
-            // Keep broad low trees in pockets along the river and more
-            // upright specimens in exposed stands, with some local mixing.
+            // Cluster Silver Birch (kind 3) naturally along lighter slopes, woodland edges,
+            // and riverbanks while keeping gnarled oak stands (kinds 0..=2) intact.
+            let birch_patch = snoise(p * 0.014 + Vec2::new(-8.3, 5.2));
+            let birch_edge = 1. - smoothstep(0.16, 0.48, grove);
+            let birch_slope = smoothstep(4.5, 17., h);
+            let birch_chance = smoothstep(
+                -0.06,
+                0.48,
+                birch_patch + 0.34 * riparian + 0.22 * birch_edge + 0.14 * birch_slope,
+            ) * 0.54;
             let choice = r(15.) + 0.23 * bank_group + 0.18 * riparian;
-            let kind = if choice < 0.43 {
+            let kind = if r(17.) < birch_chance {
+                3
+            } else if choice < 0.43 {
                 0
             } else if choice < 0.84 {
                 1
             } else {
                 2
             };
+            let tree_size = if kind == 3 { size * 1.08 } else { size };
             trees.push(
-                Tree::new(p, size, r(8.) * std::f32::consts::TAU, 0.9 + 0.62 * r(9.)).species(kind),
+                Tree::new(
+                    p,
+                    tree_size,
+                    r(8.) * std::f32::consts::TAU,
+                    0.9 + 0.62 * r(9.),
+                )
+                .species(kind),
             );
             // Lower, younger trees at the woodland margin hide the repeated bare trunks.
             if r(10.) < 0.57 && p.distance_squared(Vec2::new(-58., 42.)) > 62. * 62. {
                 let q = p + Vec2::from_angle(r(11.) * 6.283185) * 3.5;
                 let y = terrain_height(q);
                 if y > 0.4 && puddle_depth(q, y) <= 0. {
+                    let sapling_kind = if kind == 3 {
+                        if r(16.) < 0.72 { 3 } else { 0 }
+                    } else if r(16.) > 0.78 {
+                        3
+                    } else if r(16.) > 0.55 {
+                        (kind + 1) % 3
+                    } else {
+                        kind
+                    };
                     trees.push(
                         Tree::new(
                             q,
-                            size * (0.24 + 0.38 * r(12.)),
+                            tree_size * (0.24 + 0.38 * r(12.)),
                             r(13.) * 5.,
                             1.4 + 0.4 * r(14.),
                         )
-                        .species(if r(16.) > 0.65 {
-                            (kind + 1) % 3
-                        } else {
-                            kind
-                        }),
+                        .species(sapling_kind),
                     );
                 }
             }
         }
     }
-    // Gate the overlook with two loose groups, leaving the river bend in view.
-    for (i, (x, z, s)) in [
-        (-59., 28., 2.65),
-        (-62., 23., 1.8),
-        (-55., 20., 1.1),
-        (-41., 43., 2.9),
-        (-37., 41., 2.1),
-        (-37., 46., 1.2),
-        (-50., 8., 1.6),
-        (-46., 5., 1.15),
-        (-33., 17., 0.67),
+    // Gate the overlook with two loose mixed oak & silver birch groups, leaving the river bend in view.
+    for (i, (x, z, s, kind)) in [
+        (-59., 28., 2.65, 0),
+        (-62., 23., 1.8, 1),
+        (-63.8, 25.4, 2.05, 3),
+        (-55., 20., 1.65, 3),
+        (-41., 43., 2.9, 1),
+        (-37., 41., 2.25, 3),
+        (-37., 46., 1.2, 2),
+        (-50., 8., 1.6, 1),
+        (-45.5, 5.5, 1.65, 3),
+        (-33., 17., 0.85, 3),
     ]
     .into_iter()
     .enumerate()
     {
         let p = Vec2::new(x, z);
         if p.distance(origin) < 490. {
-            trees.push(
-                Tree::new(p, s, i as f32 * 2.4, 1.18).species([0, 1, 2, 1, 0, 2, 1, 2, 0][i]),
-            );
+            trees.push(Tree::new(p, s, i as f32 * 2.4, 1.18).species(kind));
         }
     }
     trees
@@ -206,7 +229,7 @@ fn distant(trees: &[Tree]) -> Mesh {
 
 #[derive(Resource)]
 pub struct Woods {
-    close: [Handle<Mesh>; 3],
+    close: [Handle<Mesh>; 4],
     mat: Handle<Canopy>,
     distant: Option<Entity>,
     origin: Vec2,
@@ -253,6 +276,7 @@ pub fn init(
             .load_with_settings("copse.png", |s: &mut ImageLoaderSettings| s.is_srgb = false),
         clouds: state._clouds.clone(),
         bark: load_repeating(&assets, "bark_brown_02.png"),
+        birch_bark: load_repeating(&assets, "birch_bark.png"),
     });
     c.insert_resource(Woods {
         close: [
@@ -265,6 +289,7 @@ pub fn init(
                 2,
                 include_bytes!("../../assets/copse_leaning.mesh").as_slice(),
             ),
+            (3, include_bytes!("../../assets/birch.mesh").as_slice()),
         ]
         .map(|tree| meshes.add(branch_mesh(tree))),
         mat,
@@ -281,7 +306,8 @@ pub fn init(
 fn canopy_map(trees: &[Tree], data: &mut [u8], golden: bool) {
     data.fill(0);
     for t in trees {
-        let radius = [1.54, 1.86, 1.74][t.kind] * t.size * t.breadth;
+        let radius = [1.54, 1.86, 1.74, 1.42][t.kind] * t.size * t.breadth;
+        let shade_mul = if t.kind == 3 { 0.76 } else { 1.0 };
         let shift = if golden {
             Vec2::new(-6., 7.)
         } else {
@@ -305,11 +331,12 @@ fn canopy_map(trees: &[Tree], data: &mut [u8], golden: bool) {
                     let edge = hash21(q + Vec2::splat(t.angle)) - 0.5;
                     if k == 0 {
                         // Broken edges and gaps at branch tips let shafts reach the ground.
-                        let pattern =
-                            (1. - smoothstep(0.28, 1.12, d + edge * 0.27)) * (0.78 + edge * 0.41);
+                        let pattern = (1. - smoothstep(0.28, 1.12, d + edge * 0.27))
+                            * (0.78 + edge * 0.41)
+                            * shade_mul;
                         data[i] = data[i].max((pattern * 255.) as u8);
                     } else {
-                        let cover = 1. - smoothstep(0.18, 1.1, d + edge * 0.17);
+                        let cover = (1. - smoothstep(0.18, 1.1, d + edge * 0.17)) * shade_mul;
                         let height = (t.size * 4.5 / 20.).min(1.) * (1. - smoothstep(0.38, 1.1, d));
                         data[i + 1] = data[i + 1].max((height * 255.) as u8);
                         data[i + 2] = data[i + 2].max((cover * 255.) as u8);
@@ -389,7 +416,8 @@ fn slide(mut p: Vec2, motion: Vec2, trees: impl Iterator<Item = Tree> + Clone) -
         let mut q = p + motion / steps as f32;
         for t in trees.clone() {
             let root = t.base.xz();
-            let radius = 0.27 + 0.085 * t.size * t.breadth;
+            let radius =
+                (0.27 + 0.085 * t.size * t.breadth) * if t.kind == 3 { 0.80 } else { 1.0 };
             let delta = q - root;
             if delta.length_squared() < radius * radius {
                 let normal = delta.try_normalize().unwrap_or(Vec2::X);
@@ -440,7 +468,14 @@ fn world_locked_stands() {
     let a = stands(Vec2::ZERO);
     let b = stands(Vec2::new(56., 0.));
     assert!(a.len() > 200);
-    assert!((0..3).all(|kind| a.iter().any(|t| t.kind == kind)));
+    assert!((0..4).all(|kind| a.iter().any(|t| t.kind == kind)));
+    let birch_count = a.iter().filter(|t| t.kind == 3).count();
+    let birch_share = birch_count as f32 / a.len() as f32;
+    assert!(
+        (0.10..=0.50).contains(&birch_share),
+        "unexpected birch share {birch_share:.2} ({birch_count}/{})",
+        a.len()
+    );
     for t in a.iter().filter(|t| t.base.length() < 155.) {
         assert!(b.contains(t));
         assert!(terrain_height(t.base.xz()) > 0.);
