@@ -25,6 +25,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(10) var clump_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(11) var woods: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(12) var sky_radiance: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(13) var<uniform> weather_info: vec4<f32>; // x=wetness, y=rain, z=overcast, w=twilight
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -224,7 +225,7 @@ fn sky_irradiance(n: vec3<f32>, dusk: f32) -> vec3<f32> {
     return max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02));
 }
 
-fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32> {
+fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32, overcast: f32) -> vec3<f32> {
     let az = atan2(dir.z, dir.x);
     let el = asin(clamp(dir.y, 0.0, 1.0));
     let v_half = clamp((511.5 - el * 325.94932) / 1024.0, 0.001, 0.499);
@@ -232,7 +233,49 @@ fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32
     let u_dusk = fract((az + 0.864) * 0.159154943 + 0.6130371);
     let c_day = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_day, v_half), 0.0).rgb;
     let c_dusk = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_dusk, v_half + 0.5), 0.0).rgb;
-    return mix(vec3<f32>(0.016, 0.034, 0.075), mix(c_day, c_dusk, dusk), day);
+    var day_col = mix(c_day, c_dusk, dusk);
+    if overcast > 0.001 {
+        let ov = mix(vec3<f32>(0.42, 0.46, 0.51), vec3<f32>(0.50, 0.42, 0.39), dusk * 0.75);
+        day_col = mix(day_col, ov, overcast * 0.82);
+    }
+    let moon_glow = pow(max(dot(dir, sun_dir), 0.0), 42.0) * vec3<f32>(0.36, 0.46, 0.68);
+    let night_col = mix(vec3<f32>(0.018, 0.032, 0.070), vec3<f32>(0.044, 0.068, 0.125), exp(-max(dir.y, 0.0) * 3.0))
+        + moon_glow * (1.0 - 0.65 * overcast);
+    return mix(night_col, day_col, day);
+}
+
+// Fast 2x2 jittered cell expanding raindrop ripple rings -> returns (slope_x, slope_z, crest_glint).
+fn rain_ripples_layer(xz: vec2<f32>, t: f32, scale: f32, speed: f32) -> vec3<f32> {
+    let uv = xz * scale;
+    let base = floor(uv - 0.5);
+    var acc_grad = vec2<f32>(0.0);
+    var acc_crest = 0.0;
+    for (var j: i32 = 0; j <= 1; j = j + 1) {
+        for (var i: i32 = 0; i <= 1; i = i + 1) {
+            let cell = base + vec2<f32>(f32(i), f32(j));
+            let h1 = hash21(cell + vec2<f32>(1.3, 7.1));
+            let h2 = hash21(cell + vec2<f32>(19.7, 3.9));
+            let h3 = hash21(cell + vec2<f32>(11.4, 27.3));
+            let cycle = t * (speed + 0.35 * h3) + h1 * 13.7;
+            let drop_id = floor(cycle);
+            let life = fract(cycle);
+            let jx = hash21(cell + vec2<f32>(drop_id * 3.7, 5.1));
+            let jz = hash21(cell + vec2<f32>(8.3, drop_id * 4.3));
+            let center = cell + vec2<f32>(0.20 + 0.60 * jx, 0.20 + 0.60 * jz);
+            let dvec = uv - center;
+            let d = length(dvec);
+            let r = life * 0.37;
+            let delta = d - r;
+            if abs(delta) < 0.11 {
+                let env = sin(life * 3.14159265) * (1.0 - life) * exp(-delta * delta * 340.0);
+                let wave = cos(delta * 46.0);
+                let dir = dvec / max(d, 0.001);
+                acc_grad += dir * (wave * env);
+                acc_crest += max(sin(delta * 46.0), 0.0) * env;
+            }
+        }
+    }
+    return vec3<f32>(acc_grad, acc_crest);
 }
 
 @vertex
@@ -352,28 +395,66 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     albedo = mix(albedo, albedo * vec3<f32>(0.72, 0.78, 0.66), bank_moist * 0.35);
     var roughness = mix(0.92, 0.42, bank_blend);
 
+    let rain_wet = weather_info.x;
+    let rain_i = weather_info.y;
+    let overcast = weather_info.z;
+    let twilight = weather_info.w;
+
     // Rain puddles + damp soil rims in lower meadow basins (guarded to y < 3.5 m -> skips 2 snoise/px on 90% of hills!).
     var damp_rim = 0.0;
     var standing = 0.0;
     if p.y < 3.5 {
         let pt = puddle_table(p.xz);
-        let p_depth = (pt.x - p.y) * pt.y;
-        damp_rim = (1.0 - smoothstep(-0.02, 0.28, p.y - pt.x)) * pt.y;
+        let p_depth = (pt.x + 0.08 * rain_wet - p.y) * pt.y;
+        damp_rim = (1.0 - smoothstep(-0.02, 0.28 + 0.16 * rain_wet, p.y - pt.x)) * pt.y;
         standing = smoothstep(0.01, 0.06, p_depth);
     }
-    let wet_total = clamp(max(wet_river, damp_rim), 0.0, 1.0);
-    albedo *= 1.0 - 0.38 * wet_total;
-    roughness = min(roughness, mix(roughness, 0.12, wet_total));
 
-    if standing > 0.01 {
+    // Dynamic rain-soaked surface response: porous darkening + glossy water film + rain-fed micro-puddles!
+    var micro_puddle = 0.0;
+    var rain_gloss = 0.0;
+    if rain_wet > 0.005 {
+        let porous = clamp(bank_blend * 0.85 + chalk_scar * 0.90 + (1.0 - smoothstep(10.0, 38.0, dist)) * 0.35, 0.25, 1.0);
+        // Water fills micro-pores, darkening albedo & slightly enriching moist soil/turf chroma.
+        let wet_darken = mix(0.24, 0.44, porous) * rain_wet;
+        albedo *= (1.0 - wet_darken) * mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.98, 1.02), rain_wet * 0.35);
+
+        let flat_mask = (1.0 - smoothstep(0.06, 0.20, slope)) * (1.0 - smoothstep(28.0, 82.0, dist));
+        if flat_mask > 0.01 {
+            let mp_noise = 0.5 + 0.5 * snoise(p.xz * 0.18 + vec2<f32>(14.2, -8.7));
+            micro_puddle = smoothstep(0.58 - 0.16 * rain_wet, 0.84 - 0.10 * rain_wet, mp_noise) * flat_mask * rain_wet;
+        }
+        let near_wet_sheen = 1.0 - smoothstep(42.0, 125.0, dist);
+        rain_gloss = clamp(rain_wet * (0.42 * near_wet_sheen + 0.38 * bank_blend + 0.28 * chalk_scar) + micro_puddle * 0.55, 0.0, 1.0);
+    }
+
+    let wet_total = clamp(max(max(wet_river, damp_rim), rain_gloss), 0.0, 1.0);
+    let standing_all = clamp(max(standing, micro_puddle * 0.85), 0.0, 1.0);
+    albedo *= 1.0 - 0.38 * max(wet_river, damp_rim);
+    roughness = min(roughness, mix(roughness, 0.12, max(wet_river, damp_rim)));
+    roughness = mix(roughness, 0.18, rain_wet * 0.65);
+    roughness = mix(roughness, 0.03, standing_all);
+
+    var rain_ring_crest = 0.0;
+    if standing_all > 0.01 {
         let t = focus.y;
         let rip = vec2<f32>(
             sin(p.x * 11.0 + p.z * 7.0 - t * 3.4 + wind_sample.x * 4.0),
             cos(p.z * 13.0 - p.x * 6.0 - t * 2.9 + wind_sample.y * 4.0),
         ) * (0.008 + 0.014 * gust_vis);
         let pn = normalize(vec3<f32>(rip.x, 1.0, rip.y));
-        N = normalize(mix(N, pn, standing));
-        roughness = mix(roughness, 0.03, standing);
+        N = normalize(mix(N, pn, standing_all));
+    }
+
+    // Expanding raindrop ripple rings on puddles, micro-puddles & wet banks when raining!
+    if rain_i > 0.08 && dist < 40.0 {
+        let ripple_mask = max(standing_all, wet_river * 0.85) * (1.0 - smoothstep(24.0, 40.0, dist)) * smoothstep(0.08, 0.32, rain_i);
+        if ripple_mask > 0.02 {
+            let r1 = rain_ripples_layer(p.xz, focus.y, 2.25, 1.25);
+            let rg = r1.xy * (0.24 * ripple_mask);
+            N = normalize(N + vec3<f32>(rg.x, 0.0, rg.y));
+            rain_ring_crest = r1.z * ripple_mask;
+        }
     }
 
     // === DIRECTIONAL GRASS-CLUMP CONTACT SHADOWS ON THE GROUND ===
@@ -388,10 +469,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.34 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
-    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
+    let sun_col = mix(vec3<f32>(0.30, 0.40, 0.60), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
     let ndl = max(dot(N, sun_dir), 0.0);
     let woods_s = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
-    let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), sky_irradiance(N, dusk), day)
+    let night_amb = vec3<f32>(0.058, 0.084, 0.140) * (0.65 + 0.35 * max(N.y, 0.0));
+    let ambient = mix(night_amb, sky_irradiance(N, dusk), day)
                 * mix(1.0, micro_tuft_ao, grass_zone)
                 * mix(vec3<f32>(1.0), vec3<f32>(0.58, 0.68, 0.78), woods_s.b);
 
@@ -401,23 +483,30 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let R = reflect(-V, N);
         let ndv = max(dot(N, V), 0.0);
         let fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-        let sky_refl = eval_sky(R, sun_dir, day, dusk);
+        let sky_refl = eval_sky(R, sun_dir, day, dusk, overcast);
         let H = normalize(sun_dir + V);
-        let spec_pow = mix(32.0, 260.0, standing);
-        let spec = pow(max(dot(N, H), 0.0), spec_pow) * (0.25 + 1.8 * standing) * csh;
-        color = mix(color, sky_refl, fresnel * mix(0.28, 0.94, standing) * wet_total) + sun_col * spec * wet_total;
+        let gloss = clamp(1.0 - roughness, 0.0, 1.0);
+        let spec_pow = mix(28.0, 260.0, max(standing_all, gloss * 0.55));
+        let spec_mul = (0.28 + 1.65 * standing_all + 0.32 * rain_wet) * (1.0 - 0.55 * overcast);
+        let spec = pow(max(dot(N, H), 0.0), spec_pow) * spec_mul * csh;
+        let refl_weight = fresnel * mix(0.26, 0.92, standing_all) * wet_total;
+        color = mix(color, sky_refl, refl_weight) + sun_col * spec * wet_total;
+        if rain_ring_crest > 0.005 {
+            color += (sky_refl * 0.42 + vec3<f32>(0.24, 0.28, 0.34) * (0.30 + 0.70 * day)) * rain_ring_crest;
+        }
     }
 
-    let fog_day = vec3<f32>(0.54, 0.61, 0.70);
-    let fog_night = vec3<f32>(0.008, 0.018, 0.042);
+    let fog_day = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.46, 0.50, 0.55), overcast);
+    var fog_night = mix(vec3<f32>(0.032, 0.052, 0.095), vec3<f32>(0.028, 0.042, 0.072), overcast);
+    fog_night = mix(fog_night, vec3<f32>(0.16, 0.11, 0.19), twilight * 0.55);
     var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
+    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * (0.88 - 0.22 * overcast));
     let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day;
+    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day * (1.0 - 0.72 * overcast);
 
     let fog_d = max(dist - 78.0, 0.0);
     let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.025);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00125, 0.0030, 1.0 - day) * (0.55 + 0.65 * h_fall));
+    let fog_t = 1.0 - exp(-fog_d * mix(0.00125 + 0.00055 * overcast, 0.0024, 1.0 - day) * (0.55 + 0.65 * h_fall));
     color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
     return vec4<f32>(color, 1.0);
 }

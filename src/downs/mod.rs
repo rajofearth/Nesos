@@ -133,6 +133,171 @@ pub fn puddle_depth(p: Vec2, y: f32) -> f32 {
     (level - y) * basin
 }
 
+pub const DAY_CYCLE_SECS: f32 = 240.0;
+pub const PHASE_MORNING: f32 = 0.00;
+pub const PHASE_SUNSET: f32 = 0.34;
+pub const PHASE_DUSK: f32 = 0.48;
+pub const PHASE_NIGHT: f32 = 0.67;
+pub const PHASE_DAWN: f32 = 0.87;
+
+#[derive(Clone, Copy, Debug)]
+pub struct TimeOfDaySample {
+    pub light_dir: Vec3,
+    pub moon_dir: Vec3,
+    pub day: f32,
+    pub twilight: f32,
+    pub dawn_glow: f32,
+    pub moon_vis: f32,
+    pub golden_hour: bool,
+    pub phase_name: &'static str,
+}
+
+/// Evaluate continuous time-of-day lighting, sun/moon arc, and atmospheric factors for `day_phase` in `[0, 1)`.
+/// `0.00` = bright late-morning sun (exact baseline Day), `0.34` = golden sunset (exact baseline Sunset),
+/// `0.48` = violet twilight, `0.67` = moonlit starry night, `0.87` = soft pink dawn, wrapping smoothly at `1.0`.
+pub fn eval_time_of_day(day_phase: f32) -> TimeOfDaySample {
+    struct TodKey {
+        phase: f32,
+        sun: Vec3,
+        day: f32,
+        twilight: f32,
+        dawn: f32,
+    }
+    const KEYS: [TodKey; 9] = [
+        TodKey {
+            phase: 0.00,
+            sun: Vec3::new(0.68, 0.57, -0.55),
+            day: 1.00,
+            twilight: 0.00,
+            dawn: 0.00,
+        },
+        TodKey {
+            phase: 0.16,
+            sun: Vec3::new(0.62, 0.68, -0.40),
+            day: 1.00,
+            twilight: 0.00,
+            dawn: 0.00,
+        },
+        TodKey {
+            phase: 0.34,
+            sun: Vec3::new(0.64, 0.165, -0.75),
+            day: 1.00,
+            twilight: 0.00,
+            dawn: 0.00,
+        },
+        TodKey {
+            phase: 0.48,
+            sun: Vec3::new(0.58, 0.075, -0.81),
+            day: 0.30,
+            twilight: 1.00,
+            dawn: 0.00,
+        },
+        TodKey {
+            phase: 0.57,
+            sun: Vec3::new(0.50, 0.025, -0.86),
+            day: 0.00,
+            twilight: 0.25,
+            dawn: 0.00,
+        },
+        TodKey {
+            phase: 0.67,
+            sun: Vec3::new(0.42, 0.015, -0.90),
+            day: 0.00,
+            twilight: 0.00,
+            dawn: 0.00,
+        },
+        TodKey {
+            phase: 0.78,
+            sun: Vec3::new(0.64, 0.025, -0.76),
+            day: 0.00,
+            twilight: 0.28,
+            dawn: 0.20,
+        },
+        TodKey {
+            phase: 0.87,
+            sun: Vec3::new(0.76, 0.165, -0.63),
+            day: 0.72,
+            twilight: 0.32,
+            dawn: 1.00,
+        },
+        TodKey {
+            phase: 1.00,
+            sun: Vec3::new(0.68, 0.57, -0.55),
+            day: 1.00,
+            twilight: 0.00,
+            dawn: 0.00,
+        },
+    ];
+
+    let p = day_phase.rem_euclid(1.0);
+    let mut seg = 0usize;
+    while seg + 1 < KEYS.len() - 1 && p >= KEYS[seg + 1].phase {
+        seg += 1;
+    }
+    let a = &KEYS[seg];
+    let b = &KEYS[seg + 1];
+    let span = (b.phase - a.phase).max(1e-5);
+    let t = ((p - a.phase) / span).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+
+    let sun_dir = a.sun.normalize().lerp(b.sun.normalize(), s).normalize();
+    let day = a.day + (b.day - a.day) * s;
+    let twilight = a.twilight + (b.twilight - a.twilight) * s;
+    let dawn_glow = a.dawn + (b.dawn - a.dawn) * s;
+
+    // Moon rises across twilight, arcs across the upper night sky above the highland ridge, and sets at dawn.
+    let nt = ((p - 0.42) / 0.48).clamp(0.0, 1.0);
+    let moon_dir = Vec3::new(
+        0.20 + 0.42 * nt,
+        0.08 + 0.195 * (nt * std::f32::consts::PI).sin(),
+        -0.95 + 0.20 * nt,
+    )
+    .normalize();
+    let moon_vis = smoothstep(0.42, 0.54, p) * (1.0 - smoothstep(0.79, 0.90, p));
+    let moon_light_blend = smoothstep(0.49, 0.56, p) * (1.0 - smoothstep(0.76, 0.83, p));
+    let light_dir = sun_dir.lerp(moon_dir, moon_light_blend).normalize();
+
+    let golden_hour = (0.26..=0.52).contains(&p) || (0.81..=0.93).contains(&p);
+    let phase_name = if p < 0.11 || p >= 0.94 {
+        "Morning"
+    } else if p < 0.27 {
+        "Afternoon"
+    } else if p < 0.42 {
+        "Sunset"
+    } else if p < 0.55 {
+        "Twilight"
+    } else if p < 0.81 {
+        "Night"
+    } else {
+        "Dawn"
+    };
+
+    TimeOfDaySample {
+        light_dir,
+        moon_dir,
+        day,
+        twilight,
+        dawn_glow,
+        moon_vis,
+        golden_hour,
+        phase_name,
+    }
+}
+
+/// Optional `[T]` instant phase skip: Morning -> Sunset -> Dusk -> Night -> Morning.
+pub fn next_time_phase(current: f32) -> f32 {
+    let p = current.rem_euclid(1.0);
+    if p < PHASE_SUNSET - 0.02 {
+        PHASE_SUNSET
+    } else if p < PHASE_DUSK - 0.02 {
+        PHASE_DUSK
+    } else if p < PHASE_NIGHT - 0.02 {
+        PHASE_NIGHT
+    } else {
+        PHASE_MORNING
+    }
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct DownsTerrainMat {
     #[texture(12)]
@@ -160,6 +325,8 @@ pub struct DownsTerrainMat {
     pub clump: Handle<Image>,
     #[texture(11)]
     pub woods: Handle<Image>,
+    #[uniform(13)]
+    pub weather_info: Vec4,
 }
 impl Material for DownsTerrainMat {
     fn vertex_shader() -> ShaderRef {
@@ -181,6 +348,8 @@ pub struct DownsMountainsMat {
     #[texture(3)]
     #[sampler(4)]
     pub clouds: Handle<Image>,
+    #[uniform(5)]
+    pub weather_info: Vec4,
 }
 impl Material for DownsMountainsMat {
     fn vertex_shader() -> ShaderRef {
@@ -223,6 +392,8 @@ pub struct DownsWaterMat {
     pub ripples: Handle<Image>,
     #[uniform(9)]
     pub boulders: [Vec4; river_life::MAX_WATER_BOULDERS],
+    #[uniform(10)]
+    pub weather_info: Vec4,
 }
 impl Material for DownsWaterMat {
     fn vertex_shader() -> ShaderRef {
@@ -244,6 +415,10 @@ pub struct DownsSkyMat {
     #[texture(2)]
     #[sampler(3)]
     pub clouds: Handle<Image>,
+    #[uniform(4)]
+    pub atmos: Vec4,
+    #[uniform(5)]
+    pub moon: Vec4,
 }
 impl Material for DownsSkyMat {
     fn fragment_shader() -> ShaderRef {
@@ -271,6 +446,8 @@ pub struct HudText;
 pub struct SceneState {
     pub _clouds: Handle<Image>,
     pub drift: Vec2,
+    pub day_phase: f32,
+    pub time_locked: bool,
     pub golden_hour: bool,
     pub trail: [Vec4; 4],
     pub trail_idx: usize,
@@ -283,6 +460,24 @@ pub struct SceneState {
     pub fps: f64,
     pub samples: u32,
     pub hud_expanded: bool,
+}
+
+impl SceneState {
+    pub fn time_of_day(&self) -> TimeOfDaySample {
+        eval_time_of_day(self.day_phase)
+    }
+
+    pub fn advance_time(&mut self, dt: f32) {
+        if !self.smoke && !self.time_locked {
+            self.day_phase = (self.day_phase + dt / DAY_CYCLE_SECS).rem_euclid(1.0);
+        }
+        self.golden_hour = self.time_of_day().golden_hour;
+    }
+
+    pub fn skip_time_phase(&mut self) {
+        self.day_phase = next_time_phase(self.day_phase);
+        self.golden_hour = self.time_of_day().golden_hour;
+    }
 }
 
 fn build_unit_grid(n: usize) -> Mesh {
@@ -460,7 +655,26 @@ pub fn setup(
     mut cursor: Single<&mut CursorOptions>,
 ) {
     let smoke = std::env::args().any(|a| a == "--smoke");
-    let sunset = std::env::args().any(|a| a == "--sunset");
+    let cli_night = std::env::args().any(|a| a == "--night");
+    let cli_dawn = std::env::args().any(|a| a == "--dawn");
+    let cli_dusk = std::env::args().any(|a| a == "--dusk");
+    let cli_sunset = std::env::args().any(|a| a == "--sunset");
+    let (initial_phase, time_locked) = if cli_night {
+        (PHASE_NIGHT, true)
+    } else if cli_dawn {
+        (PHASE_DAWN, true)
+    } else if cli_dusk {
+        (PHASE_DUSK, true)
+    } else if cli_sunset {
+        (PHASE_SUNSET, true)
+    } else {
+        (PHASE_MORNING, smoke)
+    };
+    let initial_tod = eval_time_of_day(initial_phase);
+    let initial_lighting = initial_tod.light_dir.extend(initial_tod.day);
+    let initial_atmos = Vec4::new(initial_phase, initial_tod.twilight, initial_tod.dawn_glow, 0.0);
+    let initial_moon = initial_tod.moon_dir.extend(initial_tod.moon_vis);
+    let initial_weather_info = Vec4::new(0.0, 0.0, 0.0, initial_tod.twilight);
     let clouds = make_cloud_map(&mut images);
     // Day and sunset share a single linearly filterable RGB9E5 texture.
     let sky_radiance = images.add(Image::new(
@@ -527,9 +741,11 @@ pub fn setup(
         Mesh3d(meshes.add(Sphere::new(8200.0).mesh().uv(40, 20))),
         MeshMaterial3d(sky_mats.add(DownsSkyMat {
             sky_radiance: sky_radiance.clone(),
-            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
+            lighting: initial_lighting,
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             clouds: clouds.clone(),
+            atmos: initial_atmos,
+            moon: initial_moon,
         })),
         NotShadowCaster,
     ));
@@ -539,10 +755,11 @@ pub fn setup(
         Name::new("Highland Mountains"),
         Mesh3d(meshes.add(build_mountain_ring(256, 56))),
         MeshMaterial3d(mountain_mats.add(DownsMountainsMat {
-            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
+            lighting: initial_lighting,
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             focus: Vec4::ZERO,
             clouds: clouds.clone(),
+            weather_info: initial_weather_info,
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -554,7 +771,7 @@ pub fn setup(
         Mesh3d(meshes.add(build_unit_grid(152))),
         MeshMaterial3d(terrain_mats.add(DownsTerrainMat {
             sky_radiance: sky_radiance.clone(),
-            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
+            lighting: initial_lighting,
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             focus: Vec4::ZERO,
             clouds: clouds.clone(),
@@ -565,6 +782,7 @@ pub fn setup(
             litter,
             clump: local_field.clump_tex.clone(),
             woods: default(),
+            weather_info: initial_weather_info,
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -576,7 +794,7 @@ pub fn setup(
         Mesh3d(meshes.add(build_unit_grid(88))),
         MeshMaterial3d(water_mats.add(DownsWaterMat {
             sky_radiance: sky_radiance.clone(),
-            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
+            lighting: initial_lighting,
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             focus: Vec4::ZERO,
             clouds: clouds.clone(),
@@ -585,6 +803,7 @@ pub fn setup(
             ripple_info: Vec4::ZERO,
             ripples: default(),
             boulders: [Vec4::ZERO; river_life::MAX_WATER_BOULDERS],
+            weather_info: initial_weather_info,
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -631,7 +850,9 @@ pub fn setup(
     commands.insert_resource(SceneState {
         _clouds: clouds,
         drift: Vec2::ZERO,
-        golden_hour: sunset,
+        day_phase: initial_phase,
+        time_locked,
+        golden_hour: initial_tod.golden_hour,
         trail: [Vec4::ZERO; 4],
         trail_idx: 0,
         last_step: initial_cam.translation.xz(),
@@ -677,11 +898,12 @@ pub fn control(
         };
     }
     if keys.just_pressed(KeyCode::KeyG) {
-        wind_field.preset = (wind_field.preset + 1) % 3;
+        wind_field.cycle_manual();
     }
     if keys.just_pressed(KeyCode::KeyT) {
-        state.golden_hour = !state.golden_hour;
+        state.skip_time_phase();
     }
+    state.advance_time(dt);
     if keys.just_pressed(KeyCode::F1) {
         state.hud_expanded = !state.hud_expanded;
     }
@@ -773,6 +995,7 @@ pub fn control(
         state.fps_last = now;
         state.samples += 1;
 
+        let tod = state.time_of_day();
         hud.0 = if state.hud_expanded {
             let sync = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
                 "Uncapped"
@@ -780,11 +1003,12 @@ pub fn control(
                 "VSync"
             };
             format!(
-                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nWind [G]: {}   Weather [R]: {}   Sun [T]   VSync [V]   Views [1-5]\nXYZ {:.0}, {:.1}, {:.0}",
+                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nTime [T]: {}   Wind [G]: {}   Weather [R]: {}   VSync [V]   Views [1-5]\nXYZ {:.0}, {:.1}, {:.0}",
                 state.fps,
                 1000.0 / state.fps.max(1.0),
                 win.physical_width(),
                 win.physical_height(),
+                tod.phase_name,
                 wind_field.preset_name(),
                 weather.label(),
                 cam.translation.x,
@@ -793,8 +1017,9 @@ pub fn control(
             )
         } else {
             format!(
-                "{:.0} FPS  |  {}  |  {}",
+                "{:.0} FPS  |  {}  |  {}  |  {}",
                 state.fps,
+                tod.phase_name,
                 wind_field.preset_name(),
                 weather.label()
             )
@@ -802,10 +1027,11 @@ pub fn control(
 
         if state.smoke {
             println!(
-                "sample={} fps={:.1} ms={:.1} wind={} weather={}",
+                "sample={} fps={:.1} ms={:.1} tod={} wind={} weather={}",
                 state.samples,
                 state.fps,
                 1000.0 / state.fps.max(1.0),
+                tod.phase_name,
                 wind_field.preset_name(),
                 weather.label()
             );
@@ -839,27 +1065,27 @@ pub fn sync_materials(
     mut grass_rings: Query<&mut grass::GrassRing>,
     mut canopy: ResMut<Assets<woods::Canopy>>,
 ) {
-    let day = weather.day_factor();
-    let sun_dir = if state.golden_hour {
-        Vec3::new(0.64, 0.165, -0.75).normalize()
-    } else {
-        Vec3::new(0.68, 0.57, -0.55).normalize()
-    };
-    let lighting = sun_dir.extend(day);
+    let tod = state.time_of_day();
+    let day = (tod.day * weather.day_factor()).clamp(0.0, 1.0);
+    let lighting = tod.light_dir.extend(day);
 
     let base_cover = 0.47 + 0.06 * (wind_field.time * 0.025).sin();
     let cover = weather.cloud_cover(base_cover);
     let wind_strength = wind_field.strength * weather.wind_boost();
     let sky_state = Vec4::new(state.drift.x, state.drift.y, cover, wind_strength);
+    let weather_info = weather.weather_uniform(tod.twilight);
+    let sky_atmos = Vec4::new(state.day_phase, tod.twilight, tod.dawn_glow, weather.wetness);
+    let sky_moon = tod.moon_dir.extend(tod.moon_vis);
 
     let (cam_tf, ref mut grading) = *cam;
-    grading.global.exposure = weather.exposure_offset();
-    grading.global.post_saturation = weather.post_saturation();
-    grading.midtones.contrast = weather.midtones_contrast();
+    let night_amt = (1.0 - tod.day).clamp(0.0, 1.0);
+    grading.global.exposure = weather.exposure_offset() - 0.16 * night_amt;
+    grading.global.post_saturation = weather.post_saturation() - 0.08 * night_amt;
+    grading.midtones.contrast = weather.midtones_contrast() + 0.04 * night_amt;
 
     let pos_xz = cam_tf.translation.xz();
     let snapped = (pos_xz / 2.0).floor() * 2.0;
-    let focus_terrain = Vec4::new(snapped.x, wind_field.time, snapped.y, 0.0);
+    let focus_terrain = Vec4::new(snapped.x, wind_field.time, snapped.y, weather.wetness);
     let focus_wind = Vec4::new(
         wind_field.center.x,
         wind_field.time,
@@ -881,20 +1107,25 @@ pub fn sync_materials(
         m.lighting = lighting;
         m.sky_state = sky_state;
         m.focus = focus_terrain;
+        m.weather_info = weather_info;
     }
     for (_, m) in mountain_mats.iter_mut() {
         m.lighting = lighting;
         m.sky_state = sky_state;
         m.focus = focus_terrain;
+        m.weather_info = weather_info;
     }
     for (_, m) in water_mats.iter_mut() {
         m.lighting = lighting;
         m.sky_state = sky_state;
         m.focus = focus_terrain;
+        m.weather_info = weather_info;
     }
     for (_, m) in sky_mats.iter_mut() {
         m.lighting = lighting;
         m.sky_state = sky_state;
+        m.atmos = sky_atmos;
+        m.moon = sky_moon;
     }
     let contact = Vec4::new(pos_xz.x, pos_xz.y, 0.0, 0.0);
     for mut ring in &mut grass_rings {
@@ -904,5 +1135,121 @@ pub fn sync_materials(
         ring.uniforms.field_focus = field_focus;
         ring.uniforms.contact = contact;
         ring.uniforms.trail = state.trail;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_scene_state(day_phase: f32, smoke: bool, time_locked: bool) -> SceneState {
+        let tod = eval_time_of_day(day_phase);
+        SceneState {
+            _clouds: Handle::default(),
+            drift: Vec2::ZERO,
+            day_phase,
+            time_locked,
+            golden_hour: tod.golden_hour,
+            trail: [Vec4::ZERO; 4],
+            trail_idx: 0,
+            last_step: Vec2::ZERO,
+            smoke,
+            traverse: false,
+            frame_times: Vec::new(),
+            fps_frames: 0,
+            fps_last: 0.0,
+            fps: 0.0,
+            samples: 0,
+            hud_expanded: false,
+        }
+    }
+
+    #[test]
+    fn time_of_day_preserves_day_and_sunset_baselines() {
+        let morning = eval_time_of_day(PHASE_MORNING);
+        let expected_day = Vec3::new(0.68, 0.57, -0.55).normalize();
+        assert!((morning.light_dir - expected_day).length() < 1e-5);
+        assert!((morning.day - 1.0).abs() < 1e-6);
+        assert_eq!(morning.twilight, 0.0);
+        assert_eq!(morning.dawn_glow, 0.0);
+        assert_eq!(morning.moon_vis, 0.0);
+        assert!(!morning.golden_hour);
+        assert_eq!(morning.phase_name, "Morning");
+
+        let sunset = eval_time_of_day(PHASE_SUNSET);
+        let expected_sunset = Vec3::new(0.64, 0.165, -0.75).normalize();
+        assert!((sunset.light_dir - expected_sunset).length() < 1e-5);
+        assert!((sunset.day - 1.0).abs() < 1e-6);
+        assert_eq!(sunset.twilight, 0.0);
+        assert_eq!(sunset.moon_vis, 0.0);
+        assert!(sunset.golden_hour);
+        assert_eq!(sunset.phase_name, "Sunset");
+    }
+
+    #[test]
+    fn time_of_day_night_moon_arc_is_legible_and_continuous() {
+        let night = eval_time_of_day(PHASE_NIGHT);
+        assert!(night.day <= 0.01);
+        assert!(night.moon_vis > 0.95);
+        assert!(
+            night.light_dir.y > 0.22,
+            "moonlight elevation should stay well above horizon for legible slopes, got {}",
+            night.light_dir.y
+        );
+        assert!((night.light_dir - night.moon_dir).length() < 1e-4);
+        assert_eq!(night.phase_name, "Night");
+
+        let dusk = eval_time_of_day(PHASE_DUSK);
+        assert!(dusk.twilight > 0.9);
+        assert!(dusk.day > 0.15 && dusk.day < 0.50);
+        assert_eq!(dusk.phase_name, "Twilight");
+
+        let dawn = eval_time_of_day(PHASE_DAWN);
+        assert!(dawn.dawn_glow > 0.9);
+        assert!(dawn.day > 0.5 && dawn.day < 0.9);
+        assert_eq!(dawn.phase_name, "Dawn");
+
+        // Verify continuous periodic loop with no sudden discontinuities across 240 steps
+        let mut prev = eval_time_of_day(0.0);
+        for i in 1..=240 {
+            let p = i as f32 / 240.0;
+            let cur = eval_time_of_day(p);
+            assert!(cur.light_dir.is_normalized());
+            assert!(cur.light_dir.y > 0.01);
+            assert!((cur.day - prev.day).abs() < 0.15);
+            assert!((cur.light_dir - prev.light_dir).length() < 0.15);
+            prev = cur;
+        }
+        let wrapped = eval_time_of_day(1.0);
+        assert!((wrapped.light_dir - eval_time_of_day(0.0).light_dir).length() < 1e-5);
+        assert!((wrapped.day - eval_time_of_day(0.0).day).abs() < 1e-5);
+    }
+
+    #[test]
+    fn time_phase_skip_and_smoke_determinism() {
+        let mut s = test_scene_state(PHASE_MORNING, false, false);
+        s.advance_time(12.0);
+        assert!((s.day_phase - 12.0 / DAY_CYCLE_SECS).abs() < 1e-5);
+
+        // [T] instant skips Morning -> Sunset -> Dusk -> Night -> Morning
+        let mut p = PHASE_MORNING;
+        p = next_time_phase(p);
+        assert!((p - PHASE_SUNSET).abs() < 1e-6);
+        p = next_time_phase(p);
+        assert!((p - PHASE_DUSK).abs() < 1e-6);
+        p = next_time_phase(p);
+        assert!((p - PHASE_NIGHT).abs() < 1e-6);
+        p = next_time_phase(p);
+        assert!((p - PHASE_MORNING).abs() < 1e-6);
+
+        // Smoke mode locks time deterministically
+        let mut smoke_day = test_scene_state(PHASE_MORNING, true, true);
+        let mut smoke_night = test_scene_state(PHASE_NIGHT, true, true);
+        for _ in 0..200 {
+            smoke_day.advance_time(0.05);
+            smoke_night.advance_time(0.05);
+        }
+        assert_eq!(smoke_day.day_phase, PHASE_MORNING);
+        assert_eq!(smoke_night.day_phase, PHASE_NIGHT);
     }
 }

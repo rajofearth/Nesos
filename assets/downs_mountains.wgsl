@@ -13,6 +13,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var<uniform> focus: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var clouds_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var linear_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> weather_info: vec4<f32>; // x=wetness, y=rain, z=overcast, w=twilight
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -267,11 +268,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let snow_alt = smoothstep(235.0, 420.0, p.y + detail * 95.0 - slope * 155.0);
     albedo = mix(albedo, vec3<f32>(0.84, 0.87, 0.92), snow_alt * 0.90);
 
+    let overcast = weather_info.z;
+    let twilight = weather_info.w;
+
     // Cloud shadows sweeping across distant highland faces!
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 920.0 - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.38 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
 
-    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.85, 1.62, 1.30), vec3<f32>(2.15, 0.92, 0.36), dusk), day);
+    let sun_col = mix(vec3<f32>(0.26, 0.36, 0.56), mix(vec3<f32>(1.85, 1.62, 1.30), vec3<f32>(2.15, 0.92, 0.36), dusk), day);
     let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
         + vec3<f32>(0.067170, 0.088842, 0.120590) * N.x
         + vec3<f32>(0.211683, 0.262582, 0.372720) * N.y
@@ -280,23 +284,28 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         + vec3<f32>(0.064866, 0.052850, 0.036904) * N.x
         + vec3<f32>(0.255104, 0.272551, 0.301435) * N.y
         + vec3<f32>(-0.126480, -0.096465, -0.059008) * N.z;
-    let ambient = mix(vec3<f32>(0.02, 0.03, 0.06), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)) * 0.72, day);
+    let night_amb = vec3<f32>(0.052, 0.078, 0.132) * (0.65 + 0.35 * max(N.y, 0.0));
+    let ambient = mix(night_amb, max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)) * 0.72, day);
     let ndl = max(dot(N, sun_dir), 0.0);
     var col = albedo * (ambient + sun_col * csh * hedge_shadow * ndl);
 
-    // Crisp 2-Component RDR2 / Death Stranding Aerial Perspective matched to baked HDRI horizon!
+    // Crisp 2-Component RDR2 / Death Stranding Aerial Perspective matched to baked HDRI / night horizon!
     let avg_y = max(0.5 * (view.world_position.y + p.y) - 10.0, 0.0);
-    let mist_density = 0.00020 * exp(-avg_y * 0.0095);
+    let mist_density = (0.00020 + 0.00018 * overcast) * exp(-avg_y * 0.0095);
     let mist_t = 1.0 - exp(-dist * mist_density);
     let rayleigh_ext = 1.0 - exp(-dist * vec3<f32>(0.00010, 0.00014, 0.00021));
 
     let sun_dot = max(dot(ray_dir, sun_dir), 0.0);
-    let cool_haze = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
+    let day_base = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.46, 0.50, 0.55), overcast);
+    var night_base = mix(vec3<f32>(0.032, 0.052, 0.095), vec3<f32>(0.028, 0.042, 0.072), overcast);
+    night_base = mix(night_base, vec3<f32>(0.16, 0.11, 0.19), twilight * 0.55);
+    var cool_haze = mix(night_base, day_base, day);
+    cool_haze = mix(cool_haze, vec3<f32>(0.84, 0.59, 0.42), dusk * (0.88 - 0.22 * overcast));
     let warm_glow = mix(vec3<f32>(0.96, 0.86, 0.68), vec3<f32>(1.15, 0.72, 0.40), dusk);
-    let haze_col = mix(cool_haze, warm_glow, pow(sun_dot, 6.0) * (0.35 + 0.45 * dusk));
+    let haze_col = mix(cool_haze, warm_glow, pow(sun_dot, 6.0) * (0.35 + 0.45 * dusk) * day * (1.0 - 0.70 * overcast));
 
     col = mix(col, haze_col, clamp(rayleigh_ext, vec3<f32>(0.0), vec3<f32>(0.94)));
-    col = mix(col, haze_col * 1.06, clamp(mist_t * 0.88, 0.0, 0.92));
+    col = mix(col, haze_col * mix(1.02, 1.06, day), clamp(mist_t * 0.88, 0.0, 0.92));
 
     // Blend bottom skirt smoothly into horizon haze so no hard cutoff ever appears.
     let far_fade = smoothstep(5400.0, 6750.0, dist);

@@ -19,6 +19,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var<uniform> ripple_info: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(8) var ripples_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(9) var<uniform> boulders: array<vec4<f32>, 8>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(10) var<uniform> weather_info: vec4<f32>; // x=wetness, y=rain, z=overcast, w=twilight
 @group(#{MATERIAL_BIND_GROUP}) @binding(12) var sky_radiance: texture_2d<f32>;
 
 fn hash21(p: vec2<f32>) -> f32 {
@@ -83,7 +84,7 @@ fn terrain_height(p: vec2<f32>) -> f32 {
     return mix(bed_depth, upland, channel);
 }
 
-fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32> {
+fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32, overcast: f32) -> vec3<f32> {
     let az = atan2(dir.z, dir.x);
     let el = asin(clamp(dir.y, 0.0, 1.0));
     let v_half = clamp((511.5 - el * 325.94932) / 1024.0, 0.001, 0.499);
@@ -91,7 +92,54 @@ fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32
     let u_dusk = fract((az + 0.864) * 0.159154943 + 0.6130371);
     let c_day = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_day, v_half), 0.0).rgb;
     let c_dusk = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_dusk, v_half + 0.5), 0.0).rgb;
-    return mix(vec3<f32>(0.016, 0.034, 0.075), mix(c_day, c_dusk, dusk), day);
+    var day_col = mix(c_day, c_dusk, dusk);
+    if overcast > 0.001 {
+        let ov = mix(vec3<f32>(0.42, 0.46, 0.51), vec3<f32>(0.50, 0.42, 0.39), dusk * 0.75);
+        day_col = mix(day_col, ov, overcast * 0.82);
+    }
+    let moon_glow = pow(max(dot(dir, sun_dir), 0.0), 42.0) * vec3<f32>(0.36, 0.46, 0.68);
+    let night_col = mix(vec3<f32>(0.018, 0.032, 0.070), vec3<f32>(0.044, 0.068, 0.125), exp(-max(dir.y, 0.0) * 3.0))
+        + moon_glow * (1.0 - 0.65 * overcast);
+    return mix(night_col, day_col, day);
+}
+
+// Fast 2x2 jittered cell raindrop splash rings on the river surface -> (slope_x, slope_z, ring_crest, splash_crown).
+fn rain_splash_layer(xz: vec2<f32>, t: f32, scale: f32, speed: f32) -> vec4<f32> {
+    let uv = xz * scale;
+    let base = floor(uv - 0.5);
+    var acc_grad = vec2<f32>(0.0);
+    var acc_crest = 0.0;
+    var acc_crown = 0.0;
+    for (var j: i32 = 0; j <= 1; j = j + 1) {
+        for (var i: i32 = 0; i <= 1; i = i + 1) {
+            let cell = base + vec2<f32>(f32(i), f32(j));
+            let h1 = hash21(cell + vec2<f32>(2.9, 13.7));
+            let h3 = hash21(cell + vec2<f32>(17.3, 6.1));
+            let cycle = t * (speed + 0.40 * h3) + h1 * 17.3;
+            let drop_id = floor(cycle);
+            let life = fract(cycle);
+            let jx = hash21(cell + vec2<f32>(drop_id * 4.1, 7.3));
+            let jz = hash21(cell + vec2<f32>(11.9, drop_id * 3.1));
+            let center = cell + vec2<f32>(0.20 + 0.60 * jx, 0.20 + 0.60 * jz);
+            let dvec = uv - center;
+            let d = length(dvec);
+            // Tiny bright splash crown right when the drop impacts (life < 0.20)
+            if life < 0.20 && d < 0.095 {
+                let crown_t = sin(life / 0.20 * 3.14159265);
+                acc_crown += exp(-d * d * 420.0) * crown_t;
+            }
+            let r = life * 0.38;
+            let delta = d - r;
+            if abs(delta) < 0.12 {
+                let env = sin(life * 3.14159265) * (1.0 - life) * exp(-delta * delta * 310.0);
+                let wave = cos(delta * 44.0);
+                let dir = dvec / max(d, 0.001);
+                acc_grad += dir * (wave * env);
+                acc_crest += max(sin(delta * 44.0), 0.0) * env;
+            }
+        }
+    }
+    return vec4<f32>(acc_grad, acc_crest, acc_crown);
 }
 
 @vertex
@@ -216,6 +264,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
+    let rain_i = weather_info.y;
+    let overcast = weather_info.z;
+    let twilight = weather_info.w;
+
+    // Animated raindrop splash rings & micro-glints across the river surface when raining!
+    var rain_ring_crest = 0.0;
+    var rain_crown = 0.0;
+    if rain_i > 0.08 && dist < 56.0 {
+        let rain_fade = (1.0 - smoothstep(32.0, 56.0, dist)) * smoothstep(0.08, 0.32, rain_i);
+        if rain_fade > 0.01 {
+            let s1 = rain_splash_layer(p, t, 1.70, 1.25);
+            let s2 = rain_splash_layer(p + vec2<f32>(4.3, -6.7), t + 0.37, 2.85, 1.62);
+            slope += (s1.xy * 0.65 + s2.xy * 0.48) * (0.36 * rain_fade);
+            rain_ring_crest = (s1.z * 0.68 + s2.z * 0.52) * rain_fade;
+            rain_crown = (s1.w * 0.72 + s2.w * 0.58) * rain_fade;
+        }
+    }
+
     let N = normalize(vec3<f32>(slope.x, 1.0, slope.y));
     let R = reflect(-V, N);
     let ndv = clamp(dot(V, N), 0.0, 1.0);
@@ -227,7 +293,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p / 520.0 - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
-    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
+    let sun_col = mix(vec3<f32>(0.32, 0.44, 0.68), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
     // Refracted natural river-pebble streambed + sunlit caustics modulated by ripples & boulder wakes
     let refract_uv = p * 0.55 + slope * min(clean_depth, 1.2) * 0.85;
@@ -236,11 +302,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         pow(clamp(1.0 - abs(rip_h - 0.52) * 4.2, 0.0, 1.0), 3.0) * rip_fade
         + clamp(abs(patch_h) * 6.5 + boulder_wake * 0.22, 0.0, 0.85)
     ) * (1.0 - smoothstep(0.35, 1.95, clean_depth));
-    let bed_lit = bed_pebbles * (vec3<f32>(0.18, 0.22, 0.20) * day + sun_col * csh * (0.52 + 0.68 * caustic_wave));
+    let bed_amb = mix(vec3<f32>(0.045, 0.068, 0.115), vec3<f32>(0.18, 0.22, 0.20), day);
+    let bed_lit = bed_pebbles * (bed_amb + sun_col * csh * (0.52 + 0.68 * caustic_wave));
 
     let path_len = clean_depth / max(ndv, 0.22);
     let transmittance = exp(-vec3<f32>(1.15, 0.72, 0.88) * path_len);
-    let deep_water = vec3<f32>(0.022, 0.036, 0.024) * (0.20 + 0.80 * day) * csh;
+    let deep_water = mix(vec3<f32>(0.016, 0.028, 0.052), vec3<f32>(0.022, 0.036, 0.024), day) * csh;
     let under_col = mix(deep_water, bed_lit, transmittance);
 
     // Trace the reflected ray through the bank canopy height field
@@ -253,14 +320,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             cover = max(cover, smoothstep(0.2, 2.6, h - max(0.0, R.y) * s) * smoothstep(0.18, 0.48, s * R.y / max(h, 0.1)));
         }
     }
-    var refl_col = eval_sky(R, sun_dir, day, dusk) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
-    refl_col = mix(refl_col, vec3<f32>(0.052, 0.089, 0.056) * csh, cover * 0.84 * (1.0 - smoothstep(64.0, 100.0, dist)));
+    var refl_col = eval_sky(R, sun_dir, day, dusk, overcast) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
+    let canopy_refl = mix(vec3<f32>(0.014, 0.022, 0.036), vec3<f32>(0.052, 0.089, 0.056), day);
+    refl_col = mix(refl_col, canopy_refl * csh, cover * 0.84 * (1.0 - smoothstep(64.0, 100.0, dist)));
 
     let alignment = max(dot(R, sun_dir), 0.0);
-    let wake_glint = 1.0 + clamp(abs(patch_h) * 8.0 + boulder_wake * 0.35, 0.0, 1.2);
-    let glint = sun_col * (pow(alignment, 420.0) * 1.45 + pow(alignment, 36.0) * 0.12) * wake_glint * csh * day;
+    let wake_glint = 1.0 + clamp(abs(patch_h) * 8.0 + boulder_wake * 0.35 + rain_ring_crest * 1.4, 0.0, 1.5);
+    let glint_vis = mix(0.85, 1.0, day) * (1.0 - 0.65 * overcast);
+    let glint = sun_col * (pow(alignment, mix(180.0, 420.0, day)) * 1.45 + pow(alignment, 32.0) * 0.14) * wake_glint * csh * glint_vis;
 
     var color = mix(under_col, refl_col, clamp(fresnel * 0.90, 0.0, 0.94)) + glint;
+
+    // Delicate silver-white raindrop ring micro-glints & fresh splash crowns on the river surface
+    if rain_ring_crest > 0.005 || rain_crown > 0.005 {
+        let splash_tint = mix(vec3<f32>(0.24, 0.32, 0.48), vec3<f32>(0.76, 0.82, 0.88), day);
+        let sky_glint = refl_col * 0.48 + splash_tint * 0.52;
+        color += sky_glint * (rain_ring_crest * 0.52 + rain_crown * 0.85);
+    }
 
     // Delicate white shoreline meniscus, live PDE wake crest foam, and boulder collar/V-wake foam
     let shore_foam = (1.0 - smoothstep(0.01, 0.20, clean_depth))
@@ -268,18 +344,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                    * (0.45 + 0.55 * rip_fade);
     let pde_foam = smoothstep(0.14, 0.72, patch_foam) * (0.60 + 0.40 * bed_pebbles.r);
     let foam_a = clamp(max(max(shore_foam * 0.50, boulder_foam * 0.86), pde_foam * 0.46), 0.0, 0.88);
-    let foam_col = vec3<f32>(0.84, 0.87, 0.86) * (0.22 + 0.78 * day) * csh;
+    let foam_col = mix(vec3<f32>(0.26, 0.34, 0.48), vec3<f32>(0.84, 0.87, 0.86), day) * csh;
     color = mix(color, foam_col, foam_a);
 
-    let fog_day = vec3<f32>(0.54, 0.61, 0.70);
-    let fog_night = vec3<f32>(0.008, 0.018, 0.042);
+    let fog_day = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.46, 0.50, 0.55), overcast);
+    var fog_night = mix(vec3<f32>(0.032, 0.052, 0.095), vec3<f32>(0.028, 0.042, 0.072), overcast);
+    fog_night = mix(fog_night, vec3<f32>(0.16, 0.11, 0.19), twilight * 0.55);
     var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
+    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * (0.88 - 0.22 * overcast));
     let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day;
+    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day * (1.0 - 0.72 * overcast);
 
     let fog_d = max(dist - 78.0, 0.0);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00125, 0.0030, 1.0 - day) * 1.12);
+    let fog_t = 1.0 - exp(-fog_d * mix(0.00125 + 0.00055 * overcast, 0.0024, 1.0 - day) * 1.12);
     color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
 
     return vec4<f32>(color, 1.0);

@@ -1,5 +1,7 @@
 //! Dynamic Weather & Rain system for Rolling Downs:
-//! - Smooth transitions between Clear, Overcast, and Rain (`[R]` cycles, `--rain` / `--overcast` CLI flags)
+//! - Automatic organic Clear -> gathering Overcast -> passing Rain shower -> clearing Valley Mist -> Clear
+//!   cycle (~94 s) in interactive play; paused/deterministic during `--smoke`
+//! - Manual override via `[R]` (smoothly resumes drifting after a 45 s cooldown) and `--rain` / `--overcast` CLI flags
 //! - GPU-wrapped falling slanted rain streaks (1 draw call, zero fragment work when clear)
 //! - Low-lying drifting valley mist sheets & river-hollow wisps (1 draw call, zero work when clear)
 
@@ -14,6 +16,17 @@ use bevy::{
 };
 
 use super::{SceneState, river_center, river_half_width, wind::WindField};
+
+/// Full organic weather wave period (Clear -> Overcast -> Rain -> Valley Mist -> Clear).
+pub const AUTO_WEATHER_PERIOD_SECS: f32 = 94.0;
+/// Seconds after a manual `[R]` press before weather gently resumes drifting on its own.
+pub const MANUAL_WEATHER_COOLDOWN_SECS: f32 = 45.0;
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeatherPreset {
@@ -49,13 +62,17 @@ impl WeatherPreset {
     }
 }
 
-/// Live dynamic weather state shared with `sync_materials`, rain/mist rendering, and wildlife.
+/// Live dynamic weather state shared with `sync_materials`, rain/mist rendering, wind, and wildlife.
 #[derive(Resource, Clone, Debug)]
 pub struct WeatherState {
     pub preset: WeatherPreset,
     pub rain_intensity: f32,
     pub overcast: f32,
     pub wetness: f32,
+    pub mist_boost: f32,
+    pub auto_cycle: bool,
+    pub cycle_time: f32,
+    pub manual_cooldown: f32,
 }
 
 impl WeatherState {
@@ -66,45 +83,128 @@ impl WeatherState {
             rain_intensity,
             overcast,
             wetness,
+            mist_boost: 0.0,
+            auto_cycle: false,
+            cycle_time: Self::phase_for_preset(preset) * AUTO_WEATHER_PERIOD_SECS,
+            manual_cooldown: 0.0,
         }
     }
 
     pub fn from_args() -> Self {
         let args: Vec<String> = std::env::args().collect();
-        let preset = if args.iter().any(|a| a == "--rain") {
+        let smoke = args.iter().any(|a| a == "--smoke");
+        let cli_rain = args.iter().any(|a| a == "--rain");
+        let cli_overcast = args.iter().any(|a| a == "--overcast");
+        let preset = if cli_rain {
             WeatherPreset::Rain
-        } else if args.iter().any(|a| a == "--overcast") {
+        } else if cli_overcast {
             WeatherPreset::Overcast
         } else {
             WeatherPreset::Clear
         };
-        Self::from_preset(preset)
+        let mut state = Self::from_preset(preset);
+        state.auto_cycle = !smoke && !cli_rain && !cli_overcast;
+        state
+    }
+
+    fn phase_for_preset(preset: WeatherPreset) -> f32 {
+        match preset {
+            WeatherPreset::Clear => 0.05,
+            WeatherPreset::Overcast => 0.42,
+            WeatherPreset::Rain => 0.62,
+        }
+    }
+
+    /// Evaluate smooth `(rain, overcast, wetness, mist_boost)` targets along `[0, 1)` auto-weather phase:
+    /// `0.00..0.28` Clear -> `0.28..0.50` gathering Overcast -> `0.50..0.76` passing Rain shower
+    /// -> `0.76..1.00` clearing Valley Mist -> Clear.
+    pub fn eval_auto_targets(phase: f32) -> (f32, f32, f32, f32) {
+        let p = phase.rem_euclid(1.0);
+        let overcast = smoothstep(0.24, 0.48, p) * (1.0 - smoothstep(0.74, 0.94, p));
+        let rain = smoothstep(0.49, 0.59, p) * (1.0 - smoothstep(0.68, 0.77, p));
+        let rain_peak = (rain * 1.05).clamp(0.0, 1.0);
+        let overcast_total = (overcast * 0.84 + rain_peak * 0.22).clamp(0.0, 1.0);
+        // Wetness builds during overcast/rain and lingers through clearing valley mist before drying.
+        let wetness = (smoothstep(0.36, 0.56, p) * 0.25
+            + smoothstep(0.49, 0.60, p) * 0.75)
+            * (1.0 - smoothstep(0.77, 0.96, p));
+        // Clearing valley mist swells right as the rain passes and lifts gently as skies clear.
+        let mist_boost = smoothstep(0.70, 0.81, p) * (1.0 - smoothstep(0.87, 0.98, p)) * 0.58;
+        (
+            rain_peak,
+            overcast_total,
+            wetness.clamp(0.0, 1.0),
+            mist_boost.clamp(0.0, 1.0),
+        )
     }
 
     pub fn cycle(&mut self) {
         self.preset = self.preset.next();
+        self.cycle_time = Self::phase_for_preset(self.preset) * AUTO_WEATHER_PERIOD_SECS;
+        if self.auto_cycle {
+            self.manual_cooldown = MANUAL_WEATHER_COOLDOWN_SECS;
+        }
     }
 
     pub fn label(&self) -> &'static str {
-        self.preset.name()
+        if self.auto_cycle && self.manual_cooldown <= 0.0 {
+            if self.rain_intensity > 0.22 {
+                "Rain"
+            } else if self.mist_boost > 0.14 && self.overcast < 0.65 {
+                "Valley Mist"
+            } else if self.overcast > 0.28 {
+                "Overcast"
+            } else {
+                "Clear"
+            }
+        } else {
+            self.preset.name()
+        }
     }
 
-    /// Smoothly advance weather scalars toward the active preset's targets.
+    /// Clean uniform packing `(wetness, rain_intensity, overcast, twilight)` for terrain/water/woods integration.
+    pub fn weather_uniform(&self, twilight: f32) -> Vec4 {
+        Vec4::new(self.wetness, self.rain_intensity, self.overcast, twilight)
+    }
+
+    /// Smoothly advance weather scalars toward the active preset or organic auto-weather wave.
     pub fn step(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
-        let (target_rain, target_overcast, target_wet) = self.preset.targets();
+        let (target_rain, target_overcast, target_wet, target_mist) =
+            if self.auto_cycle && self.manual_cooldown <= 0.0 {
+                self.cycle_time = (self.cycle_time + dt).rem_euclid(AUTO_WEATHER_PERIOD_SECS);
+                let phase = self.cycle_time / AUTO_WEATHER_PERIOD_SECS;
+                let targets = Self::eval_auto_targets(phase);
+                self.preset = if targets.0 > 0.25 {
+                    WeatherPreset::Rain
+                } else if targets.1 > 0.30 {
+                    WeatherPreset::Overcast
+                } else {
+                    WeatherPreset::Clear
+                };
+                targets
+            } else {
+                if self.manual_cooldown > 0.0 {
+                    self.manual_cooldown = (self.manual_cooldown - dt).max(0.0);
+                }
+                let (r, o, w) = self.preset.targets();
+                (r, o, w, 0.0)
+            };
 
         let rain_rate = 1.0 - (-dt * 1.45).exp();
         let cloud_rate = 1.0 - (-dt * 0.95).exp();
         // Ground gets wet slightly faster than it dries out.
         let wet_speed = if target_wet > self.wetness { 0.85 } else { 0.35 };
         let wet_rate = 1.0 - (-dt * wet_speed).exp();
+        let mist_rate = 1.0 - (-dt * 0.65).exp();
 
         self.rain_intensity = (self.rain_intensity + (target_rain - self.rain_intensity) * rain_rate)
             .clamp(0.0, 1.0);
         self.overcast =
             (self.overcast + (target_overcast - self.overcast) * cloud_rate).clamp(0.0, 1.0);
         self.wetness = (self.wetness + (target_wet - self.wetness) * wet_rate).clamp(0.0, 1.0);
+        self.mist_boost =
+            (self.mist_boost + (target_mist - self.mist_boost) * mist_rate).clamp(0.0, 1.0);
     }
 
     /// Drives `sky_state.z` cloud cover smoothly without altering Clear baseline (`overcast == 0`).
@@ -120,7 +220,7 @@ impl WeatherState {
 
     /// Valley mist & rain-haze density (`0.0` in Clear).
     pub fn mist_density(&self) -> f32 {
-        (self.overcast * 0.44 + self.rain_intensity * 0.56).clamp(0.0, 1.0)
+        (self.overcast * 0.44 + self.rain_intensity * 0.56 + self.mist_boost).clamp(0.0, 1.0)
     }
 
     /// Subtle daylight intensity factor (`1.0` in Clear so existing day/sunset lighting is untouched).
@@ -353,12 +453,8 @@ fn update_weather(
     let dt = time.delta_secs().min(0.05);
     weather.step(dt);
 
-    let sun_dir = if state.golden_hour {
-        Vec3::new(0.64, 0.165, -0.75).normalize()
-    } else {
-        Vec3::new(0.68, 0.57, -0.55).normalize()
-    };
-    let lighting = sun_dir.extend(weather.day_factor());
+    let tod = state.time_of_day();
+    let lighting = tod.light_dir.extend((tod.day * weather.day_factor()).clamp(0.0, 1.0));
     let base_cover = 0.47 + 0.06 * (wind_field.time * 0.025).sin();
     let sky_state = Vec4::new(
         state.drift.x,
@@ -447,5 +543,71 @@ mod tests {
         assert!(w.rain_intensity < 0.01);
         assert!(w.overcast < 0.01);
         assert!(w.wetness < 0.02);
+    }
+
+    #[test]
+    fn auto_weather_cycles_through_all_stages_and_respects_cooldown() {
+        let mut w = WeatherState::from_preset(WeatherPreset::Clear);
+        w.auto_cycle = true;
+        w.cycle_time = 0.0;
+
+        let mut saw_clear = false;
+        let mut saw_overcast = false;
+        let mut saw_rain = false;
+        let mut saw_mist = false;
+        let mut max_wetness = 0.0f32;
+
+        // Step through one full auto-weather cycle (~94s) in 0.1s ticks
+        let steps = (AUTO_WEATHER_PERIOD_SECS / 0.1) as usize + 20;
+        for _ in 0..steps {
+            w.step(0.1);
+            max_wetness = max_wetness.max(w.wetness);
+            match w.label() {
+                "Clear" => saw_clear = true,
+                "Overcast" => saw_overcast = true,
+                "Rain" => saw_rain = true,
+                "Valley Mist" => saw_mist = true,
+                _ => {}
+            }
+        }
+        assert!(saw_clear, "auto-weather should visit Clear");
+        assert!(saw_overcast, "auto-weather should visit Overcast");
+        assert!(saw_rain, "auto-weather should visit Rain");
+        assert!(saw_mist, "auto-weather should visit Valley Mist");
+        assert!(max_wetness > 0.85, "rain shower should soak ground wetness");
+
+        // Manual [R] override holds during cooldown, then gently resumes auto drift
+        w.preset = WeatherPreset::Clear;
+        w.cycle(); // Overcast + cooldown
+        assert!(w.manual_cooldown > 0.0);
+        assert_eq!(w.label(), "Overcast");
+        let saved_cycle = w.cycle_time;
+        for _ in 0..50 {
+            w.step(0.1);
+        }
+        assert_eq!(w.cycle_time, saved_cycle);
+        for _ in 0..500 {
+            w.step(0.1);
+        }
+        assert_eq!(w.manual_cooldown, 0.0);
+        assert_ne!(w.cycle_time, saved_cycle);
+    }
+
+    #[test]
+    fn smoke_weather_stays_deterministic() {
+        let mut clear = WeatherState::from_preset(WeatherPreset::Clear);
+        let mut rain = WeatherState::from_preset(WeatherPreset::Rain);
+        assert!(!clear.auto_cycle);
+        assert!(!rain.auto_cycle);
+        for _ in 0..600 {
+            clear.step(0.05);
+            rain.step(0.05);
+        }
+        assert_eq!(clear.rain_intensity, 0.0);
+        assert_eq!(clear.overcast, 0.0);
+        assert_eq!(clear.wetness, 0.0);
+        assert_eq!(clear.mist_density(), 0.0);
+        assert!((rain.rain_intensity - 1.0).abs() < 1e-5);
+        assert!((rain.wetness - 1.0).abs() < 1e-5);
     }
 }
