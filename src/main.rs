@@ -15,6 +15,7 @@ struct Mirror;
 
 mod meadow;
 mod metrics;
+mod rendering;
 mod ripples;
 mod weather;
 mod wildlife;
@@ -59,8 +60,11 @@ impl Material for Water {
     fn fragment_shader() -> ShaderRef {
         "water.wgsl".into()
     }
-    fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Blend
+    fn vertex_shader() -> ShaderRef {
+        "water.wgsl".into()
+    }
+    fn reads_view_transmission_texture(&self) -> bool {
+        true
     }
 }
 #[derive(Resource)]
@@ -145,10 +149,22 @@ fn main() {
                 }),
             #[cfg(feature = "firstone")]
             firstone_assets,
-            MaterialPlugin::<Water>::default(),
+            MaterialPlugin::<Water> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
             MaterialPlugin::<stream::Terrain>::default(),
-            MaterialPlugin::<horizon::Sky>::default(),
-            MaterialPlugin::<horizon::Ridge>::default(),
+            MaterialPlugin::<horizon::Sky> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            MaterialPlugin::<horizon::Ridge> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
             MaterialPlugin::<meadow::Grass>::default(),
         ))
         .add_systems(
@@ -156,6 +172,7 @@ fn main() {
             profile.run_if(|| std::env::args().any(|a| a == "--profile")),
         )
         .init_resource::<weather::Weather>()
+        .init_resource::<rendering::Lighting>()
         .add_systems(
             Startup,
             (
@@ -197,6 +214,7 @@ fn main() {
     archive_run(&run_dir);
 }
 fn setup(
+    lighting: Res<rendering::Lighting>,
     weather: Res<crate::weather::Weather>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -209,7 +227,7 @@ fn setup(
     mut session: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    world::spawn(&mut commands, &mut meshes, &mut mats, &assets);
+    world::spawn(&mut commands, &mut meshes, &mut mats, &assets, &lighting);
     session.trees = forest::spawn(
         &mut commands,
         &mut meshes,
@@ -217,11 +235,23 @@ fn setup(
         &assets,
         &mut wind,
         &weather,
+        &lighting,
     );
     let reflection = images.add(Image::new_target_texture(
         (win.physical_width() / 4).max(1),
         (win.physical_height() / 4).max(1),
         bevy::render::render_resource::TextureFormat::bevy_default(),
+    ));
+    commands.spawn((
+        stream::Follow,
+        bevy::light::FogVolume {
+            density_factor: 0.008,
+            scattering: 0.22,
+            absorption: 0.12,
+            light_intensity: 0.16,
+            ..default()
+        },
+        Transform::from_xyz(0., 2., 0.).with_scale(Vec3::new(125., 7., 125.)),
     ));
     commands.spawn((
         Mirror,
@@ -243,7 +273,7 @@ fn setup(
         stream::Follow,
         Name::new("River"),
         RenderLayers::layer(1),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(260., 260.).subdivisions(156))),
         MeshMaterial3d(water.add(Water {
             clouds: weather.map.clone(),
             sky_state: Vec4::ZERO,
@@ -259,6 +289,7 @@ fn setup(
     ));
     commands.spawn((
         RenderLayers::layer(0).with(1).with(2),
+        bevy::light::VolumetricLight,
         DirectionalLight {
             illuminance: 9200.,
             shadows_enabled: true,

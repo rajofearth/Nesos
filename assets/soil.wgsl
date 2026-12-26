@@ -45,7 +45,7 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
  let cliff=mix(rock*0.59,moss*0.72,max(in.color.b,far*0.54));
  let surface=mix(mix(soil_cover,mix(bank*0.38,moss*vec3(0.41,0.58,0.29),smoothstep(0.,0.23,p.y)),wet),cliff,slope*(1.-far*0.25*smoothstep(0.64,0.93,in.world_normal.y)));
  pbr.material.base_color=vec4(shade(p)*surface*(1.-0.43*wet),1.);
- pbr.material.perceptual_roughness=0.96-0.42*wet;
+ pbr.material.perceptual_roughness*=1.-0.48*wet;
  var out:FragmentOutput;
  let lit=apply_pbr_lighting(pbr);
  // Apply gentle height-weighted aerial haze directly, bypassing

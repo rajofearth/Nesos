@@ -200,6 +200,7 @@ pub fn spawn(
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
+    lighting: &crate::rendering::Lighting,
 ) {
     let materials = [
         "coast_sand_rocks_02.png",
@@ -208,11 +209,17 @@ pub fn spawn(
         "needles.png",
     ]
     .map(|p| {
-        mats.add(StandardMaterial {
+        let mut mat = StandardMaterial {
             base_color_texture: Some(texture(assets, p)),
             perceptual_roughness: 0.92,
             ..default()
-        })
+        };
+        if p.starts_with("coast") {
+            lighting.gravel.apply(&mut mat);
+        } else {
+            lighting.ground.apply(&mut mat);
+        }
+        mats.add(mat)
     });
     for tile in 0..16 {
         let (n, step, ox, oz) = (
@@ -281,6 +288,7 @@ pub fn spawn(
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.clone());
             mesh.insert_indices(Indices::U32(indices));
+            let _ = mesh.generate_tangents();
             c.spawn((
                 Name::new(format!("Terrain {tile}/{g}")),
                 Mesh3d(meshes.add(mesh)),

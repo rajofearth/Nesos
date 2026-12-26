@@ -32,7 +32,7 @@ struct Focus(usize);
 const OPTIONS: [(&str, &[&str]); 11] = [
     ("Display", &["1280 x 800", "1920 x 1200", "Fullscreen"]),
     ("Shadows", &["Off", "On"]),
-    ("Anti-aliasing", &["FXAA", "4x MSAA", "Off"]),
+    ("Anti-aliasing", &["FXAA", "4x MSAA", "Off", "TAA"]),
     ("Bloom", &["Off", "On"]),
     ("Colour", &["Natural", "Cinema"]),
     ("Mouse sensitivity", &["Slow", "Normal", "Fast"]),
@@ -49,7 +49,7 @@ const DEFAULT: [usize; 11] = [0, 1, 0, 1, 1, 1, 4, 1, 0, 0, 0];
 const TIPS: [&str; 11] = [
     "Borderless fullscreen fills this display. Window sizes grey out while fullscreen; press F11 to return to a window.",
     "Sun shadows across the valley. Off lifts the frame rate on older cards, On grounds every trunk and ridge.",
-    "Softens jagged edges on foliage and far ridges. FXAA is the cheapest, 4x MSAA the cleanest.",
+    "Softens jagged edges on foliage and far ridges. TAA adds contact shading, motion blur and volume lighting.",
     "Soft glow around bright sky and water highlights. Costs a little frame time.",
     "Natural keeps daylight neutral. Cinema deepens contrast and warms the greens.",
     "How far the view turns per mouse count. Slow suits careful survey work.",
@@ -186,7 +186,7 @@ fn preset(v: &mut [usize; 11], level: usize) {
     v[10] = if level == 2 { 1 } else { 0 };
     let display = v[0];
     v[..5].copy_from_slice(&match level {
-        1 => [1, 1, 1, 1, 1],
+        1 => [1, 1, 3, 1, 1],
         2 => [0, 0, 0, 0, 0],
         _ => [0, 1, 0, 1, 1],
     });
@@ -1459,6 +1459,8 @@ fn next_choice(menu: &Menu, option: usize, step: isize) -> Option<usize> {
     None
 }
 fn apply(
+    lighting: Res<super::rendering::Lighting>,
+    mirror: Single<Entity, With<super::Mirror>>,
     menu: Res<Menu>,
     mut pages: Query<(&Page, &mut Node)>,
     mut win: Single<(&mut Window, &mut CursorOptions)>,
@@ -1547,9 +1549,17 @@ fn apply(
         }
     }
     let ultra = v[8] == 1;
-    shadow.size = if ultra { 4096 } else { 1024 };
+    shadow.size = if ultra { 2048 } else { 1024 };
     c.entity(cam.0)
         .insert(if v[2] == 1 { Msaa::Sample4 } else { Msaa::Off });
+    super::rendering::quality(&mut c, cam.0, v[2] == 3);
+    for camera in [cam.0, *mirror] {
+        if ultra || v[2] == 3 {
+            c.entity(camera).insert(lighting.environment.clone());
+        } else {
+            c.entity(camera).remove::<EnvironmentMapLight>();
+        }
+    }
     if v[2] == 0 {
         c.entity(cam.0)
             .insert(bevy::anti_alias::fxaa::Fxaa::default());
@@ -1646,6 +1656,7 @@ fn scale_view(
 }
 
 fn atmosphere(
+    mut probes: Query<&mut EnvironmentMapLight>,
     mut weather: ResMut<super::weather::Weather>,
     mut terrain: ResMut<Assets<super::stream::Terrain>>,
     mut menu: ResMut<Menu>,
@@ -1718,7 +1729,7 @@ fn atmosphere(
     for (_, m) in terrain.iter_mut() {
         m.extension.sky_state = shadow;
     }
-    sun.0.shadows_enabled = day > 0.12;
+    sun.0.shadows_enabled = menu.values[1] == 1 && day > 0.12;
     sun.0.illuminance = 400. + day * (3500. + 3350. * elevation);
     sun.0.color = Color::srgb(
         0.54 + day * 0.46,
@@ -1726,7 +1737,14 @@ fn atmosphere(
         1. - day * 0.38 * (1. - elevation),
     );
     *sun.1 = Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y);
-    ambient.brightness = 460. + day * 1100.;
+    ambient.brightness = if probes.is_empty() {
+        460. + day * 1100.
+    } else {
+        380. + day * 820.
+    };
+    for mut probe in &mut probes {
+        probe.intensity = 18. + day * 215.;
+    }
     for (_, sky) in skies.iter_mut() {
         sky.lighting = dir.extend(day);
         sky.sky_state = clouds;

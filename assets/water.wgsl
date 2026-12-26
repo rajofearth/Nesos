@@ -1,4 +1,5 @@
-#import bevy_pbr::forward_io::VertexOutput
+#import bevy_pbr::{forward_io::{Vertex,VertexOutput}, mesh_functions, view_transformations::position_world_to_clip}
+#import bevy_pbr::mesh_view_bindings::{view_transmission_texture,view_transmission_sampler}
 #import bevy_pbr::shadows::fetch_spot_shadow
 #import bevy_pbr::mesh_view_bindings::{view, globals, fog}
 
@@ -86,6 +87,26 @@ fn patch_slope(p:vec2<f32>)->vec2<f32>{
 fn bottom_depth(q:vec2<u32>)->f32{
  let i=q.x+32u*q.y;
  return bed[i/4u][i%4u];
+}
+@vertex
+fn vertex(v:Vertex)->VertexOutput {
+    var out:VertexOutput;
+    let model=mesh_functions::get_world_from_local(v.instance_index);
+    // Pack more vertices into the near 12 metres without shrinking the lake.
+    let a=abs(v.position.xz)/130.0;
+    let q=v.position.xz*(0.092+0.908*a*a);
+    var pos=mesh_functions::mesh_position_local_to_world(model,vec4(q.x,0.0,q.y,1.0));
+    let near=1.0-smoothstep(13.0,38.0,length(q));
+    let field=swell(pos.xz*vec2(0.49,0.82)-vec2(0.11,0.48)*globals.time);
+    pos.y+=(field.x-0.5)*0.032*near;
+    out.world_position=pos;
+    out.position=position_world_to_clip(pos.xyz);
+    out.world_normal=vec3(0.0,1.0,0.0);
+    out.uv=v.uv;
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index=v.instance_index;
+#endif
+    return out;
 }
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -230,15 +251,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     color+=sediment*caustic*(0.04+0.18*day)+warmth*caustic*0.035*day;
     let mineral = mix(vec3(0.022,0.036,0.031),sediment,0.14+0.62*stone.x+0.24*grit.x);
     let bed_light = (0.25+0.75*grit.z)*(0.42+0.58*stone.z);
-    color+=mineral*bed_light*0.6*detail_fade*(0.06+0.94*day);
+    color+=mineral*bed_light*0.16*detail_fade*(0.06+0.94*day);
     // Subtle frothy edge foam where shallow flow meets the gravel bank.
     let edge_foam=(1.-smoothstep(0.015,0.14,bottom))*smoothstep(0.32,0.78,moving_ripples.x+0.25*detail.x)*detail_fade;
     let foam_col=mix(vec3(0.08,0.11,0.16),vec3(0.76,0.80,0.82),day);
     color=mix(color,foam_col,edge_foam*0.28);
     let path_length=max(0.04,bottom-relief*detail_fade)/max(0.18,facing);
-    let transmission=min(1.,exp(-0.84*path_length)*(1.-fresnel)*(0.58+0.40*spot)
-        *mix(1.,0.88+0.26*stone.x,detail_fade*0.5));
-    let out_rgb=color*cloud_sh+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path));
+    // The opaque pass already contains the stones, reeds, and fish below the surface.
+    let refracted=refract(-v,normal,1.0/1.333);
+    let flat_ray=refract(-v,vec3(0.,1.,0.),1.0/1.333);
+    let offset=(refracted-flat_ray)*min(bottom,1.6);
+    let bent=position_world_to_clip(in.world_position.xyz+offset);
+    let shifted=bent.xy/max(0.001,bent.w)*vec2(0.5,-0.5)+0.5;
+    let safe_uv=clamp(mix(screen,shifted,edge_fade*smoothstep(0.02,0.25,bottom)),vec2(0.001),vec2(0.999));
+    let through=textureSampleLevel(view_transmission_texture,view_transmission_sampler,safe_uv,0.0).rgb;
+    let transmission=exp(-vec3(0.89,0.42,0.32)*path_length)*(1.-fresnel);
+    let film=1.-smoothstep(0.0,0.07,bottom);
+    let glancing=pow(1.-facing,3.);
+    let surface=mix(color,reflection,film*glancing*0.32);
+    let out_rgb=mix(surface*cloud_sh,through,transmission*0.82)+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path));
     // Distance haze matching sky.wgsl and ridge.wgsl (bypasses broken apply_fog on Adreno VK).
     let view_dist=length(eye);
     let fog_density=max(fog.be.x*0.68,0.004);
@@ -248,5 +279,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let column=view_dist*(1.-exp(-height_k))/height_k;
     let mist=1.-exp(-column*(0.0015+0.015*dusk)*(0.75+0.4*clock_field.x));
     let fogged=mix(mix(out_rgb,haze,fog_t),haze,mist);
-    return vec4(fogged,clamp(mix(1.-transmission,1.,fog_t*0.65),0.,1.));
+    return vec4(fogged,1.0);
 }

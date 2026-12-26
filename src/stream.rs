@@ -94,6 +94,7 @@ pub fn grade() -> ColorGrading {
     g
 }
 pub fn init(
+    lighting: Res<crate::rendering::Lighting>,
     weather: Res<crate::weather::Weather>,
     mut c: Commands,
     mut mats: ResMut<Assets<Terrain>>,
@@ -127,10 +128,14 @@ pub fn init(
         home: 0,
         center: IVec2::splat(-999),
         material: mats.add(Terrain {
-            base: StandardMaterial {
-                base_color_texture: Some(texture(&assets, "forest_ground_04.png")),
-                perceptual_roughness: 0.96,
-                ..default()
+            base: {
+                let mut mat = StandardMaterial {
+                    base_color_texture: Some(texture(&assets, "forest_ground_04.png")),
+                    perceptual_roughness: 0.96,
+                    ..default()
+                };
+                lighting.ground.apply(&mut mat);
+                mat
             },
             extension: Soil {
                 clouds: weather.map.clone(),
@@ -253,7 +258,7 @@ fn build(k: IVec2) -> Tile {
             }
         }
     }
-    let ground = Mesh::new(
+    let mut ground = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
@@ -262,6 +267,7 @@ fn build(k: IVec2) -> Tile {
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
     .with_inserted_indices(Indices::U32(indices));
+    let _ = ground.generate_tangents();
     let mut state = seed(k);
     let mut rand = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);

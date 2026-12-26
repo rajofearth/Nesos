@@ -34,6 +34,7 @@ pub fn spawn(
     assets: &AssetServer,
     wind: &mut Assets<crate::meadow::Grass>,
     weather: &crate::weather::Weather,
+    lighting: &crate::rendering::Lighting,
 ) -> usize {
     let mat_handles = build_materials(mats);
     for i in 1..=3 {
@@ -63,6 +64,7 @@ pub fn spawn(
     }
     let bark = mats.get_mut(&mat_handles[0]).unwrap();
     bark.base_color = Color::srgb(0.64, 0.61, 0.57);
+    lighting.bark.apply(bark);
     bark.reflectance = 0.035;
     bark.perceptual_roughness = 0.98;
     bark.base_color_texture = Some(crate::world::texture(assets, "bark_brown_02.png"));
@@ -226,7 +228,7 @@ impl MeshBuilder {
                 })
                 .collect()
         };
-        Mesh::new(
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
@@ -241,7 +243,11 @@ impl MeshBuilder {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_indices(Indices::U32(self.indices));
+        if mat == MAT_BARK {
+            let _ = mesh.generate_tangents();
+        }
+        mesh
     }
 }
 

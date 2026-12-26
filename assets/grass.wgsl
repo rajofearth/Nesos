@@ -1,4 +1,9 @@
-#import bevy_pbr::{mesh_functions,forward_io::{Vertex,VertexOutput},mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
+#import bevy_pbr::{mesh_functions,mesh_view_bindings::{globals,view},view_transformations::position_world_to_clip}
+#ifdef PREPASS_PIPELINE
+#import bevy_pbr::prepass_io::{Vertex,VertexOutput}
+#else
+#import bevy_pbr::forward_io::{Vertex,VertexOutput}
+#endif
 @group(#{MATERIAL_BIND_GROUP}) @binding(106) var clouds: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(107) var cloud_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> sky_state: vec4<f32>;
@@ -63,7 +68,11 @@ fn vertex(v:Vertex)->VertexOutput{
  let coarse=max(1.-smoothstep(10.,26.,dist),smoothstep(69.,103.,dist));
  p.y-=select(smoothstep(38.,65.,dist),coarse,tuft)*(abs(v.uv.y)*v.uv.x+0.11);
  // Restore some projected width as a ribbon turns edge-on.
+#ifdef VERTEX_NORMALS
  let facing = v.normal.xz;
+#else
+ let facing = vec2(0.);
+#endif
  let eye = away * inverseSqrt(max(dot(away,away),0.0001));
  let alignment = dot(facing,eye)*inverseSqrt(max(dot(facing,facing),0.0001));
  let edge = (1.-abs(alignment))*smoothstep(0.01,0.04,dot(facing,facing));
@@ -72,10 +81,28 @@ fn vertex(v:Vertex)->VertexOutput{
  }
  out.world_position=vec4(p,1.);
  out.position=position_world_to_clip(p);
+#ifdef PREPASS_PIPELINE
+#ifdef MOTION_VECTOR_PREPASS
+ out.previous_world_position=out.world_position;
+#endif
+#ifdef UNCLIPPED_DEPTH_ORTHO_EMULATION
+ out.unclipped_depth=out.position.z;
+ out.position.z=min(1.,out.position.z);
+#endif
+#ifdef NORMAL_PREPASS_OR_DEFERRED_PREPASS
+ out.world_normal=v.normal;
+#endif
+#else
  out.world_normal=select(normalize(mix(v.normal,vec3(0.,1.,0.),smoothstep(3.,22.,length(away))*0.85)),normalize(v.normal+vec3(0.,select(0.,0.21,v.color.w==0.),0.)),strength<0.);
+#endif
  out.color=vec4(1.); if strength>0. {out.color=vec4(mix(v.color.rgb,vec3(0.046,0.072,0.024),smoothstep(8.,32.,dist)*0.32),v.color.a);}
+#ifndef PREPASS_PIPELINE
  out.color=vec4(out.color.rgb*shade(p),out.color.a);
+#endif
  out.uv=v.uv;
+#ifdef VERTEX_TANGENTS
+ out.world_tangent=v.tangent;
+#endif
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
  out.instance_index=v.instance_index;
 #endif

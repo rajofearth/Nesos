@@ -25,6 +25,9 @@ pub struct Wind {
     pub trail: [Vec4; 4],
 }
 impl MaterialExtension for Wind {
+    fn prepass_vertex_shader() -> ShaderRef {
+        "grass.wgsl".into()
+    }
     fn vertex_shader() -> ShaderRef {
         "grass.wgsl".into()
     }
