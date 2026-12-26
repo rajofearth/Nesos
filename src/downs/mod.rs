@@ -7,6 +7,7 @@ pub mod audio;
 pub mod field;
 pub mod fireflies;
 pub mod grass;
+pub mod quality;
 pub mod river_life;
 pub mod understory;
 pub mod weather;
@@ -653,6 +654,7 @@ pub fn setup(
     mut sky_mats: ResMut<Assets<DownsSkyMat>>,
     wind_field: Res<wind::WindField>,
     local_field: Res<field::LocalField>,
+    launch: Res<quality::LaunchConfig>,
     assets: Res<AssetServer>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
@@ -819,30 +821,38 @@ pub fn setup(
         clouds.clone(),
         local_field.terrain_tex.clone(),
         local_field.clump_tex.clone(),
+        launch.quality,
     );
 
-    // Compact HUD
-    commands.spawn((
-        HudText,
-        if std::env::args().any(|a| a == "--clean") {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        },
-        Text::new(""),
-        TextFont {
-            font_size: 14.5,
-            ..default()
-        },
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(12),
-            right: px(12),
-            padding: UiRect::axes(px(10), px(7)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.01, 0.02, 0.03, 0.72)),
-    ));
+    // Quiet top-right status pill (padded container + crisp text child, hidden on --clean)
+    commands
+        .spawn((
+            if launch.clean {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(14),
+                right: px(14),
+                padding: UiRect::axes(px(12), px(6)),
+                ..default()
+            },
+            BorderRadius::all(px(6)),
+            BackgroundColor(Color::srgba(0.03, 0.04, 0.05, 0.60)),
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                HudText,
+                Text::new(""),
+                TextFont {
+                    font_size: 13.5,
+                    ..default()
+                },
+                TextColor(Color::srgba(0.94, 0.93, 0.90, 0.92)),
+            ));
+        });
 
     if !smoke {
         cursor.grab_mode = CursorGrabMode::Locked;
@@ -879,6 +889,8 @@ pub fn control(
     woods: Res<woods::Woods>,
     mut wind_field: ResMut<wind::WindField>,
     weather: Res<weather::WeatherState>,
+    quality: Res<quality::QualityState>,
+    tour: Res<quality::ScenicTour>,
     mut cam: Single<&mut Transform, With<DownsCamera>>,
     mut sky_follow: Query<&mut Transform, (With<FollowSky>, Without<DownsCamera>)>,
     mut hud: Single<&mut Text, With<HudText>>,
@@ -921,7 +933,7 @@ pub fn control(
         **cam = wide_ridge_view();
     }
 
-    if !state.smoke && win.focused {
+    if !state.smoke && !tour.active && win.focused {
         let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
         let delta = mouse.delta * 0.0024;
         let yaw = yaw - delta.x;
@@ -998,41 +1010,33 @@ pub fn control(
         state.samples += 1;
 
         let tod = state.time_of_day();
-        hud.0 = if state.hud_expanded {
-            let sync = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
-                "Uncapped"
-            } else {
-                "VSync"
-            };
-            format!(
-                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nTime [T]: {}   Wind [G]: {}   Weather [R]: {}   VSync [V]   Views [1-5]\nXYZ {:.0}, {:.1}, {:.0}",
+        hud.0 = quality::format_hud_pill(
+            state.fps,
+            state.hud_expanded,
+            quality.preset,
+            tour.active,
+            &wind_field,
+            &weather,
+            &win,
+            cam.translation,
+        );
+
+        if state.smoke {
+            let (rw, rh, _) = quality::scaled_render_dims(
+                quality.preset,
+                win.physical_width(),
+                win.physical_height(),
+            );
+            println!(
+                "sample={} fps={:.1} ms={:.1} res={}x{} render={}x{} quality={} tod={} wind={} weather={}",
+                state.samples,
                 state.fps,
                 1000.0 / state.fps.max(1.0),
                 win.physical_width(),
                 win.physical_height(),
-                tod.phase_name,
-                wind_field.preset_name(),
-                weather.label(),
-                cam.translation.x,
-                cam.translation.y,
-                cam.translation.z,
-            )
-        } else {
-            format!(
-                "{:.0} FPS  |  {}  |  {}  |  {}",
-                state.fps,
-                tod.phase_name,
-                wind_field.preset_name(),
-                weather.label()
-            )
-        };
-
-        if state.smoke {
-            println!(
-                "sample={} fps={:.1} ms={:.1} tod={} wind={} weather={}",
-                state.samples,
-                state.fps,
-                1000.0 / state.fps.max(1.0),
+                rw,
+                rh,
+                quality.preset.label(),
                 tod.phase_name,
                 wind_field.preset_name(),
                 weather.label()

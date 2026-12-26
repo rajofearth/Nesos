@@ -55,11 +55,105 @@ pub struct GrassUniforms {
 #[derive(Component, Clone, ExtractComponent)]
 pub struct GrassRing {
     pub uniforms: GrassUniforms,
+    pub base_ring: Vec4,
+    pub base_style: Vec4,
+    pub density_keep: f32,
     pub wind_tex: Handle<Image>,
     pub clouds_tex: Handle<Image>,
     pub terrain_tex: Handle<Image>,
     pub clump_tex: Handle<Image>,
     pub woods: Handle<Image>,
+}
+
+/// Scales a ring's `(ring, style, density_keep)` smoothly for a quality budget without
+/// introducing LOD overlap gaps or fold rings between Close -> Near -> Mid fescue.
+pub fn scaled_ring_params(
+    base_ring: Vec4,
+    base_style: Vec4,
+    budget: super::quality::GrassQualityBudget,
+) -> (Vec4, Vec4, f32) {
+    let [base_side, spacing, base_min_r, base_max_r] = base_ring.to_array();
+    let [base_width, height_mul, mode, base_fade] = base_style.to_array();
+
+    if (budget.fescue_distance - 1.0).abs() < 1e-4
+        && (budget.flora_distance - 1.0).abs() < 1e-4
+        && (budget.fescue_density - 1.0).abs() < 1e-4
+        && (budget.flora_density - 1.0).abs() < 1e-4
+        && (budget.blade_width_mul - 1.0).abs() < 1e-4
+    {
+        return (base_ring, base_style, 1.0);
+    }
+
+    if mode < 0.5 && base_min_r < 0.5 {
+        // Fescue Close (mode 0, min_r = 0): keep WGSL 4.8 m handoff span intact.
+        let max_r = (base_max_r * budget.fescue_distance).max(7.2);
+        let side = (((max_r * 2.04) / spacing).ceil() + 2.0).min(base_side);
+        (
+            Vec4::new(side, spacing, 0.0, max_r),
+            Vec4::new(base_width * budget.blade_width_mul, height_mul, mode, base_fade),
+            budget.fescue_density,
+        )
+    } else if mode < 0.5 {
+        // Fescue Near (mode 0, min_r > 0): anchor min_r to Close's max_r - 4.7 so WGSL's
+        // hardcoded 4.8 m fade-in matches Close's 4.8 m fade-out with zero fold ring.
+        let close_max = (11.5 * budget.fescue_distance).max(7.2);
+        let min_r = (close_max - 4.7).max(2.4);
+        let max_r = (base_max_r * budget.fescue_distance).max(min_r + 14.0);
+        let fade_span = (base_fade * budget.fescue_distance).clamp(7.0, base_fade);
+        let side = (((max_r * 1.42) / spacing).ceil() + 2.0).min(base_side);
+        (
+            Vec4::new(side, spacing, min_r, max_r),
+            Vec4::new(base_width * budget.blade_width_mul, height_mul, mode, fade_span),
+            budget.fescue_density,
+        )
+    } else if mode < 1.5 {
+        // Fescue Mid (mode 1): anchor min_r to Near's max_r - 14.0 so WGSL's 13.0 m fade-in
+        // overlaps Near's fade-out cleanly with zero gap.
+        let close_max = (11.5 * budget.fescue_distance).max(7.2);
+        let near_min = (close_max - 4.7).max(2.4);
+        let near_max = (36.0 * budget.fescue_distance).max(near_min + 14.0);
+        let min_r = (near_max - 14.0).max(10.0);
+        let max_r = (base_max_r * budget.fescue_distance).max(min_r + 36.0);
+        let fade_span = (base_fade * budget.fescue_distance).clamp(16.0, base_fade);
+        let side = (((max_r * 1.42) / spacing).ceil() + 2.0).min(base_side);
+        (
+            Vec4::new(side, spacing, min_r, max_r),
+            Vec4::new(base_width * budget.blade_width_mul, height_mul, mode, fade_span),
+            budget.fescue_density,
+        )
+    } else {
+        // Under-grass & ecological flora layers (all min_r = 0).
+        let max_r = (base_max_r * budget.flora_distance).max(4.5);
+        let fade_span = (base_fade * budget.flora_distance).clamp(2.0, max_r * 0.45);
+        let centered = mode > 5.5 && mode < 7.5;
+        let span_mul = if centered { 2.04 } else { 1.42 };
+        let side = (((max_r * span_mul) / spacing).ceil() + 2.0).min(base_side);
+        let width = if mode > 5.5 && mode < 6.5 {
+            base_width * budget.blade_width_mul
+        } else {
+            base_width
+        };
+        (
+            Vec4::new(side, spacing, 0.0, max_r),
+            Vec4::new(width, height_mul, mode, fade_span),
+            budget.flora_density,
+        )
+    }
+}
+
+/// Applies `preset` to every spawned `GrassRing` (safe to call at startup or live on `[Q]`).
+pub fn apply_quality_preset(
+    preset: super::quality::QualityPreset,
+    rings: &mut Query<&mut GrassRing>,
+) {
+    let budget = preset.grass_budget();
+    for mut ring in rings.iter_mut() {
+        let (scaled_ring, scaled_style, density_keep) =
+            scaled_ring_params(ring.base_ring, ring.base_style, budget);
+        ring.uniforms.ring = scaled_ring;
+        ring.uniforms.style = scaled_style;
+        ring.density_keep = density_keep;
+    }
 }
 
 fn finish_mesh(pos: Vec<[f32; 3]>, extra: Vec<[f32; 4]>, idx: Vec<u32>) -> Mesh {
@@ -626,9 +720,23 @@ struct VisibleCells {
     eye: Vec3,
     forward: Vec3,
     projection: Vec2,
+    ring_sig: u64,
 }
 
+#[cfg(test)]
 fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring: Vec4, style: Vec4) {
+    collect_cells_with_density(bytes, eye, forward, proj, ring, style, 1.0);
+}
+
+fn collect_cells_with_density(
+    bytes: &mut Vec<u8>,
+    eye: Vec3,
+    forward: Vec3,
+    proj: Vec2,
+    ring: Vec4,
+    style: Vec4,
+    density_keep: f32,
+) {
     let [side, spacing, inner, outer] = ring.to_array();
     let mode = style.z;
     let fade_span = style.w;
@@ -674,6 +782,13 @@ fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring
             let front = delta.dot(dir);
             if d2 > safe2 && front < d2.sqrt() * limit - 1.2 - 2. * pad {
                 continue;
+            }
+            if density_keep < 0.999 {
+                let q_dither =
+                    super::hash21(Vec2::new(col, row) + Vec2::new(17.3 + mode * 11.7, 53.9));
+                if q_dither > density_keep {
+                    continue;
+                }
             }
             // CPU-side ecological patch + stochastic dither pre-culling for under-grass & flora
             // so culled botanical cells never waste GPU vertex shader invocations!
@@ -724,6 +839,18 @@ fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring
     }
 }
 
+fn ring_signature(rings: &Query<(Entity, &GrassRing)>) -> u64 {
+    let mut sig = 0x9e37_79b9_7f4a_7c15u64;
+    for (_, ring) in rings {
+        for v in ring.uniforms.ring.to_array() {
+            sig = sig.rotate_left(7) ^ (v.to_bits() as u64);
+        }
+        sig = sig.rotate_left(5) ^ (ring.uniforms.style.w.to_bits() as u64);
+        sig = sig.rotate_left(9) ^ (ring.density_keep.to_bits() as u64);
+    }
+    sig
+}
+
 fn prepare_visible_cells(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -732,16 +859,17 @@ fn prepare_visible_cells(
     rings: Query<(Entity, &GrassRing)>,
     mut scratch: Local<Vec<u8>>,
 ) {
+    let sig = ring_signature(&rings);
     for (entity, view, previous) in &views {
         let eye = view.world_from_view.translation();
         let forward = -view.world_from_view.to_matrix().z_axis.truncate();
         let projection = Vec2::new(view.clip_from_view.x_axis.x, view.clip_from_view.y_axis.y);
-        // Ring envelopes are fixed on spawn. Wind, sun and trail updates
-        // only affect WGSL, so stationary views can keep the same GPU buffer.
+        // Stationary views keep the same GPU buffer unless quality/ring parameters change.
         if previous.is_some_and(|old| {
             old.eye == eye
                 && old.forward == forward
                 && old.projection == projection
+                && old.ring_sig == sig
                 && old.ranges.len() == rings.iter().len()
                 && old.ranges.iter().all(|(id, _)| rings.contains(*id))
         }) {
@@ -751,13 +879,14 @@ fn prepare_visible_cells(
         let mut ranges = Vec::new();
         for (id, ring) in &rings {
             let start = scratch.len() as u32 / 8;
-            collect_cells(
+            collect_cells_with_density(
                 &mut scratch,
                 eye,
                 forward,
                 projection,
                 ring.uniforms.ring,
                 ring.uniforms.style,
+                ring.density_keep,
             );
             ranges.push((id, start..scratch.len() as u32 / 8));
         }
@@ -780,6 +909,7 @@ fn prepare_visible_cells(
             eye,
             forward,
             projection,
+            ring_sig: sig,
         });
     }
 }
@@ -999,6 +1129,7 @@ pub fn spawn_rings(
     clouds_tex: Handle<Image>,
     terrain_tex: Handle<Image>,
     clump_tex: Handle<Image>,
+    preset: super::quality::QualityPreset,
 ) {
     let close_fescue = meshes.add(build_fescue_close_mesh());
     let near_fescue = meshes.add(build_fescue_near_mesh());
@@ -1029,6 +1160,7 @@ pub fn spawn_rings(
     //   - Ecological flora layers: clover mats & broadleaf ground rosettes (mode 2), golden oats & sorrel (mode 3),
     //     multi-species wildflower drifts (mode 4), close ground-hugging blooms (mode 7), damp sedge tufts (mode 8),
     //     and riverside reeds/cattails (mode 5).
+    let budget = preset.grass_budget();
     for (name, mesh, grid_side, spacing, min_r, max_r, width_mul, height_mul, mode, fade_span) in [
         ("Fescue Close Carpet", close_fescue, 102u32, 0.225f32, 0.0f32, 11.5f32, 1.0f32, 1.05f32, 0.0f32, 4.8f32),
         ("Fescue Near Ring", near_fescue, 134u32, 0.37f32, 6.8f32, 36.0f32, 1.38f32, 1.07f32, 0.0f32, 10.0f32),
@@ -1041,9 +1173,12 @@ pub fn spawn_rings(
         ("Damp Sedge & Sorrel Tufts", sedge_mesh, 60u32, 0.78f32, 0.0f32, 28.0f32, 1.0f32, 1.0f32, 8.0f32, 8.0f32),
         ("Riverside Reeds & Cattails", reed_mesh, 74u32, 1.42f32, 0.0f32, 72.0f32, 1.0f32, 1.06f32, 5.0f32, 14.0f32),
     ] {
+        let base_ring = Vec4::new(grid_side as f32, spacing, min_r, max_r);
+        let base_style = Vec4::new(width_mul, height_mul, mode, fade_span);
+        let (ring_v, style_v, density_keep) = scaled_ring_params(base_ring, base_style, budget);
         let mut uniforms = base_uniforms;
-        uniforms.ring = Vec4::new(grid_side as f32, spacing, min_r, max_r);
-        uniforms.style = Vec4::new(width_mul, height_mul, mode, fade_span);
+        uniforms.ring = ring_v;
+        uniforms.style = style_v;
         commands.spawn((
             Name::new(name),
             Mesh3d(mesh),
@@ -1051,6 +1186,9 @@ pub fn spawn_rings(
             NoFrustumCulling,
             GrassRing {
                 uniforms,
+                base_ring,
+                base_style,
+                density_keep,
                 wind_tex: wind_tex.clone(),
                 clouds_tex: clouds_tex.clone(),
                 terrain_tex: terrain_tex.clone(),
@@ -1144,5 +1282,53 @@ mod tests {
         assert!(under.len() < 94 * 94 * 3 / 4);
         let horiz = visible(eye, Vec3::NEG_Z, Vec4::new(94., 0.20, 0., 9.0), 6.);
         assert!(horiz.len() < 94 * 94 / 2);
+    }
+
+    #[test]
+    fn quality_scaling_preserves_fescue_overlap_and_reduces_cells() {
+        use super::super::quality::QualityPreset;
+
+        let close_base = (Vec4::new(102., 0.225, 0., 11.5), Vec4::new(1.0, 1.05, 0., 4.8));
+        let near_base = (Vec4::new(134., 0.37, 6.8, 36.0), Vec4::new(1.38, 1.07, 0., 10.0));
+        let mid_base = (Vec4::new(144., 1.18, 22.0, 124.0), Vec4::new(2.25, 1.06, 1., 32.0));
+
+        // High preset matches original rings verbatim.
+        let (cr_hi, cs_hi, cd_hi) =
+            scaled_ring_params(close_base.0, close_base.1, QualityPreset::High.grass_budget());
+        assert_eq!(cr_hi, close_base.0);
+        assert_eq!(cs_hi, close_base.1);
+        assert_eq!(cd_hi, 1.0);
+
+        let eye = Vec3::new(-58.0, 12.0, 42.0);
+        let forward = Vec3::new(0.6, -0.1, -0.8).normalize();
+        let proj = Vec2::new(1.04, 1.66);
+
+        let mut counts = Vec::new();
+        for preset in [
+            QualityPreset::High,
+            QualityPreset::Balanced,
+            QualityPreset::Performance,
+        ] {
+            let budget = preset.grass_budget();
+            let (cr, cs, cd) = scaled_ring_params(close_base.0, close_base.1, budget);
+            let (nr, ns, nd) = scaled_ring_params(near_base.0, near_base.1, budget);
+            let (mr, ms, md) = scaled_ring_params(mid_base.0, mid_base.1, budget);
+
+            // Close -> Near overlap: Near min_r must be strictly inside Close's fade-out band (no gap/fold ring).
+            assert!(nr.z < cr.w - 3.5 && nr.z + 4.8 >= cr.w);
+            // Near -> Mid overlap: Mid min_r must be strictly inside Near's fade-out band.
+            assert!(mr.z < nr.w - ns.w * 0.5 && mr.z + 13.0 >= nr.w - 2.0);
+
+            let mut bytes = Vec::new();
+            collect_cells_with_density(&mut bytes, eye, forward, proj, cr, cs, cd);
+            collect_cells_with_density(&mut bytes, eye, forward, proj, nr, ns, nd);
+            collect_cells_with_density(&mut bytes, eye, forward, proj, mr, ms, md);
+            counts.push(bytes.len() / 8);
+        }
+
+        assert!(
+            counts[0] > counts[1] && counts[1] > counts[2],
+            "expected strictly decreasing cell budget across High/Balanced/Perf, got {counts:?}"
+        );
     }
 }
