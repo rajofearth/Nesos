@@ -1,5 +1,5 @@
 //! Bevy 0.17.3 custom Opaque3d GPU-instanced multi-species meadow foliage pipeline.
-//! Seven draws cover three fescue rings, herbs, oats, wildflowers and reeds.
+//! Each fescue ring and companion species takes one draw.
 //! Each view reuses a compact list of potentially visible planting cells.
 
 use std::f32::consts::TAU;
@@ -705,14 +705,16 @@ impl SpecializedMeshPipeline for DownsGrassPipeline {
         if let Some(frag) = desc.fragment.as_mut() {
             frag.shader = shader;
         }
+        // Opaque blade triangles use geometric sample coverage. MeshPipeline
+        // inherits the sample count from the view key, including for flora.
+        debug_assert_eq!(desc.multisample.count, key.mesh_key.msaa_samples());
         desc.primitive.cull_mode = None;
         Ok(desc)
     }
 }
 
 // Compact whole cells before submitting the tuft mesh. Each ring still takes one
-// draw. Upload absolute integer coordinates so the shader hashes the same plant
-// even when its position in the visible list changes.
+// draw. Upload stable world roots so culling and shaders use the same scatter.
 #[derive(Component)]
 struct VisibleCells {
     buffer: Buffer,
@@ -721,6 +723,27 @@ struct VisibleCells {
     forward: Vec3,
     projection: Vec2,
     ring_sig: u64,
+}
+
+// Full-cell jitter cancels the lattice frequencies. A second, independent
+// offset lets plants cross cell edges. Integer mixing avoids the ten-cell
+// repeats of fract(integer_position * vec2(127.1, 311.7)).
+const EXTRA_JITTER: f32 = 0.60;
+
+fn scatter_root(cell: IVec2, spacing: f32, mode: f32) -> Vec2 {
+    fn pair(mut n: u32) -> Vec2 {
+        n = (n ^ (n >> 16)).wrapping_mul(0x7feb352d);
+        n = (n ^ (n >> 15)).wrapping_mul(0x846ca68b);
+        n ^= n >> 16;
+        Vec2::new((n & 0xffff) as f32, (n >> 16) as f32) / 65536.0
+    }
+    let seed = (cell.x as u32)
+        .wrapping_mul(0x9e3779b9)
+        .wrapping_add((cell.y as u32).wrapping_mul(0x85ebca6b))
+        ^ spacing.to_bits()
+        ^ (mode as u32).wrapping_mul(0xc2b2ae35);
+    let jitter = pair(seed) + (pair(seed ^ 0x632be59b) - 0.5) * EXTRA_JITTER;
+    (cell.as_vec2() + jitter) * spacing
 }
 
 #[cfg(test)]
@@ -746,9 +769,11 @@ fn collect_cells_with_density(
     let origin = ((eye.xz() + dir * shifted) / spacing).floor() - side * 0.5;
 
     // Only cull cells entirely outside the WGSL distance and view tests.
-    // A jittered root can lie anywhere in its square; projected distance
-    // and radial distance can each change by at most the half diagonal.
-    let pad = spacing * std::f32::consts::FRAC_1_SQRT_2 + 0.01;
+    // Bound the expanded square plus the bouquet shift before the shader's
+    // radius test. Fescue applies its smaller clump pull after that test.
+    let bouquet = mode == 4. || mode == 7.;
+    let pull = if bouquet { 0.72 } else { 0. };
+    let pad = spacing * (0.5 * (1. + EXTRA_JITTER) + pull) * std::f32::consts::SQRT_2 + 0.01;
     let max2 = (outer + pad).powi(2);
     let min2 = (inner - pad).max(0.).powi(2);
     let safe2 = (4.2 + 3.8 * (-forward.y).max(0.) + pad).powi(2);
@@ -767,6 +792,8 @@ fn collect_cells_with_density(
         max2
     };
     let is_undergrass = mode > 5.5 && mode < 6.5;
+    let fade_in = if mode < 0.5 { 4.8 } else { 13.0 };
+    let thin_outer = mode < 0.5 || is_undergrass;
     let is_flora = (mode > 1.5 && mode < 2.5) || (mode > 3.5 && mode < 4.5) || mode > 6.5;
 
     for z in 0..side as i32 {
@@ -783,39 +810,32 @@ fn collect_cells_with_density(
             if d2 > safe2 && front < d2.sqrt() * limit - 1.2 - 2. * pad {
                 continue;
             }
+            let wxz = scatter_root(IVec2::new(col as i32, row as i32), spacing, mode);
             if density_keep < 0.999 {
                 let q_dither =
-                    super::hash21(Vec2::new(col, row) + Vec2::new(17.3 + mode * 11.7, 53.9));
+                    super::hash21(wxz + Vec2::new(17.3 + mode * 11.7, 53.9));
                 if q_dither > density_keep {
                     continue;
                 }
             }
-            // CPU-side ecological patch + stochastic dither pre-culling for under-grass & flora
-            // so culled botanical cells never waste GPU vertex shader invocations!
-            if is_undergrass {
-                let cell_v = Vec2::new(col, row);
-                let dist = d2.sqrt();
-                if dist > outer - fade_span {
-                    let out_prob = 1.0 - super::smoothstep(outer - fade_span, outer, dist);
-                    let dither = super::hash21(cell_v + Vec2::new(31.7, 73.1));
-                    if dither > out_prob {
-                        continue;
-                    }
+            // Dither once per root, before submitting all its blade vertices.
+            // Keep full height through the overlaps. Only the distant ring
+            // and accent plants physically shorten at their outer limits.
+            let dist = wxz.distance(eye.xz());
+            let entering = inner > 0. && dist < inner + fade_in;
+            let leaving = (thin_outer || is_flora) && dist > outer - fade_span;
+            if entering || leaving {
+                let keep = if entering {
+                    super::smoothstep(inner, inner + fade_in, dist)
+                } else {
+                    1. - super::smoothstep(outer - fade_span, outer, dist)
+                };
+                if super::hash21(wxz + Vec2::new(31.7, 73.1)) >= keep {
+                    continue;
                 }
-            } else if is_flora {
-                let cell_v = Vec2::new(col, row);
-                let dist = d2.sqrt();
-                if dist > outer - fade_span {
-                    let out_prob = 1.0 - super::smoothstep(outer - fade_span, outer, dist);
-                    let dither = super::hash21(cell_v + Vec2::new(31.7, 73.1));
-                    if dither > out_prob {
-                        continue;
-                    }
-                }
-                let r2x = super::hash21(cell_v + Vec2::new(mode * 47.3, mode * 19.1));
-                let r2y = super::hash21(cell_v + Vec2::new(mode * 47.3 + 37.2, mode * 19.1 + 17.9));
-                let r3 = super::hash21(cell_v + Vec2::new(91.7 + mode * 13.0, 23.4));
-                let wxz = (cell_v + Vec2::new(0.06 + r2x * 0.88, 0.06 + r2y * 0.88)) * spacing;
+            }
+            if is_flora {
+                let r3 = super::hash21(wxz + Vec2::new(91.7 + mode * 13.0, 23.4));
                 // Natural ~6 m ecological clustering patches (zero uniform confetti!)
                 let patch = 0.5 + 0.5 * super::snoise(wxz * 0.14 + Vec2::new(mode * 5.1, -mode * 3.7));
                 let sub = 0.5 + 0.5 * super::snoise(wxz * 0.36 + Vec2::new(-7.3, 11.2));
@@ -833,8 +853,8 @@ fn collect_cells_with_density(
                     continue;
                 }
             }
-            bytes.extend_from_slice(&col.to_le_bytes());
-            bytes.extend_from_slice(&row.to_le_bytes());
+            bytes.extend_from_slice(&wxz.x.to_le_bytes());
+            bytes.extend_from_slice(&wxz.y.to_le_bytes());
         }
     }
 }
@@ -1154,18 +1174,18 @@ pub fn spawn_rings(
     };
 
     // Multi-layered meadow carpet:
-    //   - Tall fescue rings (Close/Near/Mid) keep their exact original density & graceful sway.
-    //   - Short Under-Grass Carpet (mode 6, 0-11.5 m, 360 deg centered): dense 0.08-0.22 m splayed shoots
+    //   - Close, near and mid fescue use separate root distributions and overlap at their edges.
+    //   - Short Under-Grass Carpet (mode 6, 0-9 m, 360 deg centered): dense 0.08-0.22 m splayed shoots
     //     filling bare-soil gaps underneath & between tall tufts with stochastic dithered handoff.
     //   - Ecological flora layers: clover mats & broadleaf ground rosettes (mode 2), golden oats & sorrel (mode 3),
     //     multi-species wildflower drifts (mode 4), close ground-hugging blooms (mode 7), damp sedge tufts (mode 8),
     //     and riverside reeds/cattails (mode 5).
     let budget = preset.grass_budget();
     for (name, mesh, grid_side, spacing, min_r, max_r, width_mul, height_mul, mode, fade_span) in [
-        ("Fescue Close Carpet", close_fescue, 102u32, 0.225f32, 0.0f32, 11.5f32, 1.0f32, 1.05f32, 0.0f32, 4.8f32),
-        ("Fescue Near Ring", near_fescue, 134u32, 0.37f32, 6.8f32, 36.0f32, 1.38f32, 1.07f32, 0.0f32, 10.0f32),
+        ("Fescue Close Carpet", close_fescue, 120u32, 0.195f32, 0.0f32, 11.5f32, 1.0f32, 1.05f32, 0.0f32, 4.8f32),
+        ("Fescue Near Ring", near_fescue, 154u32, 0.33f32, 6.8f32, 36.0f32, 1.38f32, 1.07f32, 0.0f32, 10.0f32),
         ("Fescue Mid Carpet", mid_fescue, 144u32, 1.18f32, 22.0f32, 124.0f32, 2.25f32, 1.06f32, 1.0f32, 32.0f32),
-        ("Short Under-Grass Carpet", undergrass_mesh, 94u32, 0.20f32, 0.0f32, 9.0f32, 1.0f32, 1.0f32, 6.0f32, 3.4f32),
+        ("Short Under-Grass Carpet", undergrass_mesh, 114u32, 0.165f32, 0.0f32, 9.0f32, 1.0f32, 1.0f32, 6.0f32, 3.4f32),
         ("Clover & Broadleaf Rosettes", herb_mesh, 66u32, 0.48f32, 0.0f32, 18.0f32, 1.0f32, 1.0f32, 2.0f32, 5.5f32),
         ("Golden Oat & Sorrel Plumes", oat_mesh, 86u32, 0.78f32, 0.0f32, 48.0f32, 1.0f32, 1.08f32, 3.0f32, 14.0f32),
         ("Wildflower Drifts", flower_mesh, 82u32, 0.68f32, 0.0f32, 34.0f32, 1.0f32, 1.04f32, 4.0f32, 9.0f32),
@@ -1204,7 +1224,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn visible(eye: Vec3, forward: Vec3, ring: Vec4, mode: f32) -> HashSet<IVec2> {
+    fn visible(eye: Vec3, forward: Vec3, ring: Vec4, mode: f32) -> HashSet<[u32; 2]> {
         let mut bytes = Vec::new();
         collect_cells(
             &mut bytes,
@@ -1217,36 +1237,59 @@ mod tests {
         bytes
             .chunks_exact(8)
             .map(|v| {
-                IVec2::new(
-                    f32::from_le_bytes(v[..4].try_into().unwrap()) as i32,
-                    f32::from_le_bytes(v[4..].try_into().unwrap()) as i32,
-                )
+                [
+                    u32::from_le_bytes(v[..4].try_into().unwrap()),
+                    u32::from_le_bytes(v[4..].try_into().unwrap()),
+                ]
             })
             .collect()
     }
 
     #[test]
+    fn scatter_breaks_rows_and_diagonals() {
+        for (spacing, mode) in [(0.195, 0.), (0.33, 0.), (1.18, 1.), (0.165, 6.)] {
+            let mut peaks = [Vec2::ZERO; 4];
+            let mut crossings = 0;
+            for z in -64..64 {
+                for x in -64..64 {
+                    let cell = IVec2::new(x, z);
+                    let p = scatter_root(cell, spacing, mode) / spacing;
+                    crossings += usize::from(p.floor().as_ivec2() != cell);
+                    for (sum, phase) in peaks.iter_mut().zip([p.x, p.y, p.x + p.y, p.x - p.y]) {
+                        *sum += Vec2::from_angle(phase * TAU);
+                    }
+                }
+            }
+            assert!(crossings > 2000);
+            assert!(peaks.iter().all(|p| p.length() / 16384. < 0.03));
+        }
+    }
+
+    #[test]
     fn compacted_cells_keep_jittered_roots_in_view() {
         let eye = Vec3::new(-58.1, 4.0, 42.32);
-        let ring = Vec4::new(134., 0.37, 6.8, 36.);
+        let ring = Vec4::new(154., 0.33, 6.8, 36.);
         for forward in [Vec3::NEG_Z, Vec3::new(0.6, 0., -0.8), Vec3::X] {
             let kept = visible(eye, forward, ring, 0.);
-            assert!(kept.len() < 134 * 134 * 3 / 4);
+            assert!(kept.len() < 154 * 154 * 3 / 4);
             let dir = (forward.xz() + Vec2::new(1e-5, 0.)).normalize();
             let start = ((eye.xz() + dir * (ring.w * 0.42)) / ring.y)
                 .floor()
                 .as_ivec2()
-                - IVec2::splat(67);
+                - IVec2::splat(77);
             let limit = 1.04f32 / 1.04f32.hypot(1.) - 0.13;
-            for row in 0..134 {
-                for col in 0..134 {
+            for row in 0..154 {
+                for col in 0..154 {
                     let cell = start + IVec2::new(col, row);
-                    for jitter in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE, Vec2::splat(0.5)] {
-                        let d = (cell.as_vec2() + jitter) * ring.y - eye.xz();
-                        let r = d.length();
-                        if (ring.z..=ring.w).contains(&r) && d.dot(dir) >= r * limit - 1.2 {
-                            assert!(kept.contains(&cell), "lost root at {cell:?}");
-                        }
+                    let root = scatter_root(cell, ring.y, 0.);
+                    let d = root - eye.xz();
+                    let r = d.length();
+                    let keep = super::super::smoothstep(ring.z, ring.z + 4.8, r)
+                        * (1. - super::super::smoothstep(ring.w - 3.4, ring.w, r));
+                    if super::super::hash21(root + Vec2::new(31.7, 73.1)) < keep
+                        && d.dot(dir) >= r * limit - 1.2
+                    {
+                        assert!(kept.contains(&root.to_array().map(f32::to_bits)), "lost root at {cell:?}");
                     }
                 }
             }
@@ -1257,11 +1300,12 @@ mod tests {
     fn looking_down_keeps_carpet_and_rejects_far_tufts() {
         let eye = Vec3::new(-12.4, 2.8, -5.5);
         let forward = Vec3::new(0., -0.99, -0.141).normalize();
-        let carpet = visible(eye, forward, Vec4::new(102., 0.225, 0., 11.5), 0.);
-        let center = (eye.xz() / 0.225).floor().as_ivec2();
+        let carpet = visible(eye, forward, Vec4::new(120., 0.195, 0., 11.5), 0.);
+        let center = (eye.xz() / 0.195).floor().as_ivec2();
         for x in -10..=10 {
             for z in -10..=10 {
-                assert!(carpet.contains(&(center + IVec2::new(x, z))));
+                let root = scatter_root(center + IVec2::new(x, z), 0.195, 0.);
+                assert!(carpet.contains(&root.to_array().map(f32::to_bits)));
             }
         }
         let far = visible(eye, forward, Vec4::new(144., 1.18, 22., 124.), 1.);
@@ -1272,16 +1316,17 @@ mod tests {
     fn undergrass_carpet_stays_centered_in_lookdown() {
         let eye = Vec3::new(-54.0, 3.2, 38.0);
         let forward = Vec3::new(0., -0.99, -0.141).normalize();
-        let under = visible(eye, forward, Vec4::new(94., 0.20, 0., 9.0), 6.);
-        let center = (eye.xz() / 0.20).floor().as_ivec2();
+        let under = visible(eye, forward, Vec4::new(114., 0.165, 0., 9.0), 6.);
+        let center = (eye.xz() / 0.165).floor().as_ivec2();
         for x in -10..=10 {
             for z in -10..=10 {
-                assert!(under.contains(&(center + IVec2::new(x, z))));
+                let root = scatter_root(center + IVec2::new(x, z), 0.165, 6.);
+                assert!(under.contains(&root.to_array().map(f32::to_bits)));
             }
         }
-        assert!(under.len() < 94 * 94 * 3 / 4);
-        let horiz = visible(eye, Vec3::NEG_Z, Vec4::new(94., 0.20, 0., 9.0), 6.);
-        assert!(horiz.len() < 94 * 94 / 2);
+        assert!(under.len() < 114 * 114 * 3 / 4);
+        let horiz = visible(eye, Vec3::NEG_Z, Vec4::new(114., 0.165, 0., 9.0), 6.);
+        assert!(horiz.len() < 114 * 114 / 2);
     }
 
     #[test]

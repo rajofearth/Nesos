@@ -1,11 +1,5 @@
-// Ultra-lean GPU-instanced meadow under-grass carpet & botanical flora shader.
-// Designed specifically for Adreno X1-45 mobile tile-based GPU:
-//   - `vs_undergrass`: only 2 vertex texture fetches (terrain + woods), analytical breeze wave,
-//     wide ground-hugging splayed blades filling bare soil gaps underneath tall fescue.
-//   - `vs_flora`: CPU-pre-culled ecological flora (clover mats, compact rosettes, wildflower drifts,
-//     ground-hugging meadow blooms, damp-ground broad sedge & reddish sorrel), only 3 VS fetches.
-//   - `fragment`: matches downs_grass.wgsl SH diffuse irradiance probe, sun/sunset lighting,
-//     cloud shadows, canopy shade, and backlit translucency without dead fog or heavy GGX AA.
+// Short grass, rosettes, flower colonies and damp-ground sedges.
+// CPU compaction supplies the same stable world-space roots for both passes.
 
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::view_transformations::position_world_to_clip
@@ -30,7 +24,7 @@ struct GrassUniforms {
 @group(3) @binding(6) var woods: texture_2d<f32>;
 
 struct Vertex {
-    @location(2) cell: vec2<f32>,
+    @location(2) root_xz: vec2<f32>,
     @location(0) position: vec3<f32>,
     @location(1) extra: vec4<f32>, // x = across [-1..1], y = t [0..1], z = strand_id, w = part_id
 };
@@ -38,18 +32,20 @@ struct Vertex {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
-    @location(1) world_normal: vec3<f32>,
-    @location(2) base_col: vec3<f32>,
-    @location(3) look_a: vec4<f32>, // x = root_ao, y = sheen, z = translucency, w = dist
-    @location(4) t_val: f32,
+    @location(1) @interpolate(perspective, centroid) world_normal: vec3<f32>,
+    @location(2) @interpolate(perspective, centroid) base_col: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) look_a: vec4<f32>, // x = root_ao, y = sheen, z = translucency, w = dist
+    @location(4) @interpolate(perspective, centroid) t_val: f32,
 };
 
 const TAU: f32 = 6.283185307;
 
 fn hash21(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(127.1, 311.7));
-    let d = dot(q, q + 34.345);
-    return fract(d * (q.x + q.y));
+    // Mix both axes before folding. Integer noise corners must not repeat
+    // every ten metres, even when the patch field is sampled far from zero.
+    var q = fract(p.xyx * vec3<f32>(0.1031, 0.11369, 0.13787));
+    q += dot(q, q.yzx + 19.19);
+    return fract((q.x + q.y) * q.z);
 }
 
 fn hash22(p: vec2<f32>) -> vec2<f32> {
@@ -74,20 +70,17 @@ fn straw_of(color: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(color, vec3<f32>(0.3, 0.59, 0.11))) * vec3<f32>(1.24, 1.05, 0.56);
 }
 
-/// Shared organic meadow micro-patch field (matches downs_grass.wgsl):
-///   x = exposed-soil / worn-track openness [0..1]
-///   y = natural height patch factor [0.44..1.72]
+// Broad grazed hollows, finer tussocks and a few narrow worn pockets.
+// Both layers shorten here, but the low shoots keep the ground covered.
 fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
-    let warp = vec2<f32>(vnoise(p * 0.09 + vec2<f32>(4.1, 9.2)), vnoise(p * 0.09 + vec2<f32>(17.3, 2.7))) - 0.5;
-    let q = p + warp * 5.2;
-    let broad = vnoise(q * 0.11 + vec2<f32>(1.7, -3.4));
-    let detail = vnoise(q * 0.31 + vec2<f32>(-8.2, 5.1));
-    let turf_mix = broad * 0.64 + detail * 0.36;
-    let bare = smoothstep(0.75, 0.90, turf_mix);
-    let tussock = vnoise(p * 0.23 + vec2<f32>(21.4, -14.8));
-    let h_raw = broad * 0.52 + tussock * 0.48;
-    let h_mul = mix(0.44, 1.68, smoothstep(0.16, 0.86, h_raw)) + smoothstep(0.74, 0.94, detail) * 0.24;
-    return vec2<f32>(bare, h_mul);
+    // Reuse the seamless four-octave noise tile in stationary world space.
+    // Rotating the second octave keeps its lobes off the broad field's axes.
+    let broad = textureSampleLevel(clouds_tex, linear_sampler, p / 57.0, 0.0).r;
+    let q = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+    let detail = textureSampleLevel(clouds_tex, linear_sampler, q / 13.7, 0.0).r;
+    let wear = smoothstep(0.64, 0.78, broad * 0.32 + detail * 0.68);
+    let growth = broad * 0.58 + detail * 0.42;
+    return vec2<f32>(wear, mix(0.68, 1.52, smoothstep(0.29, 0.68, growth)));
 }
 
 fn local_wind_gust(p: vec2<f32>, time: f32, wind_vec: vec2<f32>, gust: f32) -> vec2<f32> {
@@ -145,16 +138,15 @@ fn compute_wake(tuft_xz: vec2<f32>, dist: f32) -> vec2<f32> {
 // ============================================================================
 @vertex
 fn vs_undergrass(v: Vertex) -> VertexOutput {
-    let spacing = grass.ring.y;
     let max_r = grass.ring.w;
 
     let cam_xz = view.world_position.xz;
     let cam_fwd = -vec3<f32>(view.world_from_view[2].x, view.world_from_view[2].y, view.world_from_view[2].z);
 
-    let cell_f = v.cell;
-    let rand2 = hash22(cell_f + vec2<f32>(283.8, 114.6));
-    let rand3 = hash21(cell_f + vec2<f32>(169.7, 23.4));
-    let tuft_xz = (cell_f + 0.06 + rand2 * 0.88) * spacing;
+    let seed = v.root_xz;
+    let rand2 = hash22(seed + vec2<f32>(283.8, 114.6));
+    let rand3 = hash21(seed + vec2<f32>(169.7, 23.4));
+    let tuft_xz = v.root_xz;
 
     let rel = tuft_xz - cam_xz;
     let dist2 = dot(rel, rel);
@@ -179,12 +171,12 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     let bank_moisture = (1.0 - smoothstep(0.15, 2.6, ground_y)) + smoothstep(-0.25, 0.02, puddle_d) * 0.7;
     let patches = meadow_patches(tuft_xz);
     let dry_bare = patches.x * (1.0 - clamp(bank_moisture * 0.85, 0.0, 0.85));
-    if rand3 > mix(0.97, 0.82, upland_t * 0.7) * (1.0 - steep_slope * 0.38) * (1.0 - dry_bare * 0.82) {
+    if rand3 > (1.0 - steep_slope * 0.25) * (1.0 - dry_bare * 0.12) {
         return cull_vert();
     }
 
     let tree_cover = textureSampleLevel(woods, linear_sampler, fract(tuft_xz / 1024.0), 0.0).b;
-    let scale_fade = (1.0 - 0.30 * tree_cover) * (1.0 - dry_bare * 0.48);
+    let scale_fade = (1.0 - 0.30 * tree_cover) * (1.0 - dry_bare * 0.18);
     let wake = compute_wake(tuft_xz, dist);
 
     let across = v.extra.x;
@@ -192,8 +184,8 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     let strand_id = v.extra.z;
     let is_sprawl = v.extra.w > 0.5;
 
-    let strand_hash = hash22(cell_f + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
-    let strand_r3 = hash21(cell_f + vec2<f32>(strand_id * 53.1 + 11.4, strand_id * 7.3 + 41.2));
+    let strand_hash = hash22(seed + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
+    let strand_r3 = hash21(seed + vec2<f32>(strand_id * 53.1 + 11.4, strand_id * 7.3 + 41.2));
 
     let ang = rand2.x * TAU + strand_id * 1.2566 + (strand_hash.x - 0.5) * 0.55;
     let bdir = vec2<f32>(cos(ang), sin(ang));
@@ -203,8 +195,8 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
 
     let look_down = clamp(-cam_fwd.y, 0.0, 1.0);
     let macro_n = vnoise(tuft_xz * 0.24);
-    let H = select(0.145 + 0.078 * strand_hash.x, 0.085 + 0.056 * strand_hash.x, is_sprawl)
-          * mix(0.70, 1.28, clamp((patches.y - 0.44) / 1.25, 0.0, 1.0)) * (1.0 + 0.20 * clamp(bank_moisture, 0.0, 1.0)) * scale_fade * grass.style.y;
+    let H = select(0.175 + 0.088 * strand_hash.x, 0.113 + 0.067 * strand_hash.x, is_sprawl)
+          * mix(0.92, 1.20, smoothstep(0.68, 1.52, patches.y)) * (1.0 + 0.20 * clamp(bank_moisture, 0.0, 1.0)) * scale_fade * grass.style.y;
 
     // Fine-to-plush base taper (4.2-5.8 cm base on sprawling turf shoots, 2.8-4.0 cm on upright shoots -> natural blades, zero gaps!)
     let base_w = select(0.014 + 0.0055 * strand_hash.y, 0.021 + 0.008 * strand_hash.y, is_sprawl)
@@ -216,10 +208,12 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     let face = normalize(mix(bdir, to_eye_xz * select(-1.0, 1.0, facing >= 0.0), (1.0 - abs(facing)) * 0.38));
     let side3 = vec3<f32>(face.y, 0.0, -face.x);
 
-    // Localized travelling gusts + per-blade stiffness variation (saves 1 VS texture fetch!)
+    // Low shoots follow the same gust fronts as the taller canopy, with
+    // less travel and a small phase lag determined by each strand.
     let time = grass.focus.y;
-    let base_breeze = vec2<f32>(0.78, -0.62) * (grass.sky_state.w * 0.55);
-    let breeze = local_wind_gust(root_xz, time, base_breeze, grass.sky_state.w * 0.4);
+    let wind_uv = (tuft_xz - grass.focus.xz) / grass.field_focus.w + 0.5;
+    let wind = textureSampleLevel(wind_tex, linear_sampler, wind_uv, 0.0);
+    let breeze = local_wind_gust(root_xz, time - 0.18 * strand_r3, wind.xy * grass.sky_state.w, wind.z) * 0.55;
     let stiff = mix(0.35, 1.55, strand_hash.y * strand_hash.y);
     let splay = select(0.38 + 0.34 * strand_hash.y, 0.88 + 0.46 * strand_hash.y, is_sprawl);
     let flutter = sin(time * 4.8 + dot(root_xz, vec2<f32>(1.7, 2.3)) + strand_hash.x * TAU) * 0.010;
@@ -228,7 +222,7 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     let slope_dy = -(hill_n.x * total_off.x + hill_n.z * total_off.y) * inv_ny;
     let y_off = H * t * select(0.95, 0.70, is_sprawl) - min(length(sway_xz), H * 0.85) * 0.18 * t;
 
-    let world_pos = vec3<f32>(tuft_xz.x + total_off.x, ground_y - 0.022 + slope_dy + y_off, tuft_xz.y + total_off.y)
+    let world_pos = vec3<f32>(tuft_xz.x + total_off.x, ground_y - 0.010 + slope_dy + y_off, tuft_xz.y + total_off.y)
                   + side3 * (across * width + flutter * t);
     let world_n = normalize(mix(hill_n, normalize(vec3<f32>(bdir.x * 0.28, 0.92, bdir.y * 0.28) + side3 * (across * 0.35)), 0.38));
 
@@ -265,16 +259,15 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
 // ============================================================================
 @vertex
 fn vs_flora(v: Vertex) -> VertexOutput {
-    let spacing = grass.ring.y;
     let max_r = grass.ring.w;
     let mode = grass.style.z;
     let fade_span = grass.style.w;
 
     let cam_xz = view.world_position.xz;
-    let cell_f = v.cell;
-    let rand2 = hash22(cell_f + vec2<f32>(mode * 47.3, mode * 19.1));
-    let rand3 = hash21(cell_f + vec2<f32>(mode * 83.7 + 13.1, mode * 29.3 + 5.7));
-    var tuft_xz = (cell_f + 0.06 + rand2 * 0.88) * spacing;
+    let seed = v.root_xz;
+    let rand2 = hash22(seed + vec2<f32>(mode * 47.3, mode * 19.1));
+    let rand3 = hash21(seed + vec2<f32>(mode * 83.7 + 13.1, mode * 29.3 + 5.7));
+    var tuft_xz = v.root_xz;
 
     // Organic botanical flower colonies (mode 4 & 7): pull tightly toward Voronoi cluster centers
     // and cull outside colony cores so flowers grow in natural bouquets instead of grid intervals!
@@ -285,13 +278,13 @@ fn vs_flora(v: Vertex) -> VertexOutput {
         let col_macro = vnoise(cp * 0.13 + vec2<f32>(12.7, -5.3));
         let col_pocket = vnoise(cp * 0.42 + vec2<f32>(-9.1, 14.6));
         let col_density = col_macro * 0.58 + col_pocket * 0.42;
-        if col_density < 0.52 || rand3 > smoothstep(0.50, 0.78, col_density) {
+        if rand3 > smoothstep(0.34, 0.64, col_density) {
             return cull_vert();
         }
-        colony_core = smoothstep(0.50, 0.82, col_density);
+        colony_core = smoothstep(0.34, 0.72, col_density);
         // Pull flowers inward toward local Voronoi bouquet centers to break up grid spacing
         let clump = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 10.5, 0.0);
-        let pull = (clump.gb * 2.0 - 1.0) * (spacing * 0.72 * clump.a);
+        let pull = (clump.gb * 2.0 - 1.0) * (grass.ring.y * 0.72 * clump.a);
         tuft_xz += pull;
     }
 
@@ -350,7 +343,7 @@ fn vs_flora(v: Vertex) -> VertexOutput {
     let t = v.extra.y;
     let strand_id = v.extra.z;
     let part_id = v.extra.w;
-    let strand_hash = hash22(cell_f + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
+    let strand_hash = hash22(seed + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
     let time = grass.focus.y;
     let base_yaw = rand2.x * TAU;
 
@@ -442,7 +435,7 @@ fn vs_flora(v: Vertex) -> VertexOutput {
         let is_umbel = drift_species >= 0.86;
 
         let base_h = select(select(0.42, 0.37, is_buttercup), 0.53, is_umbel);
-        let H = (base_h + 0.24 * rand2.y) * mix(0.68, 1.18, colony_core) * scale_fade * grass.style.y;
+        let H = (base_h + 0.24 * rand2.y) * mix(0.86, 1.32, colony_core) * scale_fade * grass.style.y;
         let wind_sway = wind_vec * (H * mix(0.32, 0.64, rand2.x)) + wake * H * 0.85;
         let bob = vec2<f32>(
             sin(time * 4.8 + dot(tuft_xz, vec2<f32>(1.8, 1.3)) + rand2.x * TAU),
@@ -631,7 +624,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let lit_n = select(N, -N, backlit);
     let ndl = clamp(dot(lit_n, sun_dir) * 0.84 + 0.16, 0.10, 1.0);
     let tip_thin = smoothstep(0.24, 1.0, t);
-    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.05, 1.24, 0.52) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
+    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.14, 1.12, 0.61) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
     let sss_d = clamp(dot(-V, normalize(sun_dir + lit_n * 0.18)), 0.0, 1.0);
     let sss_q = sss_d * sss_d;
     let view_sss = sss_q * sss_d * translucency * (0.20 + 1.05 * tip_thin);
@@ -640,7 +633,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let H = normalize(sun_dir + V);
     let ndh = max(dot(lit_n, H), 0.0);
     let ndh2 = ndh * ndh;
-    let spec = ndh2 * ndh2 * ndh2 * (0.08 + 0.20 * sheen) * select(1.0, 0.25, backlit);
+    let coverage = 1.0 - 0.65 * smoothstep(0.05, 0.24, fwidth(t));
+    let spec = ndh2 * ndh2 * ndh2 * (0.07 + 0.16 * sheen) * select(1.0, 0.25, backlit) * coverage;
 
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.72, 1.54, 1.26), vec3<f32>(2.20, 1.00, 0.44), dusk), day);
     let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
@@ -655,7 +649,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
                 * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.72, 0.82), woods_s.b);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.14, 1.24, 0.52) * (view_sss * 0.92 + tip_glow));
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.32, 1.13, 0.54) * (view_sss * 0.92 + tip_glow));
     let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
     let root_amb = mix(0.64, 1.0, smoothstep(0.0, 0.60, t));
     let color = (in.base_col * ambient * root_amb + sun_col * csh * (1.0 - 0.78 * woods_s.r) * (direct_diffuse + spec_tint * spec)) * root_ao;
