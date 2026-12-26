@@ -19,6 +19,8 @@ pub const WIND_SPAN: f32 = 256.0;
 pub struct WindField {
     pub texture: Handle<Image>,
     pub center: Vec2,
+    pub cached_center: Vec2,
+    pub terrain_cache: Vec<[f32; 3]>, // (ridge_boost, grad_x, grad_z) per texel — cached on camera step!
     pub time: f32,
     pub preset: usize, // 0 = Breezy, 1 = Gale / Storm gusts, 2 = Gentle
     pub main_dir: Vec2,
@@ -59,6 +61,8 @@ pub fn init(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(WindField {
         texture: handle,
         center: Vec2::ZERO,
+        cached_center: Vec2::splat(99999.0),
+        terrain_cache: vec![[1.0, 0.0, 0.0]; WIND_GRID * WIND_GRID],
         time: 0.0,
         preset: 0,
         main_dir: Vec2::new(0.84, 0.54).normalize(),
@@ -104,10 +108,11 @@ fn damped_gust(phi: f32) -> f32 {
 
 #[inline]
 fn hash21(x: f32, y: f32) -> f32 {
-    let qx = (x * 127.1).fract();
-    let qy = (y * 311.7).fract();
+    let qx = x * 127.1 - (x * 127.1).floor();
+    let qy = y * 311.7 - (y * 311.7).floor();
     let d = qx * (qx + 34.345) + qy * (qy + 34.345);
-    (d * (qx + qy)).fract()
+    let v = d * (qx + qy);
+    v - v.floor()
 }
 
 #[inline]
@@ -153,6 +158,30 @@ pub fn simulate(
     let snapped = (cam.translation.xz() / step).floor() * step;
     wind.center = snapped;
 
+    let half = WIND_SPAN * 0.5;
+
+    // Recompute static terrain slope/ridge_boost table ONLY when the camera steps into a new wind texel
+    // (eliminates 46,080 terrain_height / 322,560 snoise CPU calls every single frame!).
+    if wind.cached_center != snapped {
+        wind.cached_center = snapped;
+        for gz in 0..WIND_GRID {
+            let wz = snapped.y - half + (gz as f32 + 0.5) * step;
+            for gx in 0..WIND_GRID {
+                let wx = snapped.x - half + (gx as f32 + 0.5) * step;
+                let p = Vec2::new(wx, wz);
+                let h_c = terrain_height(p);
+                let grad_x = (terrain_height(p + Vec2::new(4.0, 0.0))
+                    - terrain_height(p - Vec2::new(4.0, 0.0)))
+                    * 0.125;
+                let grad_z = (terrain_height(p + Vec2::new(0.0, 4.0))
+                    - terrain_height(p - Vec2::new(0.0, 4.0)))
+                    * 0.125;
+                let ridge_boost = (0.76 + (h_c / 26.0).clamp(-0.15, 0.55)).clamp(0.65, 1.35);
+                wind.terrain_cache[gz * WIND_GRID + gx] = [ridge_boost, grad_x, grad_z];
+            }
+        }
+    }
+
     let Some(img) = images.get_mut(&wind.texture) else {
         return;
     };
@@ -160,7 +189,6 @@ pub fn simulate(
         return;
     };
 
-    let half = WIND_SPAN * 0.5;
     let inv_wl1 = std::f32::consts::TAU / 62.0; // primary sweeping wave ~62 m wavelength
     let inv_wl2 = std::f32::consts::TAU / 38.0; // intersecting cross-gust ~38 m wavelength
     let phase_t1 = t * (0.95 * speed_mul);
@@ -186,14 +214,8 @@ pub fn simulate(
             let e_dz = smooth_noise(ep + Vec2::new(0.0, 0.25)) - smooth_noise(ep - Vec2::new(0.0, 0.25));
             let curl = Vec2::new(e_dz, -e_dx) * (2.2 * eddy_gain);
 
-            // Terrain slope deflection & ridge acceleration (wind speeds up over crests, swirls in hollows).
-            let h_c = terrain_height(p);
-            let grad = Vec2::new(
-                terrain_height(p + Vec2::new(4.0, 0.0)) - terrain_height(p - Vec2::new(4.0, 0.0)),
-                terrain_height(p + Vec2::new(0.0, 4.0)) - terrain_height(p - Vec2::new(0.0, 4.0)),
-            ) * 0.125;
-            let ridge_boost = (0.76 + (h_c / 26.0).clamp(-0.15, 0.55)).clamp(0.65, 1.35);
-            // Gently deflect wind tangentially around steep slopes.
+            let [ridge_boost, gx_t, gz_t] = wind.terrain_cache[gz * WIND_GRID + gx];
+            let grad = Vec2::new(gx_t, gz_t);
             let deflect = Vec2::new(-grad.y, grad.x) * (dir1.dot(grad) * 0.35);
 
             let gust_wave = (g1 * 0.68 + g2 * 0.32).clamp(0.0, 1.2);

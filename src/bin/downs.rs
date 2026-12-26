@@ -1,4 +1,4 @@
-//! Nēsos — Mega-Scale Rolling Downs & GPU-Instanced Grass Scene (treeless prototype).
+//! Nēsos — Mega-Scale Rolling Downs, Highland Mountains & Multi-Species GPU-Instanced Flora.
 //! Run with: cargo run --release --target aarch64-pc-windows-msvc --bin downs
 //! Flags: --smoke [--river | --wide] [--sunset] [--out <path.png>]
 
@@ -30,6 +30,7 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Nēsos  /  Rolling Downs".into(),
+                        present_mode: bevy::window::PresentMode::AutoNoVsync,
                         resolution: bevy::window::WindowResolution::new(1280, 800)
                             .with_scale_factor_override(1.0),
                         ..default()
@@ -37,6 +38,11 @@ fn main() {
                     ..default()
                 }),
             MaterialPlugin::<downs::DownsTerrainMat> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            MaterialPlugin::<downs::DownsMountainsMat> {
                 prepass_enabled: false,
                 shadows_enabled: false,
                 ..default()
@@ -53,7 +59,19 @@ fn main() {
             },
             downs::grass::DownsGrassPlugin,
         ))
-        .add_systems(Startup, (downs::wind::init, downs::setup).chain())
-        .add_systems(Update, (downs::wind::simulate, downs::control_and_sync).chain())
+        .add_systems(
+            Startup,
+            (downs::wind::init, downs::field::init, downs::setup).chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                downs::wind::simulate,
+                downs::field::update,
+                downs::control,
+                downs::sync_materials,
+            )
+                .chain(),
+        )
         .run();
 }

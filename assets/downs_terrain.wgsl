@@ -1,5 +1,5 @@
-// Mega-scale smooth rolling hills + crisp river bank + reflective rain puddles terrain shader.
-// Exact same analytic heightfield as src/downs/mod.rs & downs_grass.wgsl.
+// Mega-scale smooth rolling hills + dark fibrous thatch/micro-clover bedding (kills bald ground!)
+// + crisp river pebble shore + reflective rain puddles.
 
 #import bevy_pbr::{
     forward_io::{Vertex, VertexOutput},
@@ -16,6 +16,8 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var pebbles_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var turf_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var wind_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8) var soil_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(9) var litter_tex: texture_2d<f32>;
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -137,36 +139,63 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let day = clamp(lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, lighting.y)) * day;
 
-    let eps = clamp(dist * 0.005, 0.16, 2.0);
-    var N = terrain_normal(p.xz, eps);
+    // Use high-res vertex-interpolated terrain normal (removes 28 snoise/px from fragment shader!).
+    var N = normalize(in.world_normal);
 
-    let turf_fine = textureSample(turf_tex, linear_sampler, p.xz * 0.28).rgb;
-    let turf_macro = textureSample(turf_tex, linear_sampler, p.xz * 0.045).rgb;
+    let turf_fine = textureSample(turf_tex, linear_sampler, p.xz * 0.36).rgb;
+    let turf_macro = textureSample(turf_tex, linear_sampler, p.xz * 0.048).rgb;
     let pebbles = textureSample(pebbles_tex, linear_sampler, p.xz * 0.55).rgb;
+    let soil_raw = textureSample(soil_tex, linear_sampler, p.xz * 0.48).rgb;
+    let litter_raw = textureSample(litter_tex, linear_sampler, p.xz * 0.65).rgb;
     let wind_uv = (p.xz - focus.xz) / 256.0 + 0.5;
     let wind_sample = textureSampleLevel(wind_tex, linear_sampler, clamp(wind_uv, vec2<f32>(0.01), vec2<f32>(0.99)), 0.0);
     let gust_vis = wind_sample.z * (1.0 - smoothstep(105.0, 128.0, max(abs(p.x - focus.x), abs(p.z - focus.z))));
 
-    // Rolling sunlit European grassland matched seamlessly to downs_grass.wgsl + rich macro field/pasture variation!
+    // Rolling sunlit European grassland matched to downs_grass.wgsl (rich texture even on far hills!).
     let macro_n = snoise(p.xz * 0.013 + vec2<f32>(4.2, -7.1));
     let big_field = snoise(p.xz * 0.0045 + vec2<f32>(-11.3, 6.8));
     let pasture_band = 0.5 + 0.5 * sin(p.x * 0.021 + p.z * 0.034 + snoise(p.xz * 0.007) * 2.4);
-    let dry_patch = smoothstep(-0.26, 0.60, macro_n + 0.26 * (p.y / 24.0) + 0.22 * big_field);
-    let lush_green = vec3<f32>(0.048, 0.138, 0.018);
-    let warm_meadow = vec3<f32>(0.145, 0.205, 0.034);
-    let dry_crest = vec3<f32>(0.245, 0.205, 0.048);
-    var meadow_col = mix(lush_green, warm_meadow, smoothstep(0.12, 0.78, turf_macro.g * 1.5 + 0.30 * macro_n));
-    meadow_col = mix(meadow_col, dry_crest, clamp(dry_patch * 0.48 + smoothstep(0.62, 0.92, pasture_band) * 0.36, 0.0, 0.78));
-    let detail_mod = mix(0.64 + 0.72 * turf_fine.g, 0.70 + 0.62 * turf_macro.g, smoothstep(30.0, 210.0, dist));
+    let dry_patch = smoothstep(-0.22, 0.62, macro_n + 0.28 * (p.y / 24.0) + 0.24 * big_field);
+    let lush_green = vec3<f32>(0.056, 0.148, 0.020);
+    let warm_meadow = vec3<f32>(0.155, 0.215, 0.038);
+    let dry_crest = vec3<f32>(0.265, 0.225, 0.056);
+    var meadow_col = mix(lush_green, warm_meadow, smoothstep(0.10, 0.78, turf_macro.g * 1.5 + 0.30 * macro_n));
+    meadow_col = mix(meadow_col, dry_crest, clamp(dry_patch * 0.50 + smoothstep(0.58, 0.90, pasture_band) * 0.38, 0.0, 0.80));
+
+    // Distant hillside micro-grain, meadow patchwork & sunlit chalk/earth slope streaks so far hills never look plastic!
+    let far_grain = textureSample(litter_tex, linear_sampler, p.xz * 0.018).rgb;
+    let far_patch = snoise(p.xz * 0.009 + vec2<f32>(far_grain.r * 0.8, -far_grain.g * 0.8));
+    let far_t = smoothstep(85.0, 260.0, dist);
+    let hay_field = vec3<f32>(0.28, 0.24, 0.068);
+    let deep_pasture = vec3<f32>(0.042, 0.118, 0.018);
+    meadow_col = mix(meadow_col, mix(deep_pasture, hay_field, smoothstep(-0.35, 0.55, far_patch)), far_t * 0.55);
+    let slope_wear = smoothstep(0.11, 0.30, 1.0 - N.y);
+    let slope_earth = vec3<f32>(0.26, 0.22, 0.14) * (0.72 + 0.56 * far_grain.r);
+    meadow_col = mix(meadow_col, slope_earth, slope_wear * 0.52);
+    let detail_mod = mix(0.72 + 0.58 * turf_fine.g, 0.68 + 0.66 * (turf_macro.g * 0.55 + far_grain.g * 0.45), smoothstep(25.0, 260.0, dist));
     meadow_col *= detail_mod;
-    // Rolling wind-wave brightness swells visible all the way across the far hills!
-    meadow_col *= 1.0 + 0.25 * gust_vis * smoothstep(22.0, 72.0, dist);
+
+    // Close-up ground beneath blades (<14 m): warm sunlit straw litter + mossy turf + organic loam patches
+    // matched in brightness to grass root collars (zero flat dark green AND zero dark muddy brown band!).
+    let near_ground = 1.0 - smoothstep(6.0, 15.0, dist);
+    let dry_straw = litter_raw * vec3<f32>(0.98, 0.88, 0.54);
+    let warm_soil = soil_raw * vec3<f32>(0.92, 0.82, 0.62);
+    let short_turf = turf_fine * vec3<f32>(0.68, 0.92, 0.36);
+    let earth_bed = mix(warm_soil, dry_straw, smoothstep(0.22, 0.74, turf_fine.r));
+    let mossy_bed = mix(earth_bed, short_turf, smoothstep(0.24, 0.72, turf_fine.g) * 0.62);
+    // Micro-normal relief from real scanned soil/litter height contrast so looking straight down has crisp texture!
+    let micro_h = dot(mossy_bed, vec3<f32>(0.3, 0.5, 0.2));
+    let dmx = dpdx(micro_h);
+    let dmy = dpdy(micro_h);
+    N = normalize(N + vec3<f32>(-dmx, 0.0, -dmy) * (10.0 * near_ground));
+    meadow_col = mix(meadow_col, mossy_bed * 0.96, near_ground * 0.72);
+    meadow_col *= 1.0 + 0.26 * gust_vis * smoothstep(20.0, 72.0, dist);
 
     // Crisp river pebble shoreline ONLY along the immediate water margin (y <= 0.36).
     let bank_blend = 1.0 - smoothstep(-0.04, 0.38, p.y - 0.10 * turf_fine.r);
     let wet_river = 1.0 - smoothstep(0.0, 0.26, p.y);
     var albedo = mix(meadow_col, pebbles * vec3<f32>(0.76, 0.74, 0.70), bank_blend);
-    var roughness = mix(0.88, 0.48, bank_blend);
+    var roughness = mix(0.92, 0.48, bank_blend);
 
     // Rain puddles + damp soil rims in lower meadow basins (zero extra draw calls!).
     let pt = puddle_table(p.xz);
@@ -188,11 +217,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         roughness = mix(roughness, 0.03, standing);
     }
 
-    let csh = cloud_shadow(p.xz, day);
+    let csh = 1.0 - 0.32 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - sky_state.xy, 0.0).r);
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.46, 1.18), vec3<f32>(2.15, 0.92, 0.36), dusk), day);
     let ndl = max(dot(N, sun_dir), 0.0);
-    let hemi_sky = mix(vec3<f32>(0.02, 0.04, 0.08), mix(vec3<f32>(0.42, 0.56, 0.76), vec3<f32>(0.55, 0.38, 0.42), dusk), day);
-    let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), vec3<f32>(0.14, 0.19, 0.06), day);
+    let hemi_sky = mix(vec3<f32>(0.02, 0.04, 0.08), mix(vec3<f32>(0.46, 0.60, 0.80), vec3<f32>(0.76, 0.54, 0.50), dusk), day);
+    let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), mix(vec3<f32>(0.16, 0.22, 0.06), vec3<f32>(0.28, 0.22, 0.09), dusk), day);
     let ambient = mix(hemi_gnd, hemi_sky, N.y * 0.5 + 0.5);
 
     var color = albedo * (ambient + sun_col * csh * ndl);

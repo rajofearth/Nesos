@@ -1,7 +1,9 @@
 //! Mega-scale treeless rolling grassland scene:
-//! Smooth long-wavelength hills, wide meandering river, rain puddles,
-//! GPU-instanced grass blades, and live 2D spatial wind field simulation.
+//! Smooth long-wavelength hills, sweeping distant highland mountain ranges (0.5-6.8 km),
+//! wide meandering river, reflective rain puddles, pre-baked local height/clump field,
+//! 6-species GPU-instanced opaque meadow flora, and live 2D spatial wind simulation.
 
+pub mod field;
 pub mod grass;
 pub mod wind;
 
@@ -14,17 +16,26 @@ use bevy::{
     prelude::*,
     render::{
         render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
-        view::{ColorGrading, screenshot::{Screenshot, save_to_disk}},
+        view::{
+            ColorGrading,
+            screenshot::{Screenshot, save_to_disk},
+        },
     },
     shader::ShaderRef,
     window::{CursorGrabMode, CursorOptions},
 };
 
 #[inline]
+fn fract_gl(x: f32) -> f32 {
+    x - x.floor()
+}
+
+#[inline]
 fn hash21(p: Vec2) -> f32 {
-    let q = (p * Vec2::new(127.1, 311.7)).fract();
+    // Exact WGSL fract(x) = x - floor(x) (Rust/glam .fract() uses trunc(), which broke negative X/Z heights!).
+    let q = Vec2::new(fract_gl(p.x * 127.1), fract_gl(p.y * 311.7));
     let d = q.dot(q + Vec2::splat(34.345));
-    (d * (q.x + q.y)).fract()
+    fract_gl(d * (q.x + q.y))
 }
 
 #[inline]
@@ -57,7 +68,7 @@ pub fn river_half_width(z: f32) -> f32 {
     14.0 + 4.2 * (z * 0.011 + 1.2).sin()
 }
 
-/// Exact Rust mirror of `terrain_height` in `downs_terrain.wgsl`, `downs_grass.wgsl`, and `downs_water.wgsl`.
+/// Exact Rust mirror of `terrain_height` in `downs_terrain.wgsl` and `downs_water.wgsl`.
 pub fn terrain_height(p: Vec2) -> f32 {
     let warp = Vec2::new(
         snoise(p * 0.0028 + Vec2::new(3.1, 7.4)),
@@ -86,6 +97,21 @@ pub fn terrain_height(p: Vec2) -> f32 {
     y
 }
 
+/// Signed puddle water depth (>0 inside standing rainwater, <0 dry).
+pub fn puddle_depth(p: Vec2, y: f32) -> f32 {
+    let rx = river_center(p.y);
+    let rw = river_half_width(p.y);
+    let dx = (p.x - rx).abs();
+    let bench = smoothstep(rw * 1.30, rw * 1.95, dx) * (1.0 - smoothstep(rw + 62.0, rw + 86.0, dx));
+    let pn = snoise(p * 0.042 + Vec2::new(31.4, -14.8));
+    let basin = smoothstep(0.28, 0.68, pn) * bench;
+    if basin < 0.01 {
+        return -1.0;
+    }
+    let level = 0.88 + 0.16 * snoise(p * 0.012 + Vec2::new(5.0, 9.0));
+    (level - y) * basin
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct DownsTerrainMat {
     #[uniform(0)]
@@ -103,6 +129,10 @@ pub struct DownsTerrainMat {
     pub turf: Handle<Image>,
     #[texture(7)]
     pub wind: Handle<Image>,
+    #[texture(8)]
+    pub soil: Handle<Image>,
+    #[texture(9)]
+    pub litter: Handle<Image>,
 }
 impl Material for DownsTerrainMat {
     fn vertex_shader() -> ShaderRef {
@@ -110,6 +140,36 @@ impl Material for DownsTerrainMat {
     }
     fn fragment_shader() -> ShaderRef {
         "downs_terrain.wgsl".into()
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct DownsMountainsMat {
+    #[uniform(0)]
+    pub lighting: Vec4,
+    #[uniform(1)]
+    pub sky_state: Vec4,
+    #[uniform(2)]
+    pub focus: Vec4,
+    #[texture(3)]
+    #[sampler(4)]
+    pub clouds: Handle<Image>,
+}
+impl Material for DownsMountainsMat {
+    fn vertex_shader() -> ShaderRef {
+        "downs_mountains.wgsl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "downs_mountains.wgsl".into()
+    }
+    fn specialize(
+        _: &bevy::pbr::MaterialPipeline,
+        desc: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        desc.primitive.cull_mode = None;
+        Ok(())
     }
 }
 
@@ -209,6 +269,35 @@ fn build_unit_grid(n: usize) -> Mesh {
     .with_inserted_indices(Indices::U32(idx))
 }
 
+/// Radial polar ring mesh (angular segments x exponential radial rings) for the 0.5-6.8 km mountain backdrop.
+fn build_mountain_ring(ang_segs: usize, rad_rings: usize) -> Mesh {
+    let mut pos = Vec::with_capacity((ang_segs + 1) * (rad_rings + 1));
+    let mut idx = Vec::with_capacity(ang_segs * rad_rings * 6);
+    for r in 0..=rad_rings {
+        let rt = r as f32 / rad_rings as f32;
+        for a in 0..=ang_segs {
+            let ang = a as f32 / ang_segs as f32 * std::f32::consts::TAU;
+            pos.push([ang, rt, 0.0]);
+        }
+    }
+    let stride = (ang_segs + 1) as u32;
+    for r in 0..rad_rings as u32 {
+        for a in 0..ang_segs as u32 {
+            let i0 = r * stride + a;
+            let i1 = i0 + 1;
+            let j0 = i0 + stride;
+            let j1 = j0 + 1;
+            idx.extend([i0, j0, i1, i1, j0, j1]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+    .with_inserted_indices(Indices::U32(idx))
+}
+
 fn make_cloud_map(images: &mut Assets<Image>) -> Handle<Image> {
     const N: u32 = 512;
     let periodic = |uv: Vec2| -> f32 {
@@ -267,7 +356,6 @@ fn load_repeating(assets: &AssetServer, path: &'static str) -> Handle<Image> {
 }
 
 pub fn overlook_view() -> Transform {
-    // High sunlit hill brow looking across lush foreground grass down onto the wide river valley & rolling mega-hills.
     let p = Vec2::new(-58.0, 42.0);
     let y = terrain_height(p) + 2.0;
     let target = Vec2::new(18.0, -52.0);
@@ -292,15 +380,25 @@ pub fn wide_ridge_view() -> Transform {
     Transform::from_xyz(p.x, y, p.y).looking_at(Vec3::new(target.x, ty, target.y), Vec3::Y)
 }
 
+pub fn lookdown_view() -> Transform {
+    let p = Vec2::new(-54.0, 38.0);
+    let y = terrain_height(p) + 1.75;
+    let target = p + Vec2::new(2.2, -2.4);
+    let ty = terrain_height(target) - 0.15;
+    Transform::from_xyz(p.x, y, p.y).looking_at(Vec3::new(target.x, ty, target.y), Vec3::Y)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut terrain_mats: ResMut<Assets<DownsTerrainMat>>,
+    mut mountain_mats: ResMut<Assets<DownsMountainsMat>>,
     mut water_mats: ResMut<Assets<DownsWaterMat>>,
     mut sky_mats: ResMut<Assets<DownsSkyMat>>,
     wind_field: Res<wind::WindField>,
+    local_field: Res<field::LocalField>,
     assets: Res<AssetServer>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
@@ -309,6 +407,8 @@ pub fn setup(
     let clouds = make_cloud_map(&mut images);
     let pebbles = load_repeating(&assets, "river_pebbles.png");
     let turf = load_repeating(&assets, "grass_ground.png");
+    let soil = load_repeating(&assets, "forest_ground_04.png");
+    let litter = load_repeating(&assets, "forest_leaves_03.png");
 
     let mut grading = ColorGrading::default();
     grading.global.post_saturation = 1.12;
@@ -319,6 +419,8 @@ pub fn setup(
         river_bank_view()
     } else if std::env::args().any(|a| a == "--wide") {
         wide_ridge_view()
+    } else if std::env::args().any(|a| a == "--lookdown") {
+        lookdown_view()
     } else {
         overlook_view()
     };
@@ -334,48 +436,64 @@ pub fn setup(
         Projection::Perspective(PerspectiveProjection {
             fov: 62.0f32.to_radians(),
             near: 0.15,
-            far: 2400.0,
+            far: 9800.0,
             ..default()
         }),
         initial_cam,
     ));
 
-    // Sky dome (1 draw call)
+    // Sky dome (1 draw call, large enough to enclose the 6.8 km mountain ring)
     commands.spawn((
         FollowSky,
         Name::new("Downs Sky"),
-        Mesh3d(meshes.add(Sphere::new(900.0).mesh().uv(40, 20))),
+        Mesh3d(meshes.add(Sphere::new(8200.0).mesh().uv(40, 20))),
         MeshMaterial3d(sky_mats.add(DownsSkyMat {
-            lighting: Vec4::new(0.45, 0.52, -0.72, 1.0),
+            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             clouds: clouds.clone(),
         })),
         NotShadowCaster,
     ));
 
-    // Mega-scale rolling terrain (1 draw call, camera-snapped radial 136x136 grid out to 780 m!)
+    // Distant sweeping highland mountain ranges (0.52-6.8 km, 1 draw call!)
+    commands.spawn((
+        Name::new("Highland Mountains"),
+        Mesh3d(meshes.add(build_mountain_ring(256, 56))),
+        MeshMaterial3d(mountain_mats.add(DownsMountainsMat {
+            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
+            sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
+            focus: Vec4::ZERO,
+            clouds: clouds.clone(),
+        })),
+        bevy::camera::visibility::NoFrustumCulling,
+        NotShadowCaster,
+    ));
+
+    // Mega-scale rolling terrain (1 draw call, radial 152x152 grid out to 780 m)
     commands.spawn((
         Name::new("Mega Terrain"),
-        Mesh3d(meshes.add(build_unit_grid(136))),
+        Mesh3d(meshes.add(build_unit_grid(152))),
         MeshMaterial3d(terrain_mats.add(DownsTerrainMat {
-            lighting: Vec4::new(0.45, 0.52, -0.72, 1.0),
+            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             focus: Vec4::ZERO,
             clouds: clouds.clone(),
             pebbles: pebbles.clone(),
             turf,
             wind: wind_field.texture.clone(),
+            soil,
+            litter,
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
     ));
 
-    // Wide refracting pebble river (1 draw call, zero Mirror RT, zero GMEM transmission copy!)
+    // Wide refracting pebble river (1 opaque depth-buffered draw call)
     commands.spawn((
         Name::new("Wide River"),
         Mesh3d(meshes.add(build_unit_grid(88))),
         MeshMaterial3d(water_mats.add(DownsWaterMat {
-            lighting: Vec4::new(0.45, 0.52, -0.72, 1.0),
+            lighting: Vec4::new(0.68, 0.48, -0.55, 1.0),
             sky_state: Vec4::new(0.0, 0.0, 0.48, 1.0),
             focus: Vec4::ZERO,
             clouds: clouds.clone(),
@@ -385,12 +503,14 @@ pub fn setup(
         NotShadowCaster,
     ));
 
-    // GPU-instanced grass rings (3 Opaque3d draw calls total!)
+    // 6-species GPU-instanced opaque meadow flora (6 draw calls total!)
     grass::spawn_rings(
         &mut commands,
         &mut meshes,
         wind_field.texture.clone(),
         clouds.clone(),
+        local_field.terrain_tex.clone(),
+        local_field.clump_tex.clone(),
     );
 
     // Compact HUD
@@ -432,7 +552,8 @@ pub fn setup(
     });
 }
 
-pub fn control_and_sync(
+#[allow(clippy::too_many_arguments)]
+pub fn control(
     time: Res<Time>,
     real_time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -441,20 +562,23 @@ pub fn control_and_sync(
     mut wind_field: ResMut<wind::WindField>,
     mut cam: Single<&mut Transform, With<DownsCamera>>,
     mut sky_follow: Query<&mut Transform, (With<FollowSky>, Without<DownsCamera>)>,
-    mut terrain_mats: ResMut<Assets<DownsTerrainMat>>,
-    mut water_mats: ResMut<Assets<DownsWaterMat>>,
-    mut sky_mats: ResMut<Assets<DownsSkyMat>>,
-    mut grass_rings: Query<&mut grass::GrassRing>,
     mut hud: Single<&mut Text, With<HudText>>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
-    win: Single<&Window>,
+    mut win: Single<&mut Window>,
 ) {
     let dt = time.delta_secs().min(0.05);
 
     if keys.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
         return;
+    }
+    if keys.just_pressed(KeyCode::KeyV) {
+        win.present_mode = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
+            bevy::window::PresentMode::AutoVsync
+        } else {
+            bevy::window::PresentMode::AutoNoVsync
+        };
     }
     if keys.just_pressed(KeyCode::KeyG) {
         wind_field.preset = (wind_field.preset + 1) % 3;
@@ -473,8 +597,6 @@ pub fn control_and_sync(
         **cam = wide_ridge_view();
     }
 
-    // Free walking over mega-scale hills when interactive.
-    let mut vel_xz = Vec2::ZERO;
     if !state.smoke && win.focused {
         let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
         let delta = mouse.delta * 0.0024;
@@ -495,14 +617,12 @@ pub fn control_and_sync(
             5.8
         };
         let motion = Quat::from_rotation_y(yaw) * input * speed;
-        vel_xz = motion.xz();
         cam.translation.x += motion.x * dt;
         cam.translation.z += motion.z * dt;
         let ground = terrain_height(cam.translation.xz()).max(-0.55);
         cam.translation.y = ground + 1.75;
     }
 
-    // Update decaying footstep wake trail for nearby grass blades.
     for slot in &mut state.trail {
         slot.z = (slot.z - dt * 0.55).max(0.0);
     }
@@ -519,48 +639,8 @@ pub fn control_and_sync(
         t.translation.z = cam.translation.z;
     }
 
-    // Sculpted afternoon sun (~30 deg elevation cross-lighting hills) vs warm low golden-hour sunset (~10 deg).
-    let day = 1.0f32;
-    let sun_dir = if state.golden_hour {
-        Vec3::new(0.64, 0.165, -0.75).normalize()
-    } else {
-        Vec3::new(0.68, 0.48, -0.55).normalize()
-    };
-    let lighting = sun_dir.extend(day);
-
     state.drift = (state.drift + wind_field.main_dir * dt * 0.011).rem_euclid(Vec2::ONE);
-    let cover = 0.47 + 0.06 * (wind_field.time * 0.025).sin();
-    let sky_state = Vec4::new(state.drift.x, state.drift.y, cover, wind_field.strength);
 
-    // Snap terrain/water grid focus to 2 m world steps so vertices don't swim on movement.
-    let snapped = (pos_xz / 2.0).floor() * 2.0;
-    let focus_terrain = Vec4::new(snapped.x, wind_field.time, snapped.y, 0.0);
-    let focus_wind = Vec4::new(wind_field.center.x, wind_field.time, wind_field.center.y, 1.0);
-
-    for (_, m) in terrain_mats.iter_mut() {
-        m.lighting = lighting;
-        m.sky_state = sky_state;
-        m.focus = focus_terrain;
-    }
-    for (_, m) in water_mats.iter_mut() {
-        m.lighting = lighting;
-        m.sky_state = sky_state;
-        m.focus = focus_terrain;
-    }
-    for (_, m) in sky_mats.iter_mut() {
-        m.lighting = lighting;
-        m.sky_state = sky_state;
-    }
-    let contact = Vec4::new(pos_xz.x, pos_xz.y, vel_xz.x, vel_xz.y);
-    for mut ring in &mut grass_rings {
-        ring.uniforms.lighting = lighting;
-        ring.uniforms.sky_state = sky_state;
-        ring.uniforms.focus = focus_wind;
-        ring.uniforms.contact = contact;
-        ring.uniforms.trail = state.trail;
-    }
-
-    // FPS counter & smoke screenshot capture.
     state.fps_frames += 1;
     let now = real_time.elapsed_secs_f64();
     let span = now - state.fps_last;
@@ -571,8 +651,13 @@ pub fn control_and_sync(
         state.samples += 1;
 
         hud.0 = if state.hud_expanded {
+            let sync = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
+                "Uncapped"
+            } else {
+                "VSync"
+            };
             format!(
-                "DOWNS   {:.0} FPS ({:.1} ms)  {}x{}\nWind [G]: {}   Sun [T]   Views [1-3]\nXYZ {:.0}, {:.1}, {:.0}   ~87k GPU grass instances (3 draws)",
+                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nWind [G]: {}   Sun [T]   VSync [V]   Views [1-3]\nXYZ {:.0}, {:.1}, {:.0}",
                 state.fps,
                 1000.0 / state.fps.max(1.0),
                 win.physical_width(),
@@ -607,5 +692,69 @@ pub fn control_and_sync(
                 exit.write(AppExit::Success);
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sync_materials(
+    state: Res<SceneState>,
+    wind_field: Res<wind::WindField>,
+    local_field: Res<field::LocalField>,
+    cam: Single<&Transform, With<DownsCamera>>,
+    mut terrain_mats: ResMut<Assets<DownsTerrainMat>>,
+    mut mountain_mats: ResMut<Assets<DownsMountainsMat>>,
+    mut water_mats: ResMut<Assets<DownsWaterMat>>,
+    mut sky_mats: ResMut<Assets<DownsSkyMat>>,
+    mut grass_rings: Query<&mut grass::GrassRing>,
+) {
+    let day = 1.0f32;
+    let sun_dir = if state.golden_hour {
+        Vec3::new(0.64, 0.165, -0.75).normalize()
+    } else {
+        Vec3::new(0.68, 0.48, -0.55).normalize()
+    };
+    let lighting = sun_dir.extend(day);
+
+    let cover = 0.47 + 0.06 * (wind_field.time * 0.025).sin();
+    let sky_state = Vec4::new(state.drift.x, state.drift.y, cover, wind_field.strength);
+
+    let pos_xz = cam.translation.xz();
+    let snapped = (pos_xz / 2.0).floor() * 2.0;
+    let focus_terrain = Vec4::new(snapped.x, wind_field.time, snapped.y, 0.0);
+    let focus_wind = Vec4::new(wind_field.center.x, wind_field.time, wind_field.center.y, 1.0);
+    let field_focus = Vec4::new(
+        local_field.center.x,
+        field::TERRAIN_SPAN,
+        local_field.center.y,
+        wind::WIND_SPAN,
+    );
+
+    for (_, m) in terrain_mats.iter_mut() {
+        m.lighting = lighting;
+        m.sky_state = sky_state;
+        m.focus = focus_terrain;
+    }
+    for (_, m) in mountain_mats.iter_mut() {
+        m.lighting = lighting;
+        m.sky_state = sky_state;
+        m.focus = focus_terrain;
+    }
+    for (_, m) in water_mats.iter_mut() {
+        m.lighting = lighting;
+        m.sky_state = sky_state;
+        m.focus = focus_terrain;
+    }
+    for (_, m) in sky_mats.iter_mut() {
+        m.lighting = lighting;
+        m.sky_state = sky_state;
+    }
+    let contact = Vec4::new(pos_xz.x, pos_xz.y, 0.0, 0.0);
+    for mut ring in &mut grass_rings {
+        ring.uniforms.lighting = lighting;
+        ring.uniforms.sky_state = sky_state;
+        ring.uniforms.focus = focus_wind;
+        ring.uniforms.field_focus = field_focus;
+        ring.uniforms.contact = contact;
+        ring.uniforms.trail = state.trail;
     }
 }
