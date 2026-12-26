@@ -158,13 +158,11 @@ fn vertex(v: Vertex) -> VertexOutput {
     let upland_t = smoothstep(5.5, 21.0, ground_y);
     let steep_slope = smoothstep(0.18, 0.38, 1.0 - hill_n.y);
 
-    // Sample macro ecological drift LUT ONLY for botanical accent modes (skips ~80% of vertex texture fetches!).
+    // Sample macro ecological drift LUT ONLY for oat/sorrel plumes (skips ~85% of tall fescue vertex fetches!).
     var drift_species = 0.5;
-    var drift_core = 0.5;
-    if mode >= 1.5 && mode < 4.5 {
-        let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 82.0 + vec2<f32>(0.27, 0.61), 0.0);
+    if mode >= 2.5 && mode < 3.5 {
+        let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 38.0 + vec2<f32>(0.27, 0.61), 0.0);
         drift_species = drift_lut.r;
-        drift_core = drift_lut.a;
     }
 
     var species_scale = 1.0;
@@ -177,18 +175,8 @@ fn vertex(v: Vertex) -> VertexOutput {
         if rand3 > hill_keep {
             return cull_vert();
         }
-    } else if mode < 2.5 {
-        // Mode 2: Broadleaf Meadow Weeds / Clover / Dock Rosettes (richer in damp valley swales)
-        if ground_y < 0.28 || puddle_d > 0.01 {
-            return cull_vert();
-        }
-        let herb_mask = drift_core * (1.0 - upland_t * 0.55) + bank_moisture * 0.25;
-        if herb_mask < 0.24 || rand3 > 0.50 {
-            return cull_vert();
-        }
-        species_scale = smoothstep(0.24, 0.58, herb_mask);
     } else if mode < 3.5 {
-        // Mode 3: KCD2 Tall Tawny-Amber Seed Plumes (sweeping airy seed heads above meadow canopy)
+        // Mode 3: KCD2 Tall Tawny-Amber Seed Plumes & Reddish Meadow Sorrel
         if ground_y < 0.42 || puddle_d > 0.01 {
             return cull_vert();
         }
@@ -197,16 +185,6 @@ fn vertex(v: Vertex) -> VertexOutput {
             return cull_vert();
         }
         species_scale = smoothstep(0.18, 0.52, oat_mask);
-    } else if mode < 4.5 {
-        // Mode 4: Subtle KCD2 Meadow Wildflowers (orange hawkweed, white dandelion/daisy, purple knapweed)
-        if ground_y < 0.45 || puddle_d > 0.01 {
-            return cull_vert();
-        }
-        let flower_mask = drift_core * smoothstep(0.18, 0.72, clump_hash) * (1.0 - upland_t * 0.42);
-        if flower_mask < 0.28 || rand3 > 0.58 {
-            return cull_vert();
-        }
-        species_scale = smoothstep(0.28, 0.62, flower_mask);
     } else {
         // Mode 5: Lush Pond/Riverbank Tall Sedge, Reeds & Velvet Cattails (EnglandRPG #2 shoreline!)
         let river_band = (1.0 - smoothstep(0.18, 1.35, ground_y)) * smoothstep(-0.22, 0.00, ground_y);
@@ -240,7 +218,7 @@ fn vertex(v: Vertex) -> VertexOutput {
             return cull_vert();
         }
     } else {
-        // Horizon-facing rings (Mid @ 92-124 m, plus botanical species) gently tuck down into the turf at max_r.
+        // Horizon-facing rings (Mid @ 92-124 m, plus oats/reeds) gently tuck down into the turf at max_r.
         scale_fade *= 1.0 - smoothstep(max_r - fade_span, max_r, dist);
     }
 
@@ -426,40 +404,10 @@ fn vertex(v: Vertex) -> VertexOutput {
         sheen = 0.28 * smoothstep(0.40, 0.84, t) * (1.0 + 0.50 * gust);
         translucency = select(0.72, 0.45, in_head);
 
-    } else if mode < 2.5 {
-        // === MODE 2: SOFT MATTE MEADOW CLOVER / WEED ROSETTES (NO WHITE GLARE!) ===
-        let H = (0.11 + 0.08 * strand_hash.x) * scale_fade * grass.style.y;
-        let leaf_len = (0.12 + 0.08 * strand_hash.y) * scale_fade;
-        let leaf_w = (0.036 + 0.018 * strand_hash.x) * scale_fade;
-
-        let leaf_dir = vec2<f32>(cos(strand_ang), sin(strand_ang));
-        let leaf_side = vec2<f32>(-leaf_dir.y, leaf_dir.x);
-        let side3 = vec3<f32>(leaf_side.x, 0.0, leaf_side.y);
-
-        let ovate = sin(clamp(t, 0.0, 1.0) * 3.14159265);
-        let profile = pow(max(ovate, 0.0), 0.68) * (1.0 - 0.15 * t);
-        let flutter = sin(time * 3.0 + dot(tuft_xz, vec2<f32>(1.1, 1.5)) + strand_id) * 0.012 * (0.4 + gust);
-        let sway = wind_vec * (0.05 * t * t) + wake * 0.08 * t;
-        let reach = leaf_len * t + sway.x * leaf_dir.x + sway.y * leaf_dir.y;
-        let arch_y = H * sin(t * 2.15) * (0.75 + 0.25 * strand_hash.y) + flutter * t;
-        let crease = abs(across) * leaf_w * 0.18;
-
-        let local_pos = vec3<f32>(leaf_dir.x * reach, arch_y + crease, leaf_dir.y * reach)
-                      + side3 * (across * leaf_w * profile);
-        world_pos = vec3<f32>(tuft_xz.x, ground_y - 0.010, tuft_xz.y) + local_pos;
-        world_n = normalize(hill_n + vec3<f32>(leaf_dir.x * 0.22, 0.65, leaf_dir.y * 0.22));
-
-        let vein = smoothstep(0.22, 0.0, abs(across));
-        let base_herb = mix(vec3<f32>(0.055, 0.135, 0.032), vec3<f32>(0.095, 0.185, 0.045), strand_hash.x);
-        base_col = mix(base_herb * 0.85, mix(base_herb * 1.15, vec3<f32>(0.18, 0.26, 0.075), vein * 0.45), t);
-        base_col = mix(base_col, turf_match, 0.28 * (1.0 - smoothstep(0.0, 0.30, t)));
-        root_ao = mix(0.45, 1.0, smoothstep(0.0, 0.55, t));
-        sheen = 0.08;
-        translucency = 0.45;
-
     } else if mode < 3.5 {
-        // === MODE 3: KCD2 TALL TAWNY-AMBER OAT / BROME SEED PANICLES ===
-        let H = (0.76 + 0.44 * rand2.y) * mix(0.82, 1.24, clump_hash) * scale_fade * grass.style.y;
+        // === MODE 3: KCD2 TALL TAWNY-AMBER OAT / BROME SEED PANICLES & REDDISH MEADOW SORREL ===
+        let is_sorrel = drift_species > 0.74;
+        let H = (0.74 + 0.42 * rand2.y) * select(1.0, 0.82, is_sorrel) * mix(0.82, 1.24, clump_hash) * scale_fade * grass.style.y;
         let wind_sway = wind_vec * (H * 0.68 * (0.85 + 0.3 * rand3)) + wake * H * 0.9;
         let flutter = vec2<f32>(
             sin(time * 4.5 + dot(tuft_xz, vec2<f32>(1.2, 1.7)) + rand2.x * TAU),
@@ -474,59 +422,21 @@ fn vertex(v: Vertex) -> VertexOutput {
         let bend = t * t;
         let disp = (wind_sway + flutter + blade_dir * (H * 0.22)) * bend;
         let drop = min(length(disp), H * 0.72) * 0.34 * bend;
-        world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.02 + lp.y - drop, tuft_xz.y + rz + disp.y);
+        world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.025 + lp.y - drop, tuft_xz.y + rz + disp.y);
         world_n = normalize(mix(hill_n, vec3<f32>(blade_dir.x * 0.4, 0.9, blade_dir.y * 0.4), 0.45));
 
         if part_id > 1.5 {
-            // Warm KCD2 russet-amber seed spikelets (matching the reference photo's golden-brown seed heads!)
-            base_col = mix(vec3<f32>(0.34, 0.24, 0.09), vec3<f32>(0.52, 0.35, 0.13), smoothstep(0.65, 1.0, t)) * (0.86 + 0.28 * rand2.x);
+            if is_sorrel {
+                base_col = mix(vec3<f32>(0.34, 0.11, 0.055), vec3<f32>(0.50, 0.18, 0.085), smoothstep(0.65, 1.0, t)) * (0.88 + 0.24 * rand2.x);
+            } else {
+                base_col = mix(vec3<f32>(0.34, 0.24, 0.09), vec3<f32>(0.52, 0.35, 0.13), smoothstep(0.65, 1.0, t)) * (0.86 + 0.28 * rand2.x);
+            }
         } else {
-            base_col = mix(vec3<f32>(0.065, 0.095, 0.030), vec3<f32>(0.24, 0.20, 0.075), t);
+            base_col = mix(vec3<f32>(0.065, 0.095, 0.030), select(vec3<f32>(0.24, 0.20, 0.075), vec3<f32>(0.22, 0.11, 0.055), is_sorrel), t);
         }
         root_ao = mix(0.28, 1.0, smoothstep(0.0, 0.55, t));
         sheen = 0.24 * t;
         translucency = 0.62;
-
-    } else if mode < 4.5 {
-        // === MODE 4: SUBTLE KCD2 WILDFLOWERS (Orange Hawkweed, White Daisy/Dandelion, Purple Knapweed) ===
-        let H = (0.44 + 0.28 * rand2.y) * scale_fade * grass.style.y;
-        let wind_sway = wind_vec * (H * 0.52) + wake * H * 0.85;
-        let bob = vec2<f32>(
-            sin(time * 5.0 + dot(tuft_xz, vec2<f32>(1.8, 1.3)) + rand2.x * TAU),
-            cos(time * 4.4 + dot(tuft_xz, vec2<f32>(1.1, 2.1))),
-        ) * (0.022 + 0.036 * gust);
-
-        let rot_c = cos(base_yaw);
-        let rot_s = sin(base_yaw);
-        let lp = v.position * H;
-        let rx = lp.x * rot_c - lp.z * rot_s;
-        let rz = lp.x * rot_s + lp.z * rot_c;
-        let bend = t * t;
-        let disp = (wind_sway + bob) * bend;
-        let drop = min(length(disp), H * 0.65) * 0.28 * bend;
-        world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.02 + lp.y - drop, tuft_xz.y + rz + disp.y);
-        world_n = normalize(mix(hill_n, vec3<f32>(0.0, 1.0, 0.0), 0.55));
-
-        if part_id > 2.5 {
-            let is_orange = drift_species < 0.36;
-            base_col = select(vec3<f32>(0.68, 0.48, 0.06), vec3<f32>(0.18, 0.08, 0.02), is_orange);
-        } else if part_id > 1.5 {
-            // Natural KCD2 meadow blooms (orange hawkweed + cream-white dandelion/daisy + muted violet knapweed + buttercup)
-            var petal = vec3<f32>(0.84, 0.82, 0.74); // Cream-white oxeye daisy / dandelion puff
-            if drift_species < 0.36 {
-                petal = vec3<f32>(0.82, 0.32, 0.05); // KCD2 orange hawkweed / field poppy
-            } else if drift_species < 0.62 {
-                petal = vec3<f32>(0.84, 0.62, 0.10); // Warm buttercup
-            } else if drift_species < 0.80 {
-                petal = vec3<f32>(0.44, 0.24, 0.60); // Wild knapweed
-            }
-            base_col = petal * (0.86 + 0.22 * rand2.x);
-        } else {
-            base_col = mix(vec3<f32>(0.045, 0.085, 0.025), vec3<f32>(0.095, 0.145, 0.042), t);
-        }
-        root_ao = mix(0.32, 1.0, smoothstep(0.0, 0.55, t));
-        sheen = 0.14;
-        translucency = 0.55;
 
     } else {
         // === MODE 5: RIVERSIDE TALL SEDGE, REEDS & VELVET BROWN CATTAILS (EnglandRPG #2 pond bank!) ===
