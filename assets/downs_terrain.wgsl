@@ -23,6 +23,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(8) var soil_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(9) var litter_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(10) var clump_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(11) var woods: texture_2d<f32>;
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -104,9 +105,9 @@ fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32
     var col = mix(zenith, horizon, optical);
     col = mix(col, vec3<f32>(0.86, 0.48, 0.24), dusk * pow(1.0 - up, 2.0) * 0.78);
     let dome_y = up + 0.14;
-    let cp = (view.world_position.xz + dir.xz * (155.0 / dome_y)) / 520.0 - sky_state.xy;
-    let c0 = textureSampleLevel(clouds_tex, linear_sampler, cp * 0.85, 0.0).r;
-    let c1 = textureSampleLevel(clouds_tex, linear_sampler, cp * 2.4 + vec2<f32>(0.13, -0.09), 0.0).r;
+    let cp = (view.world_position.xz + dir.xz * (157.0 / dome_y)) / 520.0 - sky_state.xy;
+    let c0 = textureSampleLevel(clouds_tex, linear_sampler, cp, 0.0).r;
+    let c1 = textureSampleLevel(clouds_tex, linear_sampler, cp * 3.07 + vec2<f32>(0.08, -0.135), 0.0).r;
     let mask = smoothstep(0.95 - sky_state.z * 0.9, 1.07 - sky_state.z * 0.9, c0 + 0.28 * (c1 - 0.5))
              * smoothstep(0.02, 0.16, up);
     let clit = mix(vec3<f32>(0.04, 0.06, 0.11), mix(vec3<f32>(1.18, 1.16, 1.12), vec3<f32>(1.26, 0.78, 0.42), dusk), day);
@@ -261,7 +262,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), mix(vec3<f32>(0.15, 0.18, 0.07), vec3<f32>(0.24, 0.19, 0.08), dusk), day);
     let ambient = mix(hemi_gnd, hemi_sky, N.y * 0.5 + 0.5) * mix(1.0, micro_tuft_ao, grass_zone);
 
-    var color = albedo * (ambient + sun_col * csh * tuft_shadow * ndl);
+    var color = albedo * (ambient + sun_col * csh * (1.0 - 0.78 * textureSampleLevel(woods,linear_sampler,fract(p.xz/1024.0),0.0).r) * tuft_shadow * ndl);
 
     if wet_total > 0.02 {
         let R = reflect(-V, N);

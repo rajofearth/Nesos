@@ -14,6 +14,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var clouds_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var linear_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var pebbles_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(6) var woods: texture_2d<f32>;
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -85,9 +86,9 @@ fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32
     var col = mix(zenith, horizon, optical);
     col = mix(col, vec3<f32>(0.84, 0.45, 0.22), dusk * pow(1.0 - up, 2.2) * 0.72);
     let dome_y = up + 0.14;
-    let cp = (view.world_position.xz + dir.xz * (155.0 / dome_y)) / 520.0 - sky_state.xy;
-    let c0 = textureSampleLevel(clouds_tex, linear_sampler, cp * 0.85, 0.0).r;
-    let c1 = textureSampleLevel(clouds_tex, linear_sampler, cp * 2.4 + vec2<f32>(0.13, -0.09), 0.0).r;
+    let cp = (view.world_position.xz + dir.xz * (157.0 / dome_y)) / 520.0 - sky_state.xy;
+    let c0 = textureSampleLevel(clouds_tex, linear_sampler, cp, 0.0).r;
+    let c1 = textureSampleLevel(clouds_tex, linear_sampler, cp * 3.07 + vec2<f32>(0.08, -0.135), 0.0).r;
     let mask = smoothstep(0.95 - sky_state.z * 0.9, 1.07 - sky_state.z * 0.9, c0 + 0.28 * (c1 - 0.5))
              * smoothstep(0.02, 0.16, up);
     let clit = mix(vec3<f32>(0.04, 0.06, 0.11), mix(vec3<f32>(1.18, 1.16, 1.12), vec3<f32>(1.22, 0.78, 0.46), dusk), day);
@@ -181,9 +182,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let deep_water = vec3<f32>(0.022, 0.036, 0.024) * (0.20 + 0.80 * day) * csh;
     let under_col = mix(deep_water, bed_lit, transmittance);
 
-    // Crisp sky + cloud reflection darkened gently near grassy banks (fake bank-canopy occlusion like EnglandRPG pond!)
+    // Trace the reflected ray through the bank canopy height field.
     let bank_occ = 0.52 + 0.48 * smoothstep(0.15, 1.35, clean_depth);
-    let refl_col = eval_sky(R, sun_dir, day, dusk) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
+    var cover=0.;
+    if dist<100. && R.y<0.72 {
+        for(var i=0;i<15;i++){
+            let s=f32(i)*2.9+1.;
+            let h=textureSampleLevel(woods,linear_sampler,fract((p+R.xz*s)/1024.),0.).g*20.;
+            cover=max(cover,smoothstep(0.2,2.6,h-max(0.,R.y)*s)*smoothstep(.18,.48,s*R.y/max(h,.1)));
+        }
+    }
+    var refl_col = eval_sky(R, sun_dir, day, dusk) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
+    refl_col=mix(refl_col,vec3(.052,.089,.056)*csh,cover*.84*(1.-smoothstep(64.,100.,dist)));
     let alignment = max(dot(R, sun_dir), 0.0);
     let glint = sun_col * (pow(alignment, 420.0) * 1.45 + pow(alignment, 36.0) * 0.12) * csh * day;
 

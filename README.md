@@ -12,6 +12,12 @@ WASD walks, Shift sprints and the mouse looks around. Esc opens Settings through
 
 The development build starts in first person. Press F to toggle the flashlight. A reminder appears for seven seconds at dusk. Press V to switch views and C to cycle through three animated [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) hikers. The camera pulls forward near trees and terrain. The [MIT notice](docs/Rocketbox-LICENSE.md) ships with the portable build. The published 0.4.0 binaries still use first person only.
 
+## Rolling Downs study
+
+From the repository root run `cargo run --locked --release --bin downs --target aarch64-pc-windows-msvc` on Windows ARM64. Set `$env:BEVY_ASSET_ROOT = (Get-Location).Path` first. The scene loads files from the checkout. Use `-- --open` to leave out the trees.
+
+WASD moves, Shift sprints and the mouse looks around. Press 1 for the overlook, 2 for the bank, 3 for the ridge or 4 for the grove. G changes wind, T toggles sunset, V toggles VSync, F1 expands the performance readout and Escape quits. For a repeatable capture, append `-- --smoke --grove --out grove.png`. See [the study notes](docs/releases/unreleased.md#wooded-downs) for details.
+
 ## Build and test
 
 The published binaries use the firstone feature. For matching builds, follow the [local art import steps](docs/rendering-study.md#building-with-firstone). For the procedural fallback, use the command below.

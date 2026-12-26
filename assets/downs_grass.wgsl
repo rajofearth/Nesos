@@ -26,6 +26,7 @@ struct GrassUniforms {
 @group(3) @binding(3) var linear_sampler: sampler;
 @group(3) @binding(4) var terrain_tex: texture_2d<f32>;
 @group(3) @binding(5) var clump_tex: texture_2d<f32>;
+@group(3) @binding(6) var woods: texture_2d<f32>;
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -134,9 +135,11 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     let look_down = clamp(-cam_fwd.y, 0.0, 1.0);
     let safe_r = mix(4.2, 8.0, look_down);
-    let min_dot = mix(0.18, -0.22, look_down);
+    // Reject full tufts outside a conservative horizontal view cone before field fetches.
+    let cos_half = inverseSqrt(1.0 + 1.0 / pow(view.clip_from_view[0][0],2.0));
+    let min_dot = mix(cos_half-0.13, -0.25, smoothstep(0.1,0.78,abs(cam_fwd.y)));
     let dir_to_tuft = rel / max(dist, 0.001);
-    if dist > safe_r && dot(dir_to_tuft, fwd_xz) < min_dot {
+    if dist > safe_r && dot(dir_to_tuft, fwd_xz) < min_dot - 1.2 / dist {
         return cull_vert();
     }
 
@@ -611,7 +614,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.05, 1.12, 0.55) * view_sss * 0.85);
     let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
-    var color = (in.base_col * ambient + sun_col * csh * (direct_diffuse + spec_tint * spec)) * root_ao;
+    var color = (in.base_col * ambient + sun_col * csh * (1.0 - 0.78 * textureSampleLevel(woods,linear_sampler,fract(p.xz/1024.0),0.0).r) * (direct_diffuse + spec_tint * spec)) * root_ao;
 
     // Matching natural atmospheric depth haze
     let fog_day = vec3<f32>(0.54, 0.67, 0.82);

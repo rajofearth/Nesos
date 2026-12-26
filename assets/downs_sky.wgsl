@@ -32,26 +32,37 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun_tint = mix(vec3<f32>(1.0, 0.62, 0.30), vec3<f32>(1.0, 0.94, 0.80), smoothstep(0.08, 0.48, lighting.y));
     day_sky += sun_tint * (mie_phase(cos_sun, 0.78) * 0.14 * (0.65 + 0.85 * dusk) + 0.35 * pow(sun, 220.0) + 8.0 * smoothstep(0.99985, 0.99996, sun));
 
-    // Curved-dome cumulus clouds (puffy vertical volume near horizon, never flat streaks).
-    let dome_y = up + 0.14;
-    let cp = (view.world_position.xz + d.xz * (155.0 / dome_y)) / 520.0 - sky_state.xy;
-    let cover = sky_state.z * 0.90;
-    let c0 = textureSampleLevel(clouds_tex, linear_sampler, cp * 0.85, 0.0).r;
-    let c1 = textureSampleLevel(clouds_tex, linear_sampler, cp * 2.4 + vec2<f32>(0.13, -0.09), 0.0).r;
-    let c2 = textureSampleLevel(clouds_tex, linear_sampler, cp * 6.0 + c1 * 0.06, 0.0).r;
-    let density = c0 + 0.30 * (c1 - 0.5) + 0.14 * (c2 - 0.5);
-    let cloud_mask = smoothstep(1.0 - cover - 0.03, 1.0 - cover + 0.08, density) * smoothstep(0.02, 0.15, up);
-
-    let sun_step = sun_dir.xz * 0.015;
-    let lit_near = textureSampleLevel(clouds_tex, linear_sampler, cp * 0.85 + sun_step, 0.0).r;
-    let lit_far = textureSampleLevel(clouds_tex, linear_sampler, cp * 0.85 + sun_step * 2.4, 0.0).r;
-    let occl = (lit_near * 0.6 + lit_far * 0.4) - density;
-    let self_shade = clamp(0.68 - occl * 3.0 + 0.25 * c2, 0.22, 1.0);
-    let silver = pow(sun, 5.0) * (1.0 - cloud_mask * 0.4) * 0.35;
-    let c_base = mix(vec3<f32>(0.52, 0.61, 0.74), vec3<f32>(0.56, 0.42, 0.42), dusk * 0.65);
-    let c_lit = mix(vec3<f32>(1.24, 1.22, 1.18), vec3<f32>(1.28, 0.80, 0.48), dusk * 0.82);
-    let cloud_col = mix(c_base, c_lit, self_shade * 0.80 + 0.20 * smoothstep(0.04, 0.45, up)) + sun_tint * silver;
-    day_sky = mix(day_sky, cloud_col, cloud_mask * 0.94);
+    // Integrate a shallow cumulus layer from base to cap. The broad weather
+    // footprint uses the same phase as the wind-driven ground shadows.
+    if up>0.012 {
+        let slope=d.xz/(up+.14);
+        let base=(view.world_position.xz+slope*140.)/520.-sky_state.xy;
+        let puff=textureSampleLevel(clouds_tex,linear_sampler,base*14.7,0.).r-.5;
+        let fibres=textureSampleLevel(clouds_tex,linear_sampler,base*36.1,0.).r-.5;
+        let erosion=puff*.093+fibres*.044;
+        let stride=slope*(18./520.);
+        let jitter=fract(52.982*fract(dot(in.position.xy,vec2(.06711056,.00583715))));
+        let dark=mix(vec3(.21,.29,.43),vec3(.38,.23,.22),dusk);
+        let bright=mix(vec3(1.48,1.46,1.40),vec3(1.68,.90,.50),dusk);
+        var trans=1.;
+        var scatter=vec3(0.);
+        for(var i=0;i<9;i++){
+            let h=(f32(i)+.32+.36*jitter)/9.;
+            let q=base+h*stride+vec2(.32,-.18)*erosion;
+            let weather=textureSampleLevel(clouds_tex,linear_sampler,q,0.).r;
+            let edge=textureSampleLevel(clouds_tex,linear_sampler,q*3.07+vec2(.055,-.037)*h,0.).r;
+            let curl=textureSampleLevel(clouds_tex,linear_sampler,q*7.8+edge*.12-h*.042,0.).r;
+            let thickness=weather+.31*(edge-.5)+.11*(curl-.5)+sky_state.z*.9-.987+erosion;
+            let density=smoothstep(-.03,.095,thickness-.23*h*h)*smoothstep(.0,.15,h);
+            let facing=textureSampleLevel(clouds_tex,linear_sampler,q+sun_dir.xz*.042,0.).r;
+            let light=clamp(.13+.98*h+(weather-facing)*1.38+.68*(edge-.5)-.48*thickness+erosion*2.3,.02,1.);
+            let extinction=1.-exp(-density*.59);
+            let rim=pow(sun,6.)*(1.-density)*.72;
+            scatter+=trans*extinction*(mix(dark,bright,light)+sun_tint*rim);
+            trans*=1.-extinction;
+        }
+        day_sky=mix(day_sky,day_sky*trans+scatter,smoothstep(.015,.17,up));
+    }
 
     let night_sky = mix(vec3<f32>(0.008, 0.02, 0.055), vec3<f32>(0.016, 0.034, 0.075), optical);
     var col = mix(night_sky, day_sky, day);

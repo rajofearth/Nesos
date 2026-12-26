@@ -13,3 +13,11 @@ Streamed meadows now place one candidate tuft per jittered cell and spread four 
 The final grass fade runs from 38 to 65 m, with ground colour blending from 32 to 62 m. The earlier 30 to 58 m blend above describes the first pass. A 72 m trial reached 40 to 60 FPS on the same route. At 65 m the round trip returned to 43 to 60 FPS after loading, with peak sampled RAM of 2,837 MiB versus 2,849 MiB before the change. The wooded slope still settles at 35 to 36 FPS with either range. One-second samples cannot measure individual frame spikes.
 
 Reproduce with the ARM64 portable firstone build at 1280 x 800 and seed 710239. Run --smoke --roam for traversal and --smoke --slope for the wooded overlook.
+
+## Wooded Downs
+
+The separate `downs` binary plants the floodplain in groups, with open pasture at the overlook. Trees use a shared trunk and foliage mesh close to the camera. From 16 to 21 metres a dithered transition switches to one of four baked projections. The outer stands fade from 365 to 435 metres. The same positions drive projected shade on grass and soil and a canopy height map for approximate river reflections. No second camera is needed. The sky integrates nine samples through a moving cumulus layer.
+
+The tree bake uses [Tree Small 02](https://polyhaven.com/a/tree_small_02) from Poly Haven under [CC0](https://polyhaven.com/license). To regenerate the two runtime files, fetch the 1K glTF and matching binary from [the file manifest](https://api.polyhaven.com/files/tree_small_02). Install NumPy, SciPy and Pillow, then run `python tools/bake_copse.py path/to/tree_small_02_1k.gltf`. The approved grass and river build on main remains available at 87fd207.
+
+Known limits include repeated silhouettes from one source tree, a visible change of viewing angle on distant trees and coarse reflections. Projected shadows and the water trace approximate foliage, so individual branches do not match. The sky and reflected clouds share a weather map but use different sampling budgets. This scene has no solid trunk collisions.

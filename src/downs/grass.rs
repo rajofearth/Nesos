@@ -61,6 +61,7 @@ pub struct GrassRing {
     pub clouds_tex: Handle<Image>,
     pub terrain_tex: Handle<Image>,
     pub clump_tex: Handle<Image>,
+    pub woods: Handle<Image>,
 }
 
 fn finish_mesh(pos: Vec<[f32; 3]>, extra: Vec<[f32; 4]>, idx: Vec<u32>) -> Mesh {
@@ -386,7 +387,12 @@ impl FromWorld for DownsGrassPipeline {
                         view_dimension: TextureViewDimension::D2,
                         multisampled: false,
                     },
-                    // @binding(5): clump_tex (Rgba8Unorm tileable Voronoi LUT)
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    // @binding(6): tree shadows
                     BindingType::Texture {
                         sample_type: TextureSampleType::Float { filterable: true },
                         view_dimension: TextureViewDimension::D2,
@@ -452,11 +458,12 @@ fn prepare_grass_bind_groups(
     query: Query<(Entity, &GrassRing)>,
 ) {
     for (entity, ring) in &query {
-        let (Some(wind_gpu), Some(clouds_gpu), Some(terrain_gpu), Some(clump_gpu)) = (
+        let (Some(wind_gpu), Some(clouds_gpu), Some(terrain_gpu), Some(clump_gpu), Some(woods_gpu)) = (
             gpu_images.get(&ring.wind_tex),
             gpu_images.get(&ring.clouds_tex),
             gpu_images.get(&ring.terrain_tex),
             gpu_images.get(&ring.clump_tex),
+            gpu_images.get(&ring.woods),
         ) else {
             continue;
         };
@@ -479,6 +486,7 @@ fn prepare_grass_bind_groups(
                 BindingResource::Sampler(&pipeline.sampler),
                 BindingResource::TextureView(&terrain_gpu.texture_view),
                 BindingResource::TextureView(&clump_gpu.texture_view),
+                BindingResource::TextureView(&woods_gpu.texture_view),
             )),
         );
 
@@ -690,6 +698,7 @@ pub fn spawn_rings(
                 clouds_tex: clouds_tex.clone(),
                 terrain_tex: terrain_tex.clone(),
                 clump_tex: clump_tex.clone(),
+                woods: default(),
             },
         ));
     }

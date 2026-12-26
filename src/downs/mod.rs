@@ -1,4 +1,4 @@
-//! Mega-scale treeless rolling grassland scene:
+//! Mega-scale rolling grassland scene:
 //! Smooth long-wavelength hills, sweeping distant highland mountain ranges (0.5-6.8 km),
 //! wide meandering river, reflective rain puddles, pre-baked local height/clump field,
 //! 6-species GPU-instanced opaque meadow flora, and live 2D spatial wind simulation.
@@ -6,6 +6,7 @@
 pub mod field;
 pub mod grass;
 pub mod wind;
+pub mod woods;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -151,6 +152,8 @@ pub struct DownsTerrainMat {
     pub litter: Handle<Image>,
     #[texture(10)]
     pub clump: Handle<Image>,
+    #[texture(11)]
+    pub woods: Handle<Image>,
 }
 impl Material for DownsTerrainMat {
     fn vertex_shader() -> ShaderRef {
@@ -204,6 +207,8 @@ pub struct DownsWaterMat {
     pub clouds: Handle<Image>,
     #[texture(5)]
     pub pebbles: Handle<Image>,
+    #[texture(6)]
+    pub woods: Handle<Image>,
 }
 impl Material for DownsWaterMat {
     fn vertex_shader() -> ShaderRef {
@@ -327,7 +332,8 @@ fn make_cloud_map(images: &mut Assets<Image>) -> Handle<Image> {
             let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
             let sample = |x: i32, y: i32| {
                 let q = (i + IVec2::new(x, y)).rem_euclid(IVec2::splat(period));
-                let mut n = (q.x as u32).wrapping_mul(374761393) ^ (q.y as u32).wrapping_mul(668265263);
+                let mut n =
+                    (q.x as u32).wrapping_mul(374761393) ^ (q.y as u32).wrapping_mul(668265263);
                 n = (n ^ (n >> 13)).wrapping_mul(1274126177);
                 (n ^ (n >> 16)) as f32 / 2147483648.0 - 1.0
             };
@@ -398,6 +404,13 @@ pub fn wide_ridge_view() -> Transform {
     Transform::from_xyz(p.x, y, p.y).looking_at(Vec3::new(target.x, ty, target.y), Vec3::Y)
 }
 
+fn grove_view() -> Transform {
+    let p = Vec2::new(-54., 34.);
+    Transform::from_xyz(p.x, terrain_height(p) + 1.7, p.y).looking_at(
+        Vec3::new(-59., terrain_height(Vec2::new(-59., 28.)) + 3.5, 28.),
+        Vec3::Y,
+    )
+}
 pub fn lookdown_view() -> Transform {
     let p = Vec2::new(-54.0, 38.0);
     let y = terrain_height(p) + 1.75;
@@ -433,7 +446,9 @@ pub fn setup(
     grading.midtones.contrast = 1.04;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if std::env::args().any(|a| a == "--river") {
+    let initial_cam = if std::env::args().any(|a| a == "--grove") {
+        grove_view()
+    } else if std::env::args().any(|a| a == "--river") {
         river_bank_view()
     } else if std::env::args().any(|a| a == "--wide") {
         wide_ridge_view()
@@ -502,6 +517,7 @@ pub fn setup(
             soil,
             litter,
             clump: local_field.clump_tex.clone(),
+            woods: default(),
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -517,6 +533,7 @@ pub fn setup(
             focus: Vec4::ZERO,
             clouds: clouds.clone(),
             pebbles,
+            woods: default(),
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -608,7 +625,9 @@ pub fn control(
     if keys.just_pressed(KeyCode::F1) {
         state.hud_expanded = !state.hud_expanded;
     }
-    if keys.just_pressed(KeyCode::Digit1) {
+    if keys.just_pressed(KeyCode::Digit4) {
+        **cam = grove_view();
+    } else if keys.just_pressed(KeyCode::Digit1) {
         **cam = overlook_view();
     } else if keys.just_pressed(KeyCode::Digit2) {
         **cam = river_bank_view();
@@ -676,7 +695,7 @@ pub fn control(
                 "VSync"
             };
             format!(
-                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nWind [G]: {}   Sun [T]   VSync [V]   Views [1-3]\nXYZ {:.0}, {:.1}, {:.0}",
+                "DOWNS   {:.0} FPS ({:.1} ms, {sync})  {}x{}\nWind [G]: {}   Sun [T]   VSync [V]   Views [1-4]\nXYZ {:.0}, {:.1}, {:.0}",
                 state.fps,
                 1000.0 / state.fps.max(1.0),
                 win.physical_width(),
@@ -725,6 +744,7 @@ pub fn sync_materials(
     mut water_mats: ResMut<Assets<DownsWaterMat>>,
     mut sky_mats: ResMut<Assets<DownsSkyMat>>,
     mut grass_rings: Query<&mut grass::GrassRing>,
+    mut canopy: ResMut<Assets<woods::Canopy>>,
 ) {
     let day = 1.0f32;
     let sun_dir = if state.golden_hour {
@@ -740,7 +760,12 @@ pub fn sync_materials(
     let pos_xz = cam.translation.xz();
     let snapped = (pos_xz / 2.0).floor() * 2.0;
     let focus_terrain = Vec4::new(snapped.x, wind_field.time, snapped.y, 0.0);
-    let focus_wind = Vec4::new(wind_field.center.x, wind_field.time, wind_field.center.y, 1.0);
+    let focus_wind = Vec4::new(
+        wind_field.center.x,
+        wind_field.time,
+        wind_field.center.y,
+        1.0,
+    );
     let field_focus = Vec4::new(
         local_field.center.x,
         field::TERRAIN_SPAN,
@@ -748,6 +773,10 @@ pub fn sync_materials(
         wind::WIND_SPAN,
     );
 
+    for (_, m) in canopy.iter_mut() {
+        m.sun = lighting;
+        m.sky = sky_state;
+    }
     for (_, m) in terrain_mats.iter_mut() {
         m.lighting = lighting;
         m.sky_state = sky_state;
