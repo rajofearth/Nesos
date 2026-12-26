@@ -103,7 +103,8 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let a=textureSampleLevel(atlas,samp,i.uv,0.);
         let b=textureSampleLevel(atlas,samp,i.next_view.xy,0.);
         let tex=mix(a,b,i.next_view.z);
-        if tex.a<.19+.33*px {discard;}
+        // Tighter alpha threshold with subtle dither trims grainy stippled halos around distant crowns.
+        if tex.a<.28+.18*px {discard;}
         tone=tex.r/tex.a;
         leaf=tex.g/tex.a;
         let lateral=normalize(vec3(V.z,0.,-V.x));
@@ -112,6 +113,8 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let depth_z=select(max((tex.b/tex.a-.38)*3.8,0.45),(tex.b/tex.a-.5)*5.,leaf>0.5);
         N=normalize(lateral*i.axis.x+vec3(0.,axis_y,0.)+V*depth_z);
     }
+    var leaf_vein=0.;
+    var leaf_edge=0.;
     if close && leaf>0.5 {
         // Species-specific foliage silhouettes along each spray:
         // oaks = offset oak leaflets, birch = airy paired diamond leaflets,
@@ -132,17 +135,21 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let shape=min(u,.85*(1.-u))*shape_mul;
         let stem=select(select(.022,.018,is_birch),.020,is_alder);
         if span>stem && (span>blade*shape+.025 || u>.988) {discard;}
-        let vein=1.-smoothstep(.0,.08,abs(side-.5));
-        tone*=(.73+.38*side+.14*vein+.055*sin(u*76.))*(.80+.20*u);
+        leaf_vein=1.-smoothstep(.0,.08,abs(side-.5));
+        leaf_edge=clamp(span/max(blade*shape+.025,.02),0.,1.);
+        // Tilt leaf normal gently across each leaflet blade for crisp specular glints (kills flat painted look).
+        let cup_tilt=(side-.5)*.46+select(-.18,.18,v>.0)*leaf_edge;
+        let side_t=normalize(cross(N,vec3(0.,1.,0.001))+vec3(.001));
+        N=normalize(N+side_t*cup_tilt+vec3(0.,leaf_vein*.14,0.));
+        tone*=(.68+.42*side+.16*leaf_vein+.055*sin(u*76.))*(.76+.24*u);
     }
     let hue=i.data.z;
-    let dusk=1.-smoothstep(.09,.38,sun.y);
+    let day=clamp(sun.w,0.,1.);
+    let dusk=(1.-smoothstep(.09,.38,sun.y))*day;
+    let overcast=smoothstep(.56,.92,sky.z);
+    let wet=smoothstep(.72,.96,sky.z);
+    let sun_dir=normalize(sun.xyz);
     let cd=textureSampleLevel(clouds,samp,fract(i.p.xz/520.-sky.xy),0.).r;
-    let ndl=max(0.,(dot(N,sun.xyz)+.22*leaf)/(1.+.22*leaf));
-    // Distant billboard trunks represent full 3D cylinders; gentle wrap light avoids dark backlit snap across 16-21m.
-    let trunk_wrap_amt=select(select(select(0.,0.34,is_birch),0.08,is_alder),0.14,is_maple);
-    let trunk_wrap=select(0.,trunk_wrap_amt,!close && leaf<0.5);
-    let lit=(1.-.34*smoothstep(.84-sky.z,1.12-sky.z,cd))*max(ndl,trunk_wrap);
     let summer=mix(vec3(.037,.076,.030),vec3(.105,.139,.044),hue*hue);
     let oak_tint=summer*select(select(vec3(1.),vec3(.75,.86,1.11),kind>.5),vec3(1.18,1.12,.88),kind>1.5);
     let birch_tint=mix(vec3(.095,.164,.038),vec3(.168,.208,.052),hue);
@@ -188,17 +195,52 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
             bark=mix(z,x,t_w)*1.3;
             tone=.72+.12*N.y;
         }
+        // Screen-space micro-relief bump from bark luminance gradients (0 extra texture fetches!)
+        let b_lum=dot(bark,vec3(.3,.59,.11));
+        let dpx=dpdx(i.p);
+        let dpy=dpdy(i.p);
+        let grad=dpx*dpdx(b_lum)+dpy*dpdy(b_lum);
+        let gl=length(grad);
+        if gl>1e-5 {
+            N=normalize(N-(grad/gl)*min(gl*18.,.36));
+        }
+        // Crevice self-darkening in bark furrows
+        tone*=.82+.32*clamp(b_lum*2.2,0.,1.);
     }
-    let N_sky=normalize(mix(N,vec3(N.x*.6,max(N.y,.18),N.z*.6),leaf*.6));
+    let ndl=max(0.,(dot(N,sun_dir)+.16*leaf)/(1.+.16*leaf));
+    // Distant billboard trunks represent full 3D cylinders; gentle wrap light avoids dark backlit snap across 16-21m.
+    let trunk_wrap_amt=select(select(select(0.,0.34,is_birch),0.08,is_alder),0.14,is_maple);
+    let trunk_wrap=select(0.,trunk_wrap_amt,!close && leaf<0.5);
+    let cloud_sh=1.-.34*day*smoothstep(.84-sky.z,1.12-sky.z,cd);
+    let lit=cloud_sh*(1.-.45*overcast)*max(ndl,trunk_wrap);
+    let N_sky=normalize(mix(N,vec3(N.x*.6,max(N.y,.18),N.z*.6),leaf*.55));
     let day_ir=vec3(.209424,.260891,.367083)+vec3(.067170,.088842,.120590)*N_sky.x+vec3(.211683,.262582,.372720)*N_sky.y+vec3(-.059156,-.080388,-.113399)*N_sky.z;
     let dusk_ir=vec3(.309567,.311636,.320766)+vec3(.064866,.052850,.036904)*N_sky.x+vec3(.255104,.272551,.301435)*N_sky.y+vec3(-.126480,-.096465,-.059008)*N_sky.z;
-    let sky_fill=max(mix(day_ir,dusk_ir,dusk),vec3(.08+.08*leaf));
-    let direct=mix(vec3(1.68,1.5,1.18),vec3(2.08,.95,.39),dusk);
-    let back=max(dot(-V,sun.xyz),0.);
+    let night_ir=vec3(.024,.038,.066)+vec3(.014,.022,.040)*max(N_sky.y,0.);
+    let day_fill=max(mix(day_ir,dusk_ir,dusk),vec3(.06+.06*leaf))*mix(vec3(1.),vec3(.78,.82,.87),overcast*.55);
+    let sky_fill=mix(night_ir,day_fill,day);
+    let direct=mix(vec3(.15,.22,.38),mix(vec3(1.74,1.54,1.20),vec3(2.12,.96,.40),dusk),day);
+    let back=max(dot(-V,sun_dir),0.);
     let trans_mul=select(select(select(1.,1.42,is_birch),0.88,is_alder),1.28,is_maple);
-    let transmitted=leaf*(.03+.24*back*sqrt(back))*(.3+.7*max(-dot(N,sun.xyz),0.))*trans_mul;
-    let light=sky_fill*mix(1.12,1.42,leaf)+direct*(lit+transmitted);
-    let col=mix(bark,tint,leaf)*light*(.36+tone*1.00);
-    let fog=mix(vec3(.54,.61,.70),vec3(.84,.59,.42),dusk);
-    return vec4(mix(col,fog,1.-exp(-max(dist-31.,0.)*.00138)),1.);
+    let transmitted=leaf*(.03+.28*back*sqrt(back))*(.28+.72*max(-dot(N,sun_dir),0.))*trans_mul*day*(1.-.55*overcast);
+    // Waxy cuticle specular on leaves + wet rain sheen on bark/foliage (Tokuyoshi-Kaplanyan clamped highlight)
+    let H=normalize(sun_dir+V);
+    let ndh=max(dot(N,H),0.);
+    let fres=pow(1.-clamp(dot(N,V),0.,1.),4.);
+    let spec_pow=mix(mix(12.,22.,leaf),36.,wet);
+    let spec_str=(leaf*.16+wet*(.14+.16*leaf))*(.45+.55*fres);
+    let spec=pow(ndh,spec_pow)*spec_str*cloud_sh*(1.-.4*overcast);
+    let sky_glint=fres*sky_fill*(leaf*.14+wet*.24)*smoothstep(-.1,.7,N.y);
+    // Porous rain darkening on bark and foliage
+    let wet_bark=bark*mix(1.,.58,wet);
+    let wet_leaf=tint*mix(1.,.82,wet);
+    let albedo=mix(wet_bark,wet_leaf,leaf);
+    let light=sky_fill*mix(1.06,1.32,leaf)+direct*(lit+transmitted);
+    let ao_depth=mix(.26+tone*1.08,.22+tone*1.16,leaf);
+    let col=albedo*light*ao_depth+direct*spec+sky_glint;
+    let fog_day=mix(vec3(.54,.61,.70),vec3(.56,.60,.65),overcast);
+    let fog_night=vec3(.010,.020,.046);
+    let fog=mix(fog_night,mix(fog_day,vec3(.84,.59,.42),dusk*.88*(1.-.6*overcast)),day);
+    let fog_rate=mix(.00138,.00235,max(overcast*.75,1.-day));
+    return vec4(mix(col,fog,1.-exp(-max(dist-31.,0.)*fog_rate)),1.);
 }
