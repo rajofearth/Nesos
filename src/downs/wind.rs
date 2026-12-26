@@ -10,7 +10,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use super::terrain_height;
+use super::{f32_to_f16_bits, terrain_height};
 
 pub const WIND_GRID: usize = 96;
 pub const WIND_SPAN: f32 = 256.0;
@@ -68,21 +68,6 @@ pub fn init(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         main_dir: Vec2::new(0.84, 0.54).normalize(),
         strength: 1.0,
     });
-}
-
-#[inline]
-fn f32_to_f16_bits(val: f32) -> u16 {
-    let bits = val.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let mant = bits & 0x007f_ffff;
-    if exp <= 0 {
-        sign
-    } else if exp >= 31 {
-        sign | 0x7c00
-    } else {
-        sign | ((exp as u16) << 10) | ((mant >> 13) as u16)
-    }
 }
 
 /// Closed-form damped-spring gust pulse (gokayfem/glsl-studies):

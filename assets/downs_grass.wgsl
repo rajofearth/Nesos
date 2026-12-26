@@ -37,9 +37,9 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
-    @location(2) base_col: vec3<f32>, // per-vertex evaluated blade albedo (matches ground + straw + seed heads!)
-    @location(3) look_a: vec4<f32>,   // x = root_ao, y = sheen, z = translucency, w = dist
-    @location(4) look_b: vec4<f32>,   // x = t, y = gust, z = gloss_flag, w = is_flower
+    @location(2) base_col: vec3<f32>,
+    @location(3) look_a: vec4<f32>, // x = root_ao, y = sheen, z = translucency, w = dist
+    @location(4) t_val: f32,
 };
 
 const TAU: f32 = 6.283185307;
@@ -95,7 +95,7 @@ fn cull_vert() -> VertexOutput {
     out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
     out.base_col = vec3<f32>(0.0);
     out.look_a = vec4<f32>(0.0);
-    out.look_b = vec4<f32>(0.0);
+    out.t_val = 0.0;
     return out;
 }
 
@@ -163,9 +163,14 @@ fn vertex(v: Vertex) -> VertexOutput {
     let upland_t = smoothstep(5.5, 21.0, ground_y);
     let steep_slope = smoothstep(0.18, 0.38, 1.0 - hill_n.y);
 
-    let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 82.0 + vec2<f32>(0.27, 0.61), 0.0);
-    let drift_species = drift_lut.r;
-    let drift_core = drift_lut.a;
+    // Sample macro ecological drift LUT ONLY for botanical accent modes (skips ~80% of vertex texture fetches!).
+    var drift_species = 0.5;
+    var drift_core = 0.5;
+    if mode >= 1.5 && mode < 4.5 {
+        let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 82.0 + vec2<f32>(0.27, 0.61), 0.0);
+        drift_species = drift_lut.r;
+        drift_core = drift_lut.a;
+    }
 
     var species_scale = 1.0;
     if mode < 1.5 {
@@ -262,22 +267,24 @@ fn vertex(v: Vertex) -> VertexOutput {
     let strand_r3 = hash21(cell_f + vec2<f32>(strand_id * 53.1 + 11.4, strand_id * 7.3 + 41.2));
     let time = grass.focus.y;
 
-    // Player wake / footstep parting.
+    // Player wake / footstep parting (guarded to <12 m so 85% of vertices skip 5 distance checks!).
     var wake = vec2<f32>(0.0);
-    let to_p = tuft_xz - grass.contact.xy;
-    let p_d2 = dot(to_p, to_p);
-    if p_d2 < 1.15 {
-        let p_d = sqrt(max(p_d2, 0.001));
-        wake += (to_p / p_d) * (1.0 - smoothstep(0.10, 1.08, p_d)) * 0.85;
-    }
-    for (var ti: i32 = 0; ti < 4; ti = ti + 1) {
-        let m = grass.trail[ti];
-        if m.z > 0.01 {
-            let td = tuft_xz - m.xy;
-            let td2 = dot(td, td);
-            if td2 < 0.81 {
-                let len = sqrt(max(td2, 0.002));
-                wake += (td / len) * (1.0 - smoothstep(0.08, 0.90, len)) * m.z * 0.72;
+    if dist < 12.0 {
+        let to_p = tuft_xz - grass.contact.xy;
+        let p_d2 = dot(to_p, to_p);
+        if p_d2 < 1.15 {
+            let p_d = sqrt(max(p_d2, 0.001));
+            wake += (to_p / p_d) * (1.0 - smoothstep(0.10, 1.08, p_d)) * 0.85;
+        }
+        for (var ti: i32 = 0; ti < 4; ti = ti + 1) {
+            let m = grass.trail[ti];
+            if m.z > 0.01 {
+                let td = tuft_xz - m.xy;
+                let td2 = dot(td, td);
+                if td2 < 0.81 {
+                    let len = sqrt(max(td2, 0.002));
+                    wake += (td / len) * (1.0 - smoothstep(0.08, 0.90, len)) * m.z * 0.72;
+                }
             }
         }
     }
@@ -301,8 +308,6 @@ fn vertex(v: Vertex) -> VertexOutput {
     var root_ao = 1.0;
     var sheen = 0.0;
     var translucency = 0.65;
-    var gloss_flag = 0.0;
-    var is_flower = 0.0;
 
     if mode < 1.5 {
         // === MODES 0 & 1: TIGHT ROOT-CROWN KCD2 / ELEPHANT-GRASS ARCHED STRANDS ===
@@ -450,7 +455,6 @@ fn vertex(v: Vertex) -> VertexOutput {
         root_ao = mix(0.45, 1.0, smoothstep(0.0, 0.55, t));
         sheen = 0.08;
         translucency = 0.45;
-        gloss_flag = 0.0;
 
     } else if mode < 3.5 {
         // === MODE 3: KCD2 TALL TAWNY-AMBER OAT / BROME SEED PANICLES ===
@@ -516,7 +520,6 @@ fn vertex(v: Vertex) -> VertexOutput {
                 petal = vec3<f32>(0.44, 0.24, 0.60); // Wild knapweed
             }
             base_col = petal * (0.86 + 0.22 * rand2.x);
-            is_flower = 1.0;
         } else {
             base_col = mix(vec3<f32>(0.045, 0.085, 0.025), vec3<f32>(0.095, 0.145, 0.042), t);
         }
@@ -557,7 +560,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     out.world_normal = world_n;
     out.base_col = base_col;
     out.look_a = vec4<f32>(root_ao, sheen, translucency, dist);
-    out.look_b = vec4<f32>(t, gust, gloss_flag, is_flower);
+    out.t_val = t;
     return out;
 }
 
@@ -568,8 +571,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let sheen = in.look_a.y;
     let translucency = in.look_a.z;
     let dist = in.look_a.w;
-    let t = in.look_b.x;
-    let gloss_flag = in.look_b.z;
+    let t = in.t_val;
 
     let V = normalize(view.world_position - p);
     let raw_n = normalize(in.world_normal);

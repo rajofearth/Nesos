@@ -10,7 +10,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use super::{puddle_depth, terrain_height};
+use super::{f32_to_f16_bits, puddle_depth, terrain_height};
 
 pub const TERRAIN_GRID: usize = 256;
 pub const TERRAIN_SPAN: f32 = 256.0; // 1.0 m/texel, covers +-128 m around camera
@@ -22,21 +22,6 @@ pub struct LocalField {
     pub clump_tex: Handle<Image>,
     pub center: Vec2,
     pub dirty: bool,
-}
-
-#[inline]
-fn f32_to_f16_bits(val: f32) -> u16 {
-    let bits = val.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let mant = bits & 0x007f_ffff;
-    if exp <= 0 {
-        sign
-    } else if exp >= 31 {
-        sign | 0x7c00
-    } else {
-        sign | ((exp as u16) << 10) | ((mant >> 13) as u16)
-    }
 }
 
 fn hash21(x: i32, y: i32, seed: u32) -> f32 {

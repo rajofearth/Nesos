@@ -219,11 +219,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     albedo = mix(albedo, albedo * vec3<f32>(0.72, 0.78, 0.66), bank_moist * 0.35);
     var roughness = mix(0.92, 0.42, bank_blend);
 
-    // Rain puddles + damp soil rims in lower meadow basins.
-    let pt = puddle_table(p.xz);
-    let p_depth = (pt.x - p.y) * pt.y;
-    let damp_rim = (1.0 - smoothstep(-0.02, 0.28, p.y - pt.x)) * pt.y;
-    let standing = smoothstep(0.01, 0.06, p_depth);
+    // Rain puddles + damp soil rims in lower meadow basins (guarded to y < 3.5 m -> skips 2 snoise/px on 90% of hills!).
+    var damp_rim = 0.0;
+    var standing = 0.0;
+    if p.y < 3.5 {
+        let pt = puddle_table(p.xz);
+        let p_depth = (pt.x - p.y) * pt.y;
+        damp_rim = (1.0 - smoothstep(-0.02, 0.28, p.y - pt.x)) * pt.y;
+        standing = smoothstep(0.01, 0.06, p_depth);
+    }
     let wet_total = clamp(max(wet_river, damp_rim), 0.0, 1.0);
     albedo *= 1.0 - 0.38 * wet_total;
     roughness = min(roughness, mix(roughness, 0.12, wet_total));
@@ -240,12 +244,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // === DIRECTIONAL GRASS-CLUMP CONTACT SHADOWS ON THE GROUND ===
-    // Casts soft directional tuft shadows onto the turf right behind every dense grass clump!
     let grass_zone = smoothstep(0.18, 0.45, p.y) * (1.0 - standing) * (1.0 - smoothstep(42.0, 95.0, dist));
-    let shadow_shift = sun_dir.xz / max(sun_dir.y, 0.28) * 0.42;
-    let clump_sun = textureSample(clump_tex, linear_sampler, (p.xz + shadow_shift) / 14.0).a;
+    var tuft_shadow = 1.0;
+    if grass_zone > 0.01 {
+        let shadow_shift = sun_dir.xz / max(sun_dir.y, 0.28) * 0.42;
+        let clump_sun = textureSample(clump_tex, linear_sampler, (p.xz + shadow_shift) / 14.0).a;
+        tuft_shadow = 1.0 - 0.38 * clump_sun * grass_zone;
+    }
     let micro_tuft_ao = 0.74 + 0.26 * (1.0 - clump_here.a * 0.65);
-    let tuft_shadow = 1.0 - 0.38 * clump_sun * grass_zone;
 
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.34 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);

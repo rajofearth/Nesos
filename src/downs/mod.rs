@@ -25,6 +25,22 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
+/// Shared IEEE-754 float32 -> float16 bit conversion (used by `field.rs` and `wind.rs`).
+#[inline]
+pub fn f32_to_f16_bits(val: f32) -> u16 {
+    let bits = val.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    let mant = bits & 0x007f_ffff;
+    if exp <= 0 {
+        sign
+    } else if exp >= 31 {
+        sign | 0x7c00
+    } else {
+        sign | ((exp as u16) << 10) | ((mant >> 13) as u16)
+    }
+}
+
 #[inline]
 fn fract_gl(x: f32) -> f32 {
     x - x.floor()

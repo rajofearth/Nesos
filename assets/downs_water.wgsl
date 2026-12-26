@@ -108,14 +108,15 @@ fn vertex(v: Vertex) -> VertexOutput {
     let world_pos = vec3<f32>(world_xz.x, w, world_xz.y);
     out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
-    out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+    // Pass bed_y via world_normal.x so fragment skips 7 snoise/px terrain_height() evaluation!
+    out.world_normal = vec3<f32>(bed_y, 1.0, 0.0);
     return out;
 }
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
-    let bed_y = terrain_height(p);
+    let bed_y = in.world_normal.x;
     let clean_depth = max(-bed_y, 0.002);
 
     let eye = view.world_position - in.world_position.xyz;
