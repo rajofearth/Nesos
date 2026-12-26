@@ -5,6 +5,7 @@
 
 pub mod field;
 pub mod grass;
+pub mod river_life;
 pub mod understory;
 pub mod wind;
 pub mod woods;
@@ -214,6 +215,12 @@ pub struct DownsWaterMat {
     pub pebbles: Handle<Image>,
     #[texture(6)]
     pub woods: Handle<Image>,
+    #[uniform(7)]
+    pub ripple_info: Vec4,
+    #[texture(8)]
+    pub ripples: Handle<Image>,
+    #[uniform(9)]
+    pub boulders: [Vec4; river_life::MAX_WATER_BOULDERS],
 }
 impl Material for DownsWaterMat {
     fn vertex_shader() -> ShaderRef {
@@ -560,7 +567,7 @@ pub fn setup(
         NotShadowCaster,
     ));
 
-    // Wide refracting pebble river (1 opaque depth-buffered draw call)
+    // Wide refracting pebble river (1 zero-copy premultiplied draw call so submerged boulders, weeds & fish shine through)
     commands.spawn((
         Name::new("Wide River"),
         Mesh3d(meshes.add(build_unit_grid(88))),
@@ -572,6 +579,9 @@ pub fn setup(
             clouds: clouds.clone(),
             pebbles,
             woods: default(),
+            ripple_info: Vec4::ZERO,
+            ripples: default(),
+            boulders: [Vec4::ZERO; river_life::MAX_WATER_BOULDERS],
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,

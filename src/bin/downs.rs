@@ -64,6 +64,7 @@ fn main() {
             },
             downs::grass::DownsGrassPlugin,
             downs::understory::UnderstoryPlugin,
+            downs::river_life::RiverLifePlugin,
         ))
         .add_systems(
             Startup,
