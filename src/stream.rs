@@ -489,14 +489,14 @@ pub fn update(
                 use bevy::camera::visibility::VisibilityRange;
                 tree.insert(if i == 4 {
                     VisibilityRange {
-                        start_margin: 58.0..72.0,
+                        start_margin: 54.0..57.0,
                         end_margin: 150.0..150.0,
                         use_aabb: false,
                     }
                 } else {
                     VisibilityRange {
                         start_margin: 0.0..0.0,
-                        end_margin: 58.0..72.0,
+                        end_margin: 54.0..57.0,
                         use_aabb: false,
                     }
                 });
@@ -557,7 +557,7 @@ mod tests {
                 .unwrap()
                 .1
                 .count_vertices();
-            assert!(far > 0 && far * 2 < near);
+            assert!(far > 0 && far * 3 < near * 2);
             assert_eq!(far % 6, 0);
         }
         assert!(a.blades.count_vertices() > 0);

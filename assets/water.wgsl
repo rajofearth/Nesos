@@ -140,7 +140,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let ripple_fade = 1.0 - smoothstep(0.04, 0.32, footprint);
     let fine_fade = 1.0 - smoothstep(0.010, 0.09, footprint);
-    let slope = wakeSlope + transpose(turn)*long_wave.yz*0.034
+    let chop = vec2(sin(p.x*4.1+p.y*7.3-t*2.4+long_wave.x*3.1),
+        cos(p.y*9.6-p.x*2.6-t*3.7+long_wave.x*4.7));
+    let slope = wakeSlope + chop*0.028*ripple_fade + transpose(turn)*long_wave.yz*0.034
         + ripples.yz*0.043*ripple_fade
         + transpose(turn)*detail.yz*0.027*fine_fade;
     let normal = normalize(vec3(slope.x, mix(0.76, 1.35, inland), slope.y));
@@ -164,12 +166,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let screen=in.position.xy/view.viewport.zw;
     let refl_fade=1.0-smoothstep(0.08,0.5,footprint);
     let refl_slope=clamp(slope,vec2(-0.5),vec2(0.5))*(0.32+0.68*refl_fade);
-    let uv=vec2(screen.x,1.0-screen.y)+refl_slope*vec2(0.024,0.036);
+    let uv=vec2(screen.x,1.0-screen.y)+refl_slope*vec2(0.059,0.093);
     let uv_c=clamp(uv,vec2(0.002),vec2(0.998));
     let edge_fade=smoothstep(0.0,0.04,uv.x)*(1.0-smoothstep(0.96,1.0,uv.x))
         *smoothstep(0.0,0.05,uv.y)*(1.0-smoothstep(0.95,1.0,uv.y));
     let reflection=mix(sky,textureSample(mirror_map,mirror_map_sampler,uv_c).rgb,edge_fade);
-    let body=vec3(0.019,0.046,0.031);
+    let body=vec3(0.012,0.081,0.075);
     let path=in.world_position.xyz-beam.xyz;
     // Squared range test: past 28 the falloff term is already zero, so the whole
     // spot term (shadow fetch, normalize, sqrt) is skipped when it cannot show.
@@ -184,7 +186,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let moon=vec3(0.62,0.74,0.96);
     // Moonlight sheen and broken glints keep the surface readable after dusk.
     let glint=pow(alignment,24.)*0.10+pow(alignment,300.)*0.7;
-    var color=mix(body*(0.2+0.8*day),mix(sky,reflection,day),0.36+0.64*fresnel)
+    var color=mix(body*(0.2+0.8*day),mix(sky,reflection,day),0.17+0.83*fresnel)
         +warmth*pow(alignment,600.)*1.3*day
         +moon*glint*night*(0.35+0.65*fresnel)
         +moon*night*(0.01+0.075*fresnel);
@@ -226,7 +228,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Pebble crests sit proud of the silt, so they read shallower and clearer.
     let relief=stone.x*0.09+grit.x*0.035;
     color+=sediment*caustic*(0.04+0.18*day)+warmth*caustic*0.035*day;
-    color+=sediment*0.035*detail_fade*(0.3+0.7*day);
+    let mineral = mix(vec3(0.022,0.036,0.031),sediment,0.14+0.62*stone.x+0.24*grit.x);
+    let bed_light = (0.25+0.75*grit.z)*(0.42+0.58*stone.z);
+    color+=mineral*bed_light*0.6*detail_fade*(0.06+0.94*day);
     // Subtle frothy edge foam where shallow flow meets the gravel bank.
     let edge_foam=(1.-smoothstep(0.015,0.14,bottom))*smoothstep(0.32,0.78,moving_ripples.x+0.25*detail.x)*detail_fade;
     let foam_col=mix(vec3(0.08,0.11,0.16),vec3(0.76,0.80,0.82),day);

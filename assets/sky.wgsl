@@ -60,8 +60,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Project the same 105 m cloud layer used by ground shadows.
     let p = (view.world_position.xz + d.xz * (105.0 - view.world_position.y) / max(up,0.065)) / 512.0 - sky_state.xy;
     let cover = sky_state.z;
-    let density_raw = textureSampleLevel(clouds, cloud_sampler, p, 0.0).r;
-    let cloud_mask = smoothstep(1.0 - cover - 0.16, 1.0 - cover + 0.18, density_raw)
+    let billow = textureSampleLevel(clouds, cloud_sampler, p*3.17, 0.0).r;
+    let wisps = textureSampleLevel(clouds, cloud_sampler, p*9.31+billow*0.066, 0.0).r;
+    let density_raw = textureSampleLevel(clouds, cloud_sampler, p+0.019*(billow-0.5), 0.0).r
+        + 0.27*(billow-0.5)+0.16*(wisps-0.5);
+    let cloud_mask = smoothstep(1.0 - cover - 0.07, 1.0 - cover + 0.095, density_raw)
         * smoothstep(0.012, 0.26, up);
 
     // Sample a second point slightly toward the sun for self-shadowing (lit tops, cool bases).

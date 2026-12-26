@@ -94,7 +94,8 @@ fn ease(v: f32) -> f32 {
 pub fn openness(x: f32, z: f32) -> f32 {
     let west = ease((-x - 31. + 9. * noise(x * 0.025, z * 0.025)) / 44.);
     let clearing = ease((noise(x * 0.012 + 23., z * 0.012) - 0.10) * 2.8);
-    west.max(clearing * ease((x.abs().max(z.abs()) - 30.) / 28.))
+    let breaks = ease((noise(x * 0.031 + 7., z * 0.031) - 0.14) * 3.4);
+    (west * (1. - 0.89 * breaks)).max(clearing * ease((x.abs().max(z.abs()) - 30.) / 28.))
 }
 
 fn district(x: f32, z: f32, base: f32) -> f32 {

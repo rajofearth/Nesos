@@ -55,7 +55,7 @@ pub fn spawn(
             ));
             mat.base_color = Color::srgb(0.65, 0.65, 0.66);
         }
-        mat.alpha_mode = AlphaMode::Mask(0.35);
+        mat.alpha_mode = AlphaMode::Mask(0.44);
         mat.cull_mode = None;
         mat.double_sided = true;
         mat.reflectance = 0.04;
@@ -468,7 +468,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
     let start = if young {
         rng.range(0.08, 0.24)
     } else {
-        rng.range(0.27, 0.56) + if x < -10. { 0.1 } else { 0. }
+        rng.range(0.16, 0.44) + if x < -10. && x > -30. { 0.08 } else { 0. }
     };
     // Vary crown outline without changing the seeded placement sequence.
     let form = crate::world::noise(x * 0.31, z * 0.31);
@@ -483,7 +483,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         let tier = 1. + 0.13 * (t * 44. + phase).sin();
         let len = radius * (1. - t).powf(0.72 - 0.3 * form) * tier * rng.range(0.55, 1.29) + 0.13;
         let origin = Vec3::new(cx, y, cz);
-        let tip = origin + dir * len - Vec3::Y * len * rng.range(0.1, 0.62);
+        let tip = origin + dir * len - Vec3::Y * len * (rng.range(0.08, 0.48) + 0.18 - t * 0.35);
         let tint = if t > 0.78 {
             MAT_NEEDLES_SUN
         } else if rng.next_f32() < 0.5 {
@@ -491,7 +491,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         } else {
             MAT_NEEDLES_DEEP
         };
-        if i % 4 == 0 || (young && i % 3 != 0) {
+        if i % 4 == 0 || (young && i % 5 == 0) {
             continue;
         }
         let b = batch.get(chunk, tint);
@@ -500,7 +500,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
                 continue;
             }
             let side =
-                (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.54;
+                (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.39;
             // Wrap bough normals outward from the crown axis + up so conifers shade like rounded volumes.
             let radial = Vec3::new(dir.x, 0., dir.z);
             let n = (radial * 0.72 + Vec3::Y * 0.68).normalize_or_zero();
@@ -521,13 +521,13 @@ pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
     for &(x, z) in spots {
         add_tree(&mut batch, 0, x, z, crate::world::height(x, z), &mut rng);
     }
-    // Reuse every third complete branch for the far canopy. Merge its three
+    // Reuse every second complete branch for the far canopy. Merge its three
     // tints into one draw per tile and keep the original trunk at all ranges.
     #[cfg(not(feature = "firstone"))]
     if !spots.is_empty() {
         let mut far = MeshBuilder::new(WORLD_MIN, WORLD_MIN);
         for b in batch.builders[1..4].iter().flatten() {
-            for i in (0..b.positions.len()).step_by(18) {
+            for i in (0..b.positions.len()).step_by(12) {
                 let center = (Vec3::from(b.positions[i]) + Vec3::from(b.positions[i + 1])) * 0.5;
                 for j in i..i + 6 {
                     let p = Vec3::from(b.positions[j]);

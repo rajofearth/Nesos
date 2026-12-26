@@ -88,11 +88,11 @@ pub fn spawn(
     let mut indices: Vec<u32> = vec![];
     // (radius, base height, variation amplitude, noise seed, tint, haze depth)
     for (radius, base, amp, seed, tint, haze) in [
-        (128., 11., 22., 3.7, [0.065, 0.115, 0.062], 0.18),
-        (215., 20., 34., -11.3, [0.075, 0.125, 0.105], 0.45),
-        (355., 34., 52., 21.9, [0.115, 0.165, 0.215], 0.78),
+        (203., 13., 21., 3.7, [0.065, 0.115, 0.062], 0.18),
+        (277., 25., 39., -11.3, [0.075, 0.125, 0.105], 0.45),
+        (395., 41., 63., 21.9, [0.115, 0.165, 0.215], 0.78),
     ] {
-        const SEG: u32 = 640;
+        const SEG: u32 = 1536;
         const ROWS: u32 = 9;
         let first = pos.len() as u32;
         for i in 0..=SEG {
@@ -110,10 +110,12 @@ pub fn spawn(
                 .max(base * 0.45);
             let alpine = radius > 300.;
             let spine = (1. - n2.abs()).powi(3);
+            let fracture = crate::world::noise(dx * 115. + seed, dz * 115.);
+            let crag = crate::world::noise(dx * 265., dz * 265. + seed);
             let peak = if alpine {
-                top * 1.36 + spine * 28. + n4 * 6.
+                top * 1.36 + spine * 28. + n4 * 12. + fracture * 6. + crag * 2.8
             } else {
-                top
+                top + fracture * 1.35 + crag * 0.85
             };
             for j in 0..ROWS {
                 let v = j as f32 / (ROWS - 1) as f32;
