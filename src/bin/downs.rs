@@ -1,0 +1,59 @@
+//! Nēsos — Mega-Scale Rolling Downs & GPU-Instanced Grass Scene (treeless prototype).
+//! Run with: cargo run --release --target aarch64-pc-windows-msvc --bin downs
+//! Flags: --smoke [--river | --wide] [--sunset] [--out <path.png>]
+
+#[path = "../downs/mod.rs"]
+mod downs;
+
+use bevy::prelude::*;
+
+fn main() {
+    App::new()
+        .insert_resource(ClearColor(Color::srgb(0.52, 0.68, 0.85)))
+        .add_plugins((
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: "assets".into(),
+                    ..default()
+                })
+                .set(bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings {
+                        backends: Some(
+                            bevy::render::settings::Backends::from_env()
+                                .unwrap_or(bevy::render::settings::Backends::VULKAN),
+                        ),
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Nēsos  /  Rolling Downs".into(),
+                        resolution: bevy::window::WindowResolution::new(1280, 800)
+                            .with_scale_factor_override(1.0),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+            MaterialPlugin::<downs::DownsTerrainMat> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            MaterialPlugin::<downs::DownsWaterMat> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            MaterialPlugin::<downs::DownsSkyMat> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            downs::grass::DownsGrassPlugin,
+        ))
+        .add_systems(Startup, (downs::wind::init, downs::setup).chain())
+        .add_systems(Update, (downs::wind::simulate, downs::control_and_sync).chain())
+        .run();
+}
