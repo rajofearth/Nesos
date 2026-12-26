@@ -509,6 +509,7 @@ pub fn setup(
             intensity: 0.042,
             ..bevy::post_process::bloom::Bloom::NATURAL
         },
+        bevy::render::view::NoIndirectDrawing,
         Msaa::Off,
         Projection::Perspective(PerspectiveProjection {
             fov: 62.0f32.to_radians(),
