@@ -165,7 +165,8 @@ pub fn tussocks(o: Vec2, mut rand: impl FnMut() -> f32) -> Mesh {
         let root = Vec3::new(x, h - 0.085, z);
         let color =
             crate::world::grass_color(crate::world::dryness(x, z, h)) * (0.58 + rand() * 0.5);
-        let scale = 0.34 + rand() * 0.38 + patch * 0.18;
+        let scale =
+            (0.34 + rand() * 0.38 + patch * 0.18) * (1. - 0.48 * crate::world::openness(x, z));
         for i in 0..5 {
             let a = (i as f32 + rand() * 0.5) * 1.2566;
             let d = Vec3::new(a.sin(), 0., a.cos());
@@ -278,7 +279,9 @@ fn build(k: IVec2) -> Tile {
         let grade = (height(x + 1., z) - h).hypot(height(x, z + 1.) - h);
         let grove = noise(x * 0.053, z * 0.053);
         let spacing = 3.0 - 0.85 * grove;
+        let open = crate::world::openness(x, z);
         if grade < 0.85
+            && rand() > open * 0.97
             && rand() < 0.62 + 0.35 * grove - 0.30 * grade
             && spots
                 .iter()
@@ -542,14 +545,13 @@ mod tests {
         assert_eq!(a.spots, b.spots);
         #[cfg(not(feature = "firstone"))]
         {
-            let near: usize = a
-                .trees
+            let trees = forest::outer(&[(40., 12.), (47., 15.)], 42);
+            let near: usize = trees
                 .iter()
                 .filter(|(i, _)| (1..4).contains(i))
                 .map(|(_, m)| m.count_vertices())
                 .sum();
-            let far = a
-                .trees
+            let far = trees
                 .iter()
                 .find(|(i, _)| *i == 4)
                 .unwrap()

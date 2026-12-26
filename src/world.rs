@@ -84,6 +84,53 @@ fn relief(x: f32, z: f32) -> f32 {
     let row = |v| at(i, v) + (at(i + 1, v) - at(i, v)) * (a - i as f32);
     row(j) + (row(j + 1) - row(j)) * (b - j as f32)
 }
+fn ease(v: f32) -> f32 {
+    let t = v.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+// West of the grove the valley opens into chalk downs and a reed-fringed lake.
+// Keep boundaries in world coordinates so adjoining tiles sample the same field.
+pub fn openness(x: f32, z: f32) -> f32 {
+    let west = ease((-x - 31. + 9. * noise(x * 0.025, z * 0.025)) / 44.);
+    let clearing = ease((noise(x * 0.012 + 23., z * 0.012) - 0.10) * 2.8);
+    west.max(clearing * ease((x.abs().max(z.abs()) - 30.) / 28.))
+}
+
+fn district(x: f32, z: f32, base: f32) -> f32 {
+    if x < -30. {
+        let weight = ease((-x - 30.) / 38.);
+        let undulation = noise(x * 0.018, z * 0.018);
+        let wash = noise(x * 0.052, z * 0.052);
+        let down = 3.4 + 2.5 * undulation + 0.52 * wash + 0.08 * noise(x * 0.24, z * 0.24);
+        let q = Vec2::new((x + 105.) / 34., (z - 12.) / 25.);
+        let shore = (q.length() - 1.) * 25. + 3.6 * wash + 1.1 * noise(x * 0.13, z * 0.13);
+        let shelf = shore * 0.088 + 0.005 * shore * shore.abs();
+        let pond = (1. - noise(x * 0.039 + 11., z * 0.039)) * 5.4 - 1.42;
+        let low = down
+            .min(shelf.max(-3.6))
+            .min(pond + ease((z + 16.) / 23.) * 5.);
+        return base.lerp(low, weight);
+    }
+    if x > 44. {
+        let warp = noise(x * 0.045, z * 0.045) * 0.09;
+        let peak = noise(x * 0.027 + 5., z * 0.028) + warp;
+        let tower = ease((peak - 0.19) / 0.39);
+        return base + ease((x - 44.) / 35.) * tower * (18. + 6. * noise(x * 0.09, z * 0.09));
+    }
+    base
+}
+
+#[test]
+fn lake_and_downs_are_traversable() {
+    assert!(height(-105., 12.) < -2.);
+    assert!(height(-150., 12.) > 0.);
+    assert!(openness(-105., 12.) > 0.9);
+    for x in [-30., 44.] {
+        assert!((height(x - 0.001, 17.) - height(x + 0.001, 17.)).abs() < 0.02);
+    }
+}
+
 pub fn height(x: f32, z: f32) -> f32 {
     let d = (x - river(z)).abs() - 3.45 - 0.85 * noise(z * 0.052, 17.)
         + noise(x * 0.55, z * 0.55) * 0.56;
@@ -125,7 +172,7 @@ pub fn height(x: f32, z: f32) -> f32 {
     let ground = bed - 1.65 * pool * mix - mix * basin * (d / 14.).clamp(0., 1.);
     let cut = channel * 0.34 + upstream.powi(4) * 0.42;
     let blend = (1. - (ground - cut).abs() / 0.75).max(0.);
-    ground.min(cut) - 0.1875 * blend * blend
+    district(x, z, ground.min(cut) - 0.1875 * blend * blend)
 }
 pub fn texture(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     #[cfg(feature = "firstone")]

@@ -48,6 +48,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let shadow = shade(in.world_position.xyz);
 
     var col = in.color.rgb * mix(0.68, 1.12, tree_band * 0.6 + slope_tex * 0.4);
+    let face=normalize(in.world_normal);
+    let grit=n(vec2(in.uv.x*420.0+v*4.0,v*35.0));
+    let snow=smoothstep(64.0,86.0,in.world_position.y+14.0*grit+22.0*face.y);
+    let rock=mix(vec3(0.12,0.135,0.16),vec3(0.38,0.35,0.32),grit);
+    col=mix(col,mix(rock,vec3(0.83,0.88,0.95),snow),smoothstep(31.0,59.0,in.world_position.y));
     col *= ambient + sun_col * (0.28 + 0.52 * ndl) * shadow;
     col += vec3(1.0, 0.68, 0.38) * pow(sun_dot, 8.0) * smoothstep(0.75, 1.0, v) * (0.08 + 0.28 * dusk);
 
@@ -63,7 +68,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let haze = clamp(max(dist_fog, ring_depth * 0.48), 0.0, 0.96);
     col = mix(col, fog_col, haze);
 
-    let crest_fade = smoothstep(0.92, 1.0, v) * 0.16;
+    let crest_fade = smoothstep(0.92, 1.0, v) * 0.035;
     col = mix(col, fog_col, crest_fade);
     return vec4(col, 1.0);
 }

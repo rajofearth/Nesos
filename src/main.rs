@@ -17,6 +17,7 @@ mod meadow;
 mod metrics;
 mod ripples;
 mod weather;
+mod wildlife;
 mod world;
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
@@ -164,6 +165,7 @@ fn main() {
                 meadow::plant,
                 stream::init,
                 horizon::spawn,
+                wildlife::spawn,
             ),
         )
         .add_systems(
@@ -180,6 +182,7 @@ fn main() {
                 cover::update,
                 sync_mirror,
                 mix_surf,
+                wildlife::update,
                 report,
             )
                 .chain(),
@@ -482,8 +485,13 @@ fn walk(
         **cam = river_view();
         return;
     }
+    if session.smoke && std::env::args().any(|a| a == "--lake") {
+        **cam = Transform::from_xyz(-147., world::height(-147., 14.) + 1.7, 14.)
+            .looking_at(Vec3::new(-105., 1., 9.), Vec3::Y);
+        return;
+    }
     if session.smoke && std::env::args().any(|a| a == "--wild") {
-        **cam = Transform::from_xyz(-132., world::height(-132., 47.) + 1.56, 47.)
+        **cam = Transform::from_xyz(-132., world::height(-132., 47.).max(0.) + 1.56, 47.)
             .looking_to(Vec3::new(0.5, -0.14, -0.85), Vec3::Y);
         return;
     }

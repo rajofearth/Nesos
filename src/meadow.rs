@@ -110,7 +110,10 @@ pub fn plant(
                 let dir = Vec3::new(angle.sin(), 0., angle.cos());
                 let side = Vec3::new(dir.z, 0., -dir.x);
                 let root = Vec3::new(x, y - 0.025, z) + dir * rand() * 0.08;
-                let seed_head = blade == 0 && rand() < 0.12 + 0.22 * patch;
+                let seed_head = blade == 0
+                    && y > 0.32
+                    && noise(x * 0.31 + 21., z * 0.31) > 0.34
+                    && rand() < 0.095 + 0.06 * patch;
                 let length = if seed_head {
                     h * 1.58
                 } else {

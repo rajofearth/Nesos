@@ -135,6 +135,32 @@ pub fn update(
         let y = height(x, z);
         let dry = crate::world::dryness(x, z, y);
         let patch = cover_patch(x, z, dry);
+        if (-0.65..0.10).contains(&y) {
+            // Loose stands of dark ribbon weed and upright sedge, rooted in the bed.
+            if noise(x * 1.1, z * 1.1) > 0.06 && r() < 0.33 {
+                let emergent = y > -0.19;
+                let root = Vec3::new(x, y - 0.035, z);
+                for _ in 0..5 {
+                    let d = Vec2::from_angle(r() * 6.283185).extend(0.).xzy();
+                    let h = if emergent {
+                        0.46 + r() * 0.47
+                    } else {
+                        (-y) * r() * 0.87
+                    };
+                    ribbon(
+                        root + d * 0.09,
+                        d,
+                        0.009 + r() * 0.011,
+                        h,
+                        h * 0.24,
+                        Vec3::new(0.045, 0.102, 0.043),
+                        0.04,
+                        0.,
+                    );
+                }
+            }
+            continue;
+        }
         if y < -0.045 || r() > cover_weight(x, z, y, patch) {
             continue;
         }
@@ -142,7 +168,7 @@ pub fn update(
         let tint = crate::world::grass_color(dry);
         let (width, spread, len) = blade_size(y, r(), dry, patch);
         let flower =
-            y > 0.72 && noise(x * 0.28 + 60., z * 0.28) > 0.04 && r() < 0.22 + 0.14 * patch;
+            y > 0.48 && noise(x * 0.39 + 60., z * 0.39) > 0.32 && r() < 0.14 + 0.09 * patch;
         for _ in 0..6 {
             let d = Vec3::new(1., 0., 0.);
             let d = Quat::from_rotation_y(r() * 6.283185) * d;
@@ -160,7 +186,7 @@ pub fn update(
         if flower {
             let h = len + 0.23;
             let petal = if patch > 0. {
-                Vec3::new(0.94, 0.58, 0.08)
+                Vec3::new(0.38, 0.19, 0.68)
             } else {
                 Vec3::new(0.78, 0.69, 0.58)
             };
@@ -194,11 +220,11 @@ pub fn update(
     for j in 0..10 {
         let z = o.y + r() * CELL;
         let side = if j % 2 == 0 { 1. } else { -1. };
-        let x = crate::world::river(z) + side * (3.52 + r() * 0.75);
-        if x < o.x || x >= o.x + CELL || z.abs() < 29. {
+        let x = crate::world::river(z) + side * (1.15 + r() * 2.72);
+        if x < o.x || x >= o.x + CELL || height(x, z) < -0.68 {
             continue;
         }
-        let s = 0.12 + r().powi(3) * 0.65;
+        let s = 0.09 + r().powi(3) * 0.46;
         ids.push(
             c.spawn((
                 crate::avatar::Prop { fern: false },

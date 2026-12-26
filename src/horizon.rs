@@ -92,9 +92,10 @@ pub fn spawn(
         (215., 20., 34., -11.3, [0.075, 0.125, 0.105], 0.45),
         (355., 34., 52., 21.9, [0.115, 0.165, 0.215], 0.78),
     ] {
-        const SEG: u32 = 220;
+        const SEG: u32 = 640;
+        const ROWS: u32 = 9;
         let first = pos.len() as u32;
-        for i in 0..SEG {
+        for i in 0..=SEG {
             let a = i as f32 / SEG as f32 * std::f32::consts::TAU;
             let (dx, dz) = (a.cos(), a.sin());
             let n1 = crate::world::noise(dx * 2.1 + seed, dz * 2.1 - seed * 0.7);
@@ -107,26 +108,47 @@ pub fn spawn(
                 + amp * 0.10 * n3
                 + amp * 0.04 * n4)
                 .max(base * 0.45);
-            let shade = 0.86 + 0.14 * n2;
-            let u = i as f32 / SEG as f32;
-            pos.push([dx * radius, -65., dz * radius]);
-            pos.push([dx * radius, top, dz * radius]);
-            normals.extend([[-dx, 0.22, -dz], [-dx, 0.35, -dz]]);
-            colors.push([tint[0] * shade, tint[1] * shade, tint[2] * shade, haze]);
-            colors.push([
-                tint[0] * (shade + 0.12),
-                tint[1] * (shade + 0.14),
-                tint[2] * (shade + 0.12),
-                haze,
-            ]);
-            uv.push([u, 0.]);
-            uv.push([u, 1.]);
+            let alpine = radius > 300.;
+            let spine = (1. - n2.abs()).powi(3);
+            let peak = if alpine {
+                top * 1.36 + spine * 28. + n4 * 6.
+            } else {
+                top
+            };
+            for j in 0..ROWS {
+                let v = j as f32 / (ROWS - 1) as f32;
+                let gully = crate::world::noise(dx * 51. + seed + v * 2., dz * 51. - v * 1.8);
+                let radius_at = radius * (0.81 + 0.19 * v) + gully * 3.5;
+                let y = if j == 0 {
+                    -38.
+                } else {
+                    peak * v + gully * (if alpine { 6. } else { 1.9 }) * v
+                };
+                pos.push([dx * radius_at, y, dz * radius_at]);
+                normals.push([0.; 3]);
+                let shade = 0.75 + 0.22 * v + 0.13 * n2 + gully * 0.09;
+                colors.push([tint[0] * shade, tint[1] * shade, tint[2] * shade, haze]);
+                uv.push([i as f32 / SEG as f32, v]);
+            }
         }
         for i in 0..SEG {
-            let a = first + i * 2;
-            let b = first + ((i + 1) % SEG) * 2;
-            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+            for j in 0..ROWS - 1 {
+                let a = first + i * ROWS + j;
+                let b = a + ROWS;
+                for tri in [[a, b, a + 1], [a + 1, b, b + 1]] {
+                    let [x, y, z] = tri.map(|k| Vec3::from(pos[k as usize]));
+                    let n = (y - x).cross(z - x).normalize_or_zero();
+                    for k in tri {
+                        let old = Vec3::from(normals[k as usize]);
+                        normals[k as usize] = (old + n).to_array();
+                    }
+                    indices.extend(tri);
+                }
+            }
         }
+    }
+    for n in &mut normals {
+        *n = Vec3::from(*n).normalize_or_zero().to_array();
     }
     let ridges = Mesh::new(
         PrimitiveTopology::TriangleList,

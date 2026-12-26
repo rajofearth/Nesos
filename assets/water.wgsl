@@ -193,7 +193,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let f=fract(grid);
     let depth=mix(mix(bottom_depth(cell),bottom_depth(cell+vec2(1u,0u)),f.x),
                   mix(bottom_depth(cell+vec2(0u,1u)),bottom_depth(cell+vec2(1u,1u)),f.x),f.y);
-    let bottom=clamp(depth,0.,24.);
+    let grid_edge=max(abs(grid.x-15.5),abs(grid.y-15.5));
+    let bottom=mix(clamp(depth,0.,24.),3.0,smoothstep(12.5,15.5,grid_edge));
     let graze=1.-smoothstep(0.05,0.4,footprint);
     let shallow=1.-smoothstep(0.3,2.8,bottom);
     let detail_fade=graze*shallow;
@@ -231,13 +232,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let foam_col=mix(vec3(0.08,0.11,0.16),vec3(0.76,0.80,0.82),day);
     color=mix(color,foam_col,edge_foam*0.28);
     let path_length=max(0.04,bottom-relief*detail_fade)/max(0.18,facing);
-    let transmission=min(1.,exp(-0.84*path_length)*(1.-fresnel)*(0.45+0.54*spot)
+    let transmission=min(1.,exp(-0.84*path_length)*(1.-fresnel)*(0.58+0.40*spot)
         *mix(1.,0.88+0.26*stone.x,detail_fade*0.5));
     let out_rgb=color*cloud_sh+spot*(vec3(0.035,0.044,0.033)+vec3(1.,0.92,0.76)*pow(max(dot(r,normalize(-path)),0.),70.)*5.)/(1.+0.045*dot(path,path));
     // Distance haze matching sky.wgsl and ridge.wgsl (bypasses broken apply_fog on Adreno VK).
     let view_dist=length(eye);
     let fog_density=max(fog.be.x*0.68,0.004);
     let fog_t=clamp(1.-exp(-view_dist*fog_density),0.,0.96);
-    let fogged=mix(out_rgb,haze,fog_t);
+    // Integrate a low exponential mist layer along the eye-to-water ray.
+    let height_k=max(0.001,abs(eye.y)*0.82);
+    let column=view_dist*(1.-exp(-height_k))/height_k;
+    let mist=1.-exp(-column*(0.0015+0.015*dusk)*(0.75+0.4*clock_field.x));
+    let fogged=mix(mix(out_rgb,haze,fog_t),haze,mist);
     return vec4(fogged,clamp(mix(1.-transmission,1.,fog_t*0.65),0.,1.));
 }
