@@ -1,8 +1,6 @@
 //! Bevy 0.17.3 custom Opaque3d GPU-instanced multi-species meadow foliage pipeline.
-//! Renders 6 distinct opaque botanical families (~320k+ blades, broadleaf herb rosettes,
-//! drooping golden oat panicles, ecological-drift wildflower blossoms, and riverside
-//! reeds/cattails) in just 6 draw calls — reading pre-baked terrain_tex + Voronoi clump_tex
-//! for blazingly fast uncapped FPS on Adreno X1-45!
+//! Seven draws cover three fescue rings, herbs, oats, wildflowers and reeds.
+//! Each view reuses a compact list of potentially visible planting cells.
 
 use std::f32::consts::TAU;
 
@@ -11,7 +9,7 @@ use bevy::{
     camera::visibility::NoFrustumCulling,
     core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
     ecs::system::{SystemChangeTick, SystemParamItem, lifetimeless::*},
-    mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
+    mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexBufferLayout},
     pbr::{
         MeshPipeline, MeshPipelineKey, RenderMeshInstances, SetMeshBindGroup,
         SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
@@ -29,12 +27,13 @@ use bevy::{
         },
         render_resource::{
             BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutEntries, BindingResource,
-            BindingType, Buffer, BufferBindingType, BufferInitDescriptor, BufferUsages,
+            BindingType, Buffer, BufferBindingType, BufferDescriptor, BufferInitDescriptor, BufferUsages,
             PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
             ShaderStages, ShaderType, SpecializedMeshPipeline, SpecializedMeshPipelineError,
             SpecializedMeshPipelines, TextureSampleType, TextureViewDimension,
+            VertexAttribute, VertexFormat, VertexStepMode,
         },
-        renderer::RenderDevice,
+        renderer::{RenderDevice, RenderQueue},
         sync_world::MainEntity,
         texture::GpuImage,
         view::{ExtractedView, Msaa},
@@ -55,12 +54,12 @@ pub struct GrassUniforms {
 
 #[derive(Component, Clone, ExtractComponent)]
 pub struct GrassRing {
-    pub instance_count: u32,
     pub uniforms: GrassUniforms,
     pub wind_tex: Handle<Image>,
     pub clouds_tex: Handle<Image>,
     pub terrain_tex: Handle<Image>,
     pub clump_tex: Handle<Image>,
+    pub woods: Handle<Image>,
 }
 
 fn finish_mesh(pos: Vec<[f32; 3]>, extra: Vec<[f32; 4]>, idx: Vec<u32>) -> Mesh {
@@ -334,6 +333,7 @@ impl Plugin for DownsGrassPlugin {
             .add_systems(
                 Render,
                 (
+                    prepare_visible_cells.in_set(RenderSystems::PrepareResources),
                     prepare_grass_bind_groups.in_set(RenderSystems::PrepareBindGroups),
                     queue_grass.in_set(RenderSystems::Queue),
                 ),
@@ -386,7 +386,12 @@ impl FromWorld for DownsGrassPipeline {
                         view_dimension: TextureViewDimension::D2,
                         multisampled: false,
                     },
-                    // @binding(5): clump_tex (Rgba8Unorm tileable Voronoi LUT)
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    // @binding(6): tree shadows
                     BindingType::Texture {
                         sample_type: TextureSampleType::Float { filterable: true },
                         view_dimension: TextureViewDimension::D2,
@@ -430,11 +435,143 @@ impl SpecializedMeshPipeline for DownsGrassPipeline {
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_COLOR.at_shader_location(1),
         ])?];
+        desc.vertex.buffers.push(VertexBufferLayout {
+            array_stride: 8,
+            step_mode: VertexStepMode::Instance,
+            attributes: vec![VertexAttribute {
+                shader_location: 2,
+                format: VertexFormat::Float32x2,
+                offset: 0,
+            }],
+        });
         if let Some(frag) = desc.fragment.as_mut() {
             frag.shader = self.shader.clone();
         }
         desc.primitive.cull_mode = None;
         Ok(desc)
+    }
+}
+
+// Compact whole cells before submitting the tuft mesh. Each ring still takes one
+// draw. Upload absolute integer coordinates so the shader hashes the same plant
+// even when its position in the visible list changes.
+#[derive(Component)]
+struct VisibleCells {
+    buffer: Buffer,
+    ranges: Vec<(Entity, std::ops::Range<u32>)>,
+    eye: Vec3,
+    forward: Vec3,
+    projection: Vec2,
+}
+
+fn collect_cells(bytes: &mut Vec<u8>, eye: Vec3, forward: Vec3, proj: Vec2, ring: Vec4, mode: f32) {
+    let [side, spacing, inner, outer] = ring.to_array();
+    let dir = (forward.xz() + Vec2::new(1e-5, 0.)).normalize_or_zero();
+    let shifted = if inner < 0.5 && mode < 0.5 {
+        0.
+    } else {
+        outer * 0.42
+    };
+    let origin = ((eye.xz() + dir * shifted) / spacing).floor() - side * 0.5;
+
+    // Only cull cells entirely outside the WGSL distance and view tests.
+    // A jittered root can lie anywhere in its square; projected distance
+    // and radial distance can each change by at most the half diagonal.
+    let pad = spacing * std::f32::consts::FRAC_1_SQRT_2 + 0.01;
+    let max2 = (outer + pad).powi(2);
+    let min2 = (inner - pad).max(0.).powi(2);
+    let safe2 = (4.2 + 3.8 * (-forward.y).max(0.) + pad).powi(2);
+    let half_cos = proj.x / proj.x.hypot(1.);
+    let limit = (half_cos - 0.13).lerp(-0.25, super::smoothstep(0.1, 0.78, forward.y.abs()));
+    // Steep downward views see a small patch. Bound the bottom of the valley
+    // at -4 m, allowing for the clump shift, bending, and displaced tips.
+    let downward = -forward.y;
+    let horiz = forward.xz().length();
+    let slope = downward * proj.y - horiz;
+    let max2 = if slope > 0. {
+        let vz_max = (eye.y + 4.).max(0.) * proj.y / slope;
+        let reach = vz_max * (horiz + downward / proj.y).hypot(1. / proj.x) + 4.;
+        (outer.min(reach) + pad).powi(2)
+    } else {
+        max2
+    };
+    for z in 0..side as i32 {
+        let row = origin.y + z as f32;
+        let dz = (row + 0.5) * spacing - eye.z;
+        for x in 0..side as i32 {
+            let col = origin.x + x as f32;
+            let delta = Vec2::new((col + 0.5) * spacing - eye.x, dz);
+            let d2 = delta.length_squared();
+            if d2 < min2 || d2 > max2 {
+                continue;
+            }
+            let front = delta.dot(dir);
+            if d2 > safe2 && front < d2.sqrt() * limit - 1.2 - 2. * pad {
+                continue;
+            }
+            bytes.extend_from_slice(&col.to_le_bytes());
+            bytes.extend_from_slice(&row.to_le_bytes());
+        }
+    }
+}
+
+fn prepare_visible_cells(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    views: Query<(Entity, &ExtractedView, Option<&VisibleCells>), With<Camera3d>>,
+    rings: Query<(Entity, &GrassRing)>,
+    mut scratch: Local<Vec<u8>>,
+) {
+    for (entity, view, previous) in &views {
+        let eye = view.world_from_view.translation();
+        let forward = -view.world_from_view.to_matrix().z_axis.truncate();
+        let projection = Vec2::new(view.clip_from_view.x_axis.x, view.clip_from_view.y_axis.y);
+        // Ring envelopes are fixed on spawn. Wind, sun and trail updates
+        // only affect WGSL, so stationary views can keep the same GPU buffer.
+        if previous.is_some_and(|old| {
+            old.eye == eye
+                && old.forward == forward
+                && old.projection == projection
+                && old.ranges.len() == rings.iter().len()
+                && old.ranges.iter().all(|(id, _)| rings.contains(*id))
+        }) {
+            continue;
+        }
+        scratch.clear();
+        let mut ranges = Vec::new();
+        for (id, ring) in &rings {
+            let start = scratch.len() as u32 / 8;
+            collect_cells(
+                &mut scratch,
+                eye,
+                forward,
+                projection,
+                ring.uniforms.ring,
+                ring.uniforms.style.z,
+            );
+            ranges.push((id, start..scratch.len() as u32 / 8));
+        }
+        let size = scratch.len().max(8) as u64;
+        let buffer = match previous {
+            Some(old) if old.buffer.size() >= size => old.buffer.clone(),
+            _ => device.create_buffer(&BufferDescriptor {
+                label: Some("Downs visible grass cells"),
+                size: size.next_power_of_two(),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        if !scratch.is_empty() {
+            queue.write_buffer(&buffer, 0, &scratch);
+        }
+        commands.entity(entity).insert(VisibleCells {
+            buffer,
+            ranges,
+            eye,
+            forward,
+            projection,
+        });
     }
 }
 
@@ -452,11 +589,12 @@ fn prepare_grass_bind_groups(
     query: Query<(Entity, &GrassRing)>,
 ) {
     for (entity, ring) in &query {
-        let (Some(wind_gpu), Some(clouds_gpu), Some(terrain_gpu), Some(clump_gpu)) = (
+        let (Some(wind_gpu), Some(clouds_gpu), Some(terrain_gpu), Some(clump_gpu), Some(woods_gpu)) = (
             gpu_images.get(&ring.wind_tex),
             gpu_images.get(&ring.clouds_tex),
             gpu_images.get(&ring.terrain_tex),
             gpu_images.get(&ring.clump_tex),
+            gpu_images.get(&ring.woods),
         ) else {
             continue;
         };
@@ -479,6 +617,7 @@ fn prepare_grass_bind_groups(
                 BindingResource::Sampler(&pipeline.sampler),
                 BindingResource::TextureView(&terrain_gpu.texture_view),
                 BindingResource::TextureView(&clump_gpu.texture_view),
+                BindingResource::TextureView(&woods_gpu.texture_view),
             )),
         );
 
@@ -527,20 +666,24 @@ impl<P: PhaseItem> RenderCommand<P> for DrawDownsGrassCommand {
         SRes<RenderMeshInstances>,
         SRes<MeshAllocator>,
     );
-    type ViewQuery = ();
-    type ItemQuery = Read<GrassRing>;
+    type ViewQuery = Read<VisibleCells>;
+    type ItemQuery = ();
 
     #[inline]
     fn render<'w>(
         item: &P,
-        _view: (),
-        ring: Option<&'w GrassRing>,
+        visible: &'w VisibleCells,
+        _ring: Option<()>,
         (meshes, render_mesh_instances, mesh_allocator): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let Some(ring) = ring else {
+        let Some((_, instances)) = visible.ranges.iter().find(|(id, _)| *id == item.entity())
+        else {
             return RenderCommandResult::Skip;
         };
+        if instances.is_empty() {
+            return RenderCommandResult::Skip;
+        }
         let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(item.main_entity())
         else {
             return RenderCommandResult::Skip;
@@ -555,6 +698,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawDownsGrassCommand {
         };
 
         pass.set_vertex_buffer(0, vslice.buffer.slice(..));
+        pass.set_vertex_buffer(1, visible.buffer.slice(..));
         match &gpu_mesh.buffer_info {
             RenderMeshBufferInfo::Indexed {
                 index_format,
@@ -567,11 +711,11 @@ impl<P: PhaseItem> RenderCommand<P> for DrawDownsGrassCommand {
                 pass.draw_indexed(
                     islice.range.start..(islice.range.start + count),
                     vslice.range.start as i32,
-                    0..ring.instance_count,
+                    instances.clone(),
                 );
             }
             RenderMeshBufferInfo::NonIndexed => {
-                pass.draw(vslice.range.clone(), 0..ring.instance_count);
+                pass.draw(vslice.range.clone(), instances.clone());
             }
         }
         RenderCommandResult::Success
@@ -684,13 +828,76 @@ pub fn spawn_rings(
             Transform::IDENTITY,
             NoFrustumCulling,
             GrassRing {
-                instance_count: grid_side * grid_side,
                 uniforms,
                 wind_tex: wind_tex.clone(),
                 clouds_tex: clouds_tex.clone(),
                 terrain_tex: terrain_tex.clone(),
                 clump_tex: clump_tex.clone(),
+                woods: default(),
             },
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn visible(eye: Vec3, forward: Vec3, ring: Vec4, mode: f32) -> HashSet<IVec2> {
+        let mut bytes = Vec::new();
+        collect_cells(&mut bytes, eye, forward, Vec2::new(1.04, 1.66), ring, mode);
+        bytes
+            .chunks_exact(8)
+            .map(|v| {
+                IVec2::new(
+                    f32::from_le_bytes(v[..4].try_into().unwrap()) as i32,
+                    f32::from_le_bytes(v[4..].try_into().unwrap()) as i32,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compacted_cells_keep_jittered_roots_in_view() {
+        let eye = Vec3::new(-58.1, 4.0, 42.32);
+        let ring = Vec4::new(134., 0.37, 6.8, 36.);
+        for forward in [Vec3::NEG_Z, Vec3::new(0.6, 0., -0.8), Vec3::X] {
+            let kept = visible(eye, forward, ring, 0.);
+            assert!(kept.len() < 134 * 134 * 3 / 4);
+            let dir = (forward.xz() + Vec2::new(1e-5, 0.)).normalize();
+            let start = ((eye.xz() + dir * (ring.w * 0.42)) / ring.y)
+                .floor()
+                .as_ivec2()
+                - IVec2::splat(67);
+            let limit = 1.04f32 / 1.04f32.hypot(1.) - 0.13;
+            for row in 0..134 {
+                for col in 0..134 {
+                    let cell = start + IVec2::new(col, row);
+                    for jitter in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE, Vec2::splat(0.5)] {
+                        let d = (cell.as_vec2() + jitter) * ring.y - eye.xz();
+                        let r = d.length();
+                        if (ring.z..=ring.w).contains(&r) && d.dot(dir) >= r * limit - 1.2 {
+                            assert!(kept.contains(&cell), "lost root at {cell:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn looking_down_keeps_carpet_and_rejects_far_tufts() {
+        let eye = Vec3::new(-12.4, 2.8, -5.5);
+        let forward = Vec3::new(0., -0.99, -0.141).normalize();
+        let carpet = visible(eye, forward, Vec4::new(102., 0.225, 0., 11.5), 0.);
+        let center = (eye.xz() / 0.225).floor().as_ivec2();
+        for x in -10..=10 {
+            for z in -10..=10 {
+                assert!(carpet.contains(&(center + IVec2::new(x, z))));
+            }
+        }
+        let far = visible(eye, forward, Vec4::new(144., 1.18, 22., 124.), 1.);
+        assert!(far.len() < 144 * 144 / 10);
     }
 }

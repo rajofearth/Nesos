@@ -7,17 +7,19 @@ import numpy as np
 from PIL import Image
 
 
-def panorama(path):
+def panorama(path, raw_radiance=False):
     with open(path, "rb") as f:
         while f.readline().strip():
             pass
-        assert f.readline().strip() == b"-Y 512 +X 1024"
-        raw = np.empty((512, 4, 1024), dtype=np.uint8)
+        y, height, x, width = f.readline().split()
+        assert (y, x) == (b"-Y", b"+X")
+        height, width = int(height), int(width)
+        raw = np.empty((height, 4, width), dtype=np.uint8)
         for row in raw:
-            assert f.read(4) == bytes([2, 2, 4, 0])
+            assert f.read(4) == bytes([2, 2, width >> 8, width & 255])
             for channel in row:
                 i = 0
-                while i < 1024:
+                while i < width:
                     count = f.read(1)[0]
                     assert count
                     if count > 128:
@@ -27,6 +29,9 @@ def panorama(path):
                         channel[i:i+count] = np.frombuffer(f.read(count), np.uint8)
                     i += count
     rgb = np.ldexp(raw[:, :3].transpose(0, 2, 1).astype(np.float32), raw[:, 3:, :].transpose(0, 2, 1).astype(int)-136)
+    if raw_radiance:
+        return rgb
+    assert (width,height) == (1024,512)
     return np.minimum(rgb / np.mean(rgb), 40.)
 
 

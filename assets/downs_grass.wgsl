@@ -26,9 +26,10 @@ struct GrassUniforms {
 @group(3) @binding(3) var linear_sampler: sampler;
 @group(3) @binding(4) var terrain_tex: texture_2d<f32>;
 @group(3) @binding(5) var clump_tex: texture_2d<f32>;
+@group(3) @binding(6) var woods: texture_2d<f32>;
 
 struct Vertex {
-    @builtin(instance_index) instance_index: u32,
+    @location(2) cell: vec2<f32>,
     @location(0) position: vec3<f32>,
     @location(1) extra: vec4<f32>, // x = across [-1..1], y = t [0..1], z = strand_id, w = part_id
 };
@@ -101,25 +102,17 @@ fn cull_vert() -> VertexOutput {
 
 @vertex
 fn vertex(v: Vertex) -> VertexOutput {
-    let grid_side = u32(grass.ring.x);
     let spacing = grass.ring.y;
     let min_r = grass.ring.z;
     let max_r = grass.ring.w;
     let mode = grass.style.z;
-
-    let half_g = i32(grid_side / 2u);
-    let ix = i32(v.instance_index % grid_side) - half_g;
-    let iz = i32(v.instance_index / grid_side) - half_g;
 
     let cam_xz = view.world_position.xz;
     let cam_fwd = -vec3<f32>(view.world_from_view[2].x, view.world_from_view[2].y, view.world_from_view[2].z);
     let fwd_xz = normalize(vec2<f32>(cam_fwd.x, cam_fwd.z) + vec2<f32>(1e-5, 0.0));
 
     let is_close = (mode < 0.5) && (min_r < 0.5);
-    let grid_center = cam_xz + select(fwd_xz * (max_r * 0.42), vec2<f32>(0.0), is_close);
-    let cam_cell = vec2<i32>(floor(grid_center / spacing));
-    let cell = cam_cell + vec2<i32>(ix, iz);
-    let cell_f = vec2<f32>(cell);
+    let cell_f = v.cell;
 
     let rand2 = hash22(cell_f + vec2<f32>(mode * 47.3, mode * 19.1));
     let rand3 = hash21(cell_f + vec2<f32>(91.7 + mode * 13.0, 23.4));
@@ -134,9 +127,11 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     let look_down = clamp(-cam_fwd.y, 0.0, 1.0);
     let safe_r = mix(4.2, 8.0, look_down);
-    let min_dot = mix(0.18, -0.22, look_down);
+    // Reject full tufts outside a conservative horizontal view cone before field fetches.
+    let cos_half = inverseSqrt(1.0 + 1.0 / pow(view.clip_from_view[0][0],2.0));
+    let min_dot = mix(cos_half-0.13, -0.25, smoothstep(0.1,0.78,abs(cam_fwd.y)));
     let dir_to_tuft = rel / max(dist, 0.001);
-    if dist > safe_r && dot(dir_to_tuft, fwd_xz) < min_dot {
+    if dist > safe_r && dot(dir_to_tuft, fwd_xz) < min_dot - 1.2 / dist {
         return cull_vert();
     }
 
@@ -251,6 +246,12 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     if scale_fade < 0.03 {
         return cull_vert();
+    }
+
+    // Shorter fescue and oats leave room for ferns beneath the canopy.
+    if mode < 1.5 || (mode > 2.5 && mode < 3.5) {
+        let tree_cover = textureSampleLevel(woods, linear_sampler, fract(tuft_xz / 1024.), 0.).b;
+        scale_fade *= 1.0 - 0.65 * tree_cover;
     }
 
     let wind_uv = clamp((tuft_xz - grass.focus.xz) / grass.field_focus.w + 0.5, vec2<f32>(0.01), vec2<f32>(0.99));
@@ -605,21 +606,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let spec = pow(max(dot(lit_n, H), 0.0), spec_pow) * min(0.10 + 0.28 * sheen, 0.24) * select(1.0, 0.25, backlit);
 
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.72, 1.54, 1.26), vec3<f32>(2.20, 1.00, 0.44), dusk), day);
-    let hemi_sky = mix(vec3<f32>(0.02, 0.04, 0.08), mix(vec3<f32>(0.46, 0.58, 0.76), vec3<f32>(0.84, 0.58, 0.52), dusk), day);
-    let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), mix(vec3<f32>(0.18, 0.22, 0.08), vec3<f32>(0.28, 0.22, 0.09), dusk), day);
-    let ambient = mix(hemi_gnd, hemi_sky, lit_n.y * 0.5 + 0.5);
+    let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
+        + vec3<f32>(0.067170, 0.088842, 0.120590) * lit_n.x
+        + vec3<f32>(0.211683, 0.262582, 0.372720) * lit_n.y
+        + vec3<f32>(-0.059156, -0.080388, -0.113399) * lit_n.z;
+    let dusk_ir = vec3<f32>(0.309567, 0.311636, 0.320766)
+        + vec3<f32>(0.064866, 0.052850, 0.036904) * lit_n.x
+        + vec3<f32>(0.255104, 0.272551, 0.301435) * lit_n.y
+        + vec3<f32>(-0.126480, -0.096465, -0.059008) * lit_n.z;
+    let woods_s = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
+    let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
+                * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.72, 0.82), woods_s.b);
 
     let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.05, 1.12, 0.55) * view_sss * 0.85);
     let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
-    var color = (in.base_col * ambient + sun_col * csh * (direct_diffuse + spec_tint * spec)) * root_ao;
+    var color = (in.base_col * ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * (direct_diffuse + spec_tint * spec)) * root_ao;
 
     // Matching natural atmospheric depth haze
-    let fog_day = vec3<f32>(0.54, 0.67, 0.82);
+    let fog_day = vec3<f32>(0.54, 0.61, 0.70);
     let fog_night = vec3<f32>(0.008, 0.018, 0.042);
     var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.86, 0.54, 0.32), dusk * 0.76);
+    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
     let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.80, 0.52) * pow(sun_dot, 8.0) * (0.06 + 0.34 * dusk) * day;
+    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day;
 
     let fog_d = max(dist - 78.0, 0.0);
     let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.025);
