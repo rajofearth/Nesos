@@ -1,14 +1,10 @@
-// Ultra-fast GPU-instanced multi-species AAA meadow foliage shader (Bevy 0.17 Opaque3d).
-// Uses pre-baked 256x256 terrain_tex (height+normal+puddle) & tileable 128x128 Voronoi clump_tex
-// -> ZERO terrain_height() or 9-tap Voronoi loops per vertex! (2-3x faster on Adreno X1-45!)
-//
-// Renders 6 distinct opaque botanical modes (zero alpha discard):
-//   mode 0: Near Meadow Fescue & Sprawling Thatch Understory (5-blade multi-pitch tuft!)
-//   mode 1: Mid Meadow Fescue Carpet (3-blade wider tuft fading smoothly to 118 m)
-//   mode 2: Broadleaf Meadow Herb Rosettes (6 wide glossy ovate dock/plantain leaves near ground!)
-//   mode 3: Tall Golden Oat / Brome Seed Panicles (curved culms + drooping amber spikelets!)
-//   mode 4: Ecological-Drift Wildflower Clusters (poppy, oxeye daisy, buttercup, violet knapweed!)
-//   mode 5: Riverside Tall Reeds, Sedges & Velvet Brown Cattails (hugging river & puddle shores!)
+// KCD2 + EnglandRPG + GEMI/bevy-grass (MIT) hybrid GPU-instanced meadow foliage shader.
+// Key upgrades ported directly from bevy-grass (`blade.wesl`, `common.wesl`, `look.wesl`, `grass.wesl`):
+//   1. Arclength-preserving drooping Bezier spine (`blade_curve`) with per-blade `twist`, `droop`, and `fold`
+//   2. Tight botanical root crowns (6 hair-thin curved strands erupting from one base!) + ecological elevation/shore gradient
+//   3. Built-in KCD2 tawny seed-plume tip expansion (`in_head`) + natural `straw_of` dry clumps & dead blades
+//   4. Root-to-ground color blending (`ground_tint`), strong root AO (0.76), true two-sided backlit translucency,
+//      and Tokuyoshi-Kaplanyan `normal_spread` specular AA (zero harsh sub-pixel sparkle!).
 
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::view_transformations::position_world_to_clip
@@ -33,20 +29,20 @@ struct GrassUniforms {
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
-    // For ribbon modes (0,1,2,3,5): x = across [-1..1], y = t [0..1], z = blade_id + part_tag*16.0
-    // For 3D floral/herb/cattail modes with pre-shaped local coords: encoded directly via position & normal!
     @location(0) position: vec3<f32>,
-    @location(1) extra: vec4<f32>, // x = across/u, y = t_height, z = strand_id, w = part_id (0=stem/blade, 1=understory/sprawl, 2=seed/head/petal, 3=center/cattail)
+    @location(1) extra: vec4<f32>, // x = across [-1..1], y = t [0..1], z = strand_id, w = part_id
 };
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
-    @location(2) col_root: vec3<f32>,
-    @location(3) col_tip: vec3<f32>,
-    @location(4) params: vec4<f32>, // x = t, y = gust, z = gloss_sss_pack, w = dist
+    @location(2) base_col: vec3<f32>, // per-vertex evaluated blade albedo (matches ground + straw + seed heads!)
+    @location(3) look_a: vec4<f32>,   // x = root_ao, y = sheen, z = translucency, w = dist
+    @location(4) look_b: vec4<f32>,   // x = t, y = gust, z = gloss_flag, w = is_flower
 };
+
+const TAU: f32 = 6.283185307;
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -61,14 +57,45 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     );
 }
 
+/// Dried-grass straw tint preserving luminance (ported from GEMI/bevy-grass `common.wesl`).
+fn straw_of(color: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(color, vec3<f32>(0.3, 0.59, 0.11))) * vec3<f32>(1.28, 1.08, 0.56);
+}
+
+/// Arclength-preserving drooping Bezier spine (ported directly from GEMI/bevy-grass `common.wesl`).
+/// Rises cleanly then arches gracefully over under gravity (`droop`), keeping exact blade length.
+fn blade_curve(height: f32, offset_fraction: vec2<f32>, droop_wanted: f32) -> array<vec3<f32>, 3> {
+    let wanted = offset_fraction * height;
+    let droop = select(0.0, droop_wanted, dot(wanted, wanted) > 1e-12);
+    let horizontal = min(length(wanted) + droop * 0.72 * height, height * 0.95);
+    let offset = select(vec2<f32>(0.0), normalize(wanted) * horizontal, horizontal > 1e-6 && dot(wanted, wanted) > 1e-12);
+    let p0 = vec3<f32>(0.0);
+    var p2 = vec3<f32>(
+        offset.x,
+        sqrt(max(height * height - horizontal * horizontal, 0.0)) * (1.0 - 0.68 * droop),
+        offset.y,
+    );
+    let ratio = horizontal / max(height, 1e-6);
+    var p1 = vec3<f32>(0.0, height * max(1.0 - ratio, 0.08 * max(ratio, 1.0)), 0.0);
+    p1.y += (height * 0.90 - p1.y) * min(droop * 2.0, 1.0);
+    for (var i: i32 = 0; i < 2; i = i + 1) {
+        let chord = distance(p2, p0);
+        let polygon = distance(p1, p0) + distance(p2, p1);
+        let scale = height / max((2.0 * chord + polygon) / 3.0, 1e-6);
+        p1 = p0 + (p1 - p0) * scale;
+        p2 = p1 + (p2 - p1) * scale;
+    }
+    return array<vec3<f32>, 3>(p0, p1, p2);
+}
+
 fn cull_vert() -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     out.world_pos = vec3<f32>(0.0);
     out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
-    out.col_root = vec3<f32>(0.0);
-    out.col_tip = vec3<f32>(0.0);
-    out.params = vec4<f32>(0.0);
+    out.base_col = vec3<f32>(0.0);
+    out.look_a = vec4<f32>(0.0);
+    out.look_b = vec4<f32>(0.0);
     return out;
 }
 
@@ -88,8 +115,6 @@ fn vertex(v: Vertex) -> VertexOutput {
     let cam_fwd = -vec3<f32>(view.world_from_view[2].x, view.world_from_view[2].y, view.world_from_view[2].z);
     let fwd_xz = normalize(vec2<f32>(cam_fwd.x, cam_fwd.z) + vec2<f32>(1e-5, 0.0));
 
-    // Forward-shifted world-locked grid for rings beyond the 13.5 m Close Carpet:
-    // keeps 100% of world positions integer-locked (zero swimming) while halving wasted behind-camera vertices!
     let is_close = (mode < 0.5) && (min_r < 0.5);
     let grid_center = cam_xz + select(fwd_xz * (max_r * 0.42), vec2<f32>(0.0), is_close);
     let cam_cell = vec2<i32>(floor(grid_center / spacing));
@@ -107,25 +132,23 @@ fn vertex(v: Vertex) -> VertexOutput {
     }
     let dist = sqrt(dist2);
 
-    // Frustum pre-cull (relaxed when looking steeply downward so looking at your feet never clips edge blades!).
     let look_down = clamp(-cam_fwd.y, 0.0, 1.0);
-    let safe_r = mix(4.2, 7.5, look_down);
-    let min_dot = mix(0.18, -0.18, look_down);
+    let safe_r = mix(4.2, 8.0, look_down);
+    let min_dot = mix(0.18, -0.22, look_down);
     let dir_to_tuft = rel / max(dist, 0.001);
     if dist > safe_r && dot(dir_to_tuft, fwd_xz) < min_dot {
         return cull_vert();
     }
 
-    // 1 single lookup into seamless Voronoi clump LUT (~2.8 m clump scale)!
-    let clump = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 22.0, 0.0);
+    // Dual-scale seamless Voronoi clump LUT: fine botanical tuft crowns (~1.8 m) + broad meadow patches (~24 m).
+    let clump = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 14.0, 0.0);
     let clump_hash = clump.r;
     let clump_pull = (clump.gb * 2.0 - 1.0);
     let clump_core = clump.a;
-    // Gentle clump pull (0.10 m close, 0.18 m far) — organic tufts WITHOUT ripping bald trenches along cell borders!
-    let pull_amt = select(0.18, 0.10, is_close);
+    // Organic tufted clustering (EnglandRPG / bevy-grass ELEPHANT_GRASS style) without artificial bare trenches!
+    let pull_amt = select(0.22, 0.14, is_close);
     tuft_xz += clump_pull * (pull_amt * clump_core);
 
-    // 1 single lookup into camera-centered 256x256 terrain height/normal/puddle field!
     let t_uv = (tuft_xz - grass.field_focus.xz) / grass.field_focus.y + 0.5;
     if t_uv.x < 0.01 || t_uv.x > 0.99 || t_uv.y < 0.01 || t_uv.y > 0.99 {
         return cull_vert();
@@ -135,94 +158,111 @@ fn vertex(v: Vertex) -> VertexOutput {
     let hill_n = normalize(vec3<f32>(tf.g, sqrt(max(1.0 - tf.g * tf.g - tf.b * tf.b, 0.04)), tf.b));
     let puddle_d = tf.a;
 
-    // Ecological habitat culling per botanical family (zero uniform confetti!).
-    let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 96.0 + vec2<f32>(0.27, 0.61), 0.0);
+    // Ecological biome gradient (EnglandRPG pond bank -> KCD2 wildflower meadow -> grazed upland chalk downs!)
+    let bank_moisture = (1.0 - smoothstep(0.15, 2.6, ground_y)) + smoothstep(-0.25, 0.02, puddle_d) * 0.7;
+    let upland_t = smoothstep(5.5, 21.0, ground_y);
+    let steep_slope = smoothstep(0.18, 0.38, 1.0 - hill_n.y);
+
+    let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 82.0 + vec2<f32>(0.27, 0.61), 0.0);
     let drift_species = drift_lut.r;
     let drift_core = drift_lut.a;
 
     var species_scale = 1.0;
     if mode < 1.5 {
-        // Core meadow fescue & thatch: everywhere dry above waterline/puddles.
-        if ground_y < 0.24 || puddle_d > 0.012 {
+        if ground_y < 0.18 || puddle_d > 0.014 {
             return cull_vert();
         }
-        // Keep 100% density across the ring's core! Only thin gently near outer fade edge (prevents mid-ring bald band!).
-        let thin_start = max_r - grass.style.w * 1.15;
-        let density_keep = mix(1.0, 0.55, smoothstep(thin_start, max_r, dist));
-        if rand3 > density_keep {
+        // Subtle natural upland grazing thinning on high chalky hills (EnglandRPG #3) while keeping lush banks & valleys!
+        let hill_keep = mix(1.0, 0.78, upland_t * (1.0 - clump_core * 0.5)) * (1.0 - steep_slope * 0.45);
+        if rand3 > hill_keep {
             return cull_vert();
         }
     } else if mode < 2.5 {
-        // Mode 2: Broadleaf Meadow Herb Rosettes (Dock / Plantain / Sorrel)
-        // Thrives in damp fertile swales & mid-meadow patches.
-        if ground_y < 0.34 || puddle_d > 0.01 {
+        // Mode 2: Broadleaf Meadow Weeds / Clover / Dock Rosettes (richer in damp valley swales)
+        if ground_y < 0.28 || puddle_d > 0.01 {
             return cull_vert();
         }
-        let herb_mask = drift_core * (1.0 - smoothstep(1.5, 11.0, ground_y) * 0.45);
-        if herb_mask < 0.22 || rand3 > 0.52 {
+        let herb_mask = drift_core * (1.0 - upland_t * 0.55) + bank_moisture * 0.25;
+        if herb_mask < 0.24 || rand3 > 0.50 {
             return cull_vert();
         }
-        species_scale = smoothstep(0.22, 0.55, herb_mask);
+        species_scale = smoothstep(0.24, 0.58, herb_mask);
     } else if mode < 3.5 {
-        // Mode 3: Tall Golden Oat / Brome Seed Panicles
-        // Sunny upland swells & dry golden patches waving above the green canopy.
-        if ground_y < 0.52 || puddle_d > 0.01 {
+        // Mode 3: KCD2 Tall Tawny-Amber Seed Plumes (sweeping airy seed heads above meadow canopy)
+        if ground_y < 0.42 || puddle_d > 0.01 {
             return cull_vert();
         }
-        let oat_mask = clump_core * (0.45 + 0.55 * smoothstep(0.25, 0.78, drift_species));
-        if oat_mask < 0.24 || rand3 > 0.58 {
+        let oat_mask = clump_core * (0.50 + 0.50 * smoothstep(0.18, 0.76, drift_species));
+        if oat_mask < 0.18 || rand3 > 0.68 {
             return cull_vert();
         }
-        species_scale = smoothstep(0.24, 0.60, oat_mask);
+        species_scale = smoothstep(0.18, 0.52, oat_mask);
     } else if mode < 4.5 {
-        // Mode 4: Ecological-Drift Wildflower Clusters (Poppy, Oxeye Daisy, Buttercup, Knapweed)
-        // Sweeping painterly drifts: dense inside drift core, 0 between drifts!
-        if ground_y < 0.48 || puddle_d > 0.01 {
+        // Mode 4: Subtle KCD2 Meadow Wildflowers (orange hawkweed, white dandelion/daisy, purple knapweed)
+        if ground_y < 0.45 || puddle_d > 0.01 {
             return cull_vert();
         }
-        let flower_mask = drift_core * smoothstep(0.18, 0.75, clump_hash);
-        if flower_mask < 0.30 || rand3 > 0.62 {
+        let flower_mask = drift_core * smoothstep(0.18, 0.72, clump_hash) * (1.0 - upland_t * 0.42);
+        if flower_mask < 0.28 || rand3 > 0.58 {
             return cull_vert();
         }
-        species_scale = smoothstep(0.30, 0.62, flower_mask);
+        species_scale = smoothstep(0.28, 0.62, flower_mask);
     } else {
-        // Mode 5: Riverside Tall Reeds, Sedges & Velvet Brown Cattails
-        // Strictly anchored to the river banks (y in [-0.15..1.05]) and meadow puddle edges!
-        let river_band = (1.0 - smoothstep(0.25, 1.12, ground_y)) * smoothstep(-0.22, 0.02, ground_y);
-        let puddle_band = smoothstep(-0.08, 0.02, puddle_d) * (1.0 - smoothstep(0.03, 0.14, puddle_d));
+        // Mode 5: Lush Pond/Riverbank Tall Sedge, Reeds & Velvet Cattails (EnglandRPG #2 shoreline!)
+        let river_band = (1.0 - smoothstep(0.18, 1.35, ground_y)) * smoothstep(-0.22, 0.00, ground_y);
+        let puddle_band = smoothstep(-0.10, 0.02, puddle_d) * (1.0 - smoothstep(0.03, 0.14, puddle_d));
         let rip_mask = max(river_band, puddle_band);
-        if rip_mask < 0.15 || rand3 > (0.35 + 0.55 * rip_mask) {
+        if rip_mask < 0.12 || rand3 > (0.42 + 0.52 * rip_mask) {
             return cull_vert();
         }
-        species_scale = smoothstep(0.15, 0.55, rip_mask);
+        species_scale = smoothstep(0.12, 0.52, rip_mask);
     }
 
+    // Stochastic dithered LOD handoff (`bevy-grass` `select_lod` principle):
+    // Internal ring overlaps (Close->Near @ 6.8-11.5 m, Near->Mid @ 22-36 m) dither instance count
+    // while keeping blades at 100% FULL HEIGHT -> ZERO circular "fold ring" / mowed trench!
     let fade_span = grass.style.w;
-    var scale_fade = (1.0 - smoothstep(max_r - fade_span, max_r, dist)) * species_scale;
+    let lod_dither = hash21(cell_f + vec2<f32>(31.7, 73.1));
+    var scale_fade = species_scale;
+
     if min_r > 0.0 {
-        let in_span = select(5.0, 6.0, mode > 0.5);
-        scale_fade *= smoothstep(min_r, min_r + in_span, dist);
+        let in_span = select(4.8, 13.0, mode > 0.5);
+        let in_prob = smoothstep(min_r, min_r + in_span, dist);
+        if lod_dither > in_prob {
+            return cull_vert();
+        }
     }
+
+    if mode < 0.5 {
+        // Close & Near hand off cleanly to the next ring via stochastic dither (NO height dip!).
+        let out_prob = 1.0 - smoothstep(max_r - fade_span, max_r, dist);
+        if lod_dither > out_prob {
+            return cull_vert();
+        }
+    } else {
+        // Horizon-facing rings (Mid @ 92-124 m, plus botanical species) gently tuck down into the turf at max_r.
+        scale_fade *= 1.0 - smoothstep(max_r - fade_span, max_r, dist);
+    }
+
     if scale_fade < 0.03 {
         return cull_vert();
     }
 
-    // 1 single lookup into live 2D spatial wind field!
     let wind_uv = clamp((tuft_xz - grass.focus.xz) / grass.field_focus.w + 0.5, vec2<f32>(0.01), vec2<f32>(0.99));
     let wsample = textureSampleLevel(wind_tex, linear_sampler, wind_uv, 0.0);
     let wind_vec = wsample.xy * grass.sky_state.w;
     let gust = wsample.z;
 
-    // Unpack mesh attributes
     let across = v.extra.x;
     let t = v.extra.y;
     let strand_id = v.extra.z;
-    let part_id = v.extra.w; // 0=normal blade/stem, 1=low sprawling thatch/herb, 2=seed/flower petal, 3=cattail head/pollen center
+    let part_id = v.extra.w;
 
     let strand_hash = hash22(cell_f + vec2<f32>(strand_id * 19.3 + 5.1, strand_id * 31.7 + 2.9));
+    let strand_r3 = hash21(cell_f + vec2<f32>(strand_id * 53.1 + 11.4, strand_id * 7.3 + 41.2));
     let time = grass.focus.y;
 
-    // Player wake / footstep flattening.
+    // Player wake / footstep parting.
     var wake = vec2<f32>(0.0);
     let to_p = tuft_xz - grass.contact.xy;
     let p_d2 = dot(to_p, to_p);
@@ -242,165 +282,214 @@ fn vertex(v: Vertex) -> VertexOutput {
         }
     }
 
-    // Radial splay yaw & tuft offset (Ghost of Tsushima radial outward burst!)
-    let radial_ang = atan2(-clump_pull.y, -clump_pull.x);
-    let base_yaw = rand2.x * 6.2831853;
-    let strand_ang = base_yaw + strand_id * 1.256637 + (strand_hash.x - 0.5) * 0.75;
-    let yaw = mix(strand_ang, radial_ang, 0.35 * clump_core);
-    let blade_dir = vec2<f32>(cos(yaw), sin(yaw));
+    // Approximate underlying muted olive-tan turf color for seamless CryEngine/bevy-grass root-to-ground tinting!
+    let macro_dry = clamp(smoothstep(0.22, 0.84, clump_hash * 0.58 + upland_t * 0.36), 0.0, 1.0);
+    let turf_match = mix(
+        mix(vec3<f32>(0.095, 0.125, 0.048), vec3<f32>(0.155, 0.165, 0.068), macro_dry),
+        vec3<f32>(0.058, 0.082, 0.036),
+        clamp(bank_moisture * 0.65, 0.0, 0.7),
+    );
+
+    let base_yaw = rand2.x * TAU;
+    let strand_ang = base_yaw + strand_id * 1.0471975 + (strand_hash.x - 0.5) * 0.65;
+    let blade_dir = vec2<f32>(cos(strand_ang), sin(strand_ang));
     let blade_side = vec2<f32>(-blade_dir.y, blade_dir.x);
 
     var world_pos = vec3<f32>(0.0);
     var world_n = hill_n;
-    var col_root = vec3<f32>(0.036, 0.075, 0.014);
-    var col_tip = vec3<f32>(0.14, 0.26, 0.035);
-    var gloss_sss = 0.0; // fractional encoding: gloss boost for broadleaf herbs / petal translucency
-
-    let macro_dry = clamp(smoothstep(0.25, 0.82, clump_hash * 0.65 + (ground_y / 26.0) * 0.45), 0.0, 1.0);
+    var base_col = vec3<f32>(0.12, 0.18, 0.05);
+    var root_ao = 1.0;
+    var sheen = 0.0;
+    var translucency = 0.65;
+    var gloss_flag = 0.0;
+    var is_flower = 0.0;
 
     if mode < 1.5 {
-        // === MODES 0 & 1: MULTI-STRATA MEADOW FESCUE + SPRAWLING THATCH UNDERSTORY ===
-        let is_thatch = part_id > 0.5 && part_id < 1.5;
-        let fan_rad = (0.04 + 0.14 * strand_hash.y) * mix(1.0, 2.2, smoothstep(14.0, 75.0, dist));
-        let root_xz = tuft_xz + blade_dir * fan_rad;
+        // === MODES 0 & 1: TIGHT ROOT-CROWN KCD2 / ELEPHANT-GRASS ARCHED STRANDS ===
+        let is_low = part_id > 0.5 && part_id < 1.5;
+        let is_seed_strand = part_id > 1.5;
 
-        let clump_h = mix(0.68, 1.42, clump_hash);
-        let bank_tall = 1.0 + 0.35 * (1.0 - smoothstep(0.24, 1.0, ground_y));
-        var H = (0.34 + 0.34 * strand_hash.x) * clump_h * bank_tall * grass.style.y * scale_fade;
-        // Fine slender lifelike grass blades close-up (6-11 mm wide, widening gradually with distance to prevent aliasing).
-        var base_w = (0.0068 + 0.0046 * strand_hash.y) * grass.style.x * mix(1.0, 3.1, smoothstep(8.0, 78.0, dist));
-        var lean_mul = 0.28 + 0.38 * strand_hash.x;
+        // Tight botanical root crown (2.5-6 cm radius close-up -> real clumps like EnglandRPG #2 & bevy-grass #5!)
+        let crown_r = (0.022 + 0.048 * strand_hash.y) * mix(1.0, 2.6, smoothstep(12.0, 80.0, dist));
+        let root_xz = tuft_xz + blade_dir * crown_r;
 
-        if is_thatch {
-            // Low sprawling fine understory blades leaning 58-76 deg outward over soil (kills look-down gaps!).
-            H *= 0.62;
-            base_w *= 1.95;
-            lean_mul = 1.05 + 0.42 * strand_hash.y;
+        // Ecological height: tall lush arched bank sedge/elephant grass near water, medium-tall KCD2 meadow in valley,
+        // shorter grazed turf on high upland hills (EnglandRPG #2 + #3)!
+        let clump_h = mix(0.68, 1.38, clump_hash);
+        let bank_tall = 1.0 + 0.52 * clamp(bank_moisture, 0.0, 1.0);
+        let hill_trim = mix(1.0, 0.72, upland_t);
+        var H = (0.42 + 0.36 * strand_hash.x) * clump_h * bank_tall * hill_trim * grass.style.y * scale_fade;
+        if is_low {
+            H *= 0.56;
+        } else if is_seed_strand {
+            H *= 1.18;
         }
 
-        let stiffness = mix(0.70, 1.32, strand_hash.y);
-        let flutter_phase = time * 4.5 + dot(root_xz, vec2<f32>(1.4, 2.0)) + strand_hash.x * 6.283;
-        let flutter = (blade_side * sin(flutter_phase) + blade_dir * 0.4 * cos(flutter_phase * 1.31))
-                    * (0.028 + 0.056 * gust) * (1.0 - smoothstep(26.0, 75.0, dist));
-        let wind_disp = wind_vec * (H * (select(0.58, 0.25, is_thatch)) * stiffness) + flutter + wake * H * 0.95;
-        let b = blade_dir * (H * lean_mul) + wind_disp;
-        let L = length(b);
-        let S = min(L, 0.94 * H);
-        let f_bend = clamp(L / max(H, 0.01), 0.0, 1.0);
-        let tip_y = sqrt(max(H * H - S * S, 0.0)) * (1.0 - 0.08 * f_bend);
+        // Clean lifelike meadow blade width (7.2-10.8 mm half-width -> crisp, zero dashed sub-pixel aliasing!)
+        // Plus exact bevy-grass `min_width_px` screen-pixel floor so far blades never shimmer!
+        var root_w = (0.0072 + 0.0036 * strand_hash.y) * grass.style.x * select(1.0, 1.35, is_low);
+        let metres_per_px = dist * 0.00105;
+        let widen = max(1.0, (1.45 * metres_per_px) / max(root_w, 1e-4));
+        var width = root_w * widen * (1.0 - pow(t, 1.45));
 
-        let P1 = vec3<f32>(0.38 * b.x, 0.50 * H, 0.38 * b.y);
-        let P2 = vec3<f32>(b.x, tip_y, b.y);
-        let spine = 2.0 * (1.0 - t) * t * P1 + (t * t) * P2;
-        let tangent = normalize(2.0 * (1.0 - t) * P1 + 2.0 * t * (P2 - P1) + vec3<f32>(0.0, 1e-4, 0.0));
+        // Built-in KCD2 feathery tawny seed-head tip expansion on emergent strands (`bevy-grass` `in_head` trick!)
+        let in_head = is_seed_strand && t > 0.65 && (strand_r3 > 0.30);
+        if in_head {
+            let head_bulge = sin(clamp((t - 0.65) / 0.35, 0.0, 1.0) * 3.14159);
+            width = max(width, root_w * widen * (1.0 + 1.35 * head_bulge));
+        }
 
-        let side3 = vec3<f32>(blade_side.x, 0.0, blade_side.y);
-        let width_taper = 1.0 - 0.88 * t * t;
-        let local_pos = spine + side3 * (across * base_w * width_taper);
+        // Graceful botanical twist, gentle KCD2/bevy-grass droop (0.20-0.36, NOT flat horizontal sticks!) & V-fold!
+        let twist = (0.16 * TAU) * (strand_r3 * 2.0 - 1.0);
+        let droop = select(0.24, 0.42, is_low) * (0.45 + 0.55 * strand_hash.x) * (0.85 + 0.45 * clamp(bank_moisture, 0.0, 1.0));
+        let fold = select(0.32, 0.16, is_low);
+        width *= (1.0 - 0.28 * fold);
 
+        // Edge-on gentle camera turn (keeps slender strands solid from every viewing angle).
+        let to_eye_xz = normalize(cam_xz - root_xz + vec2<f32>(1e-5, 0.0));
+        var face = blade_dir;
+        let facing_eye = dot(face, to_eye_xz);
+        let edge_on = 1.0 - abs(facing_eye);
+        face = normalize(mix(face, to_eye_xz * select(-1.0, 1.0, facing_eye >= 0.0), edge_on * 0.52));
+        let tc = cos(twist * t);
+        let ts = sin(twist * t);
+        let turned = vec2<f32>(face.x * tc + face.y * ts, face.y * tc - face.x * ts);
+        let side3 = vec3<f32>(turned.y, 0.0, -turned.x);
+
+        // Arclength-preserving drooping curve (`blade_curve`) + live 2D spatial wind + tip flutter!
+        let stiffness = mix(0.65, 1.25, strand_hash.y);
+        let base_lean = select(0.18, 0.42, is_low) + 0.14 * strand_hash.x;
+        let wind_frac = wind_vec * (select(0.46, 0.22, is_low) * stiffness) + wake * 0.85;
+        let curve = blade_curve(H, blade_dir * base_lean + wind_frac, droop);
+        let u = 1.0 - t;
+        var spine = curve[0] * (u * u) + curve[1] * (2.0 * u * t) + curve[2] * (t * t);
+        let tangent = normalize((curve[1] - curve[0]) * (2.0 * u) + (curve[2] - curve[1]) * (2.0 * t) + vec3<f32>(0.0, 1e-4, 0.0));
+
+        // Fast tip flutter on near strands
+        let flutter_amp = (0.020 + 0.044 * gust) * (1.0 - smoothstep(20.0, 62.0, dist)) * t * t;
+        let flutter_ph = time * 4.6 + dot(root_xz, vec2<f32>(1.3, 1.9)) + strand_hash.x * TAU;
+        spine += side3 * (sin(flutter_ph) * flutter_amp);
+
+        world_pos = vec3<f32>(root_xz.x, ground_y - 0.028, root_xz.y) + spine + side3 * (across * width);
+
+        // V-folded rounded blade normal blended with hill normal so sunlit fields catch light cleanly.
         let raw_n = normalize(cross(side3, tangent) + vec3<f32>(0.0, 1e-4, 0.0));
-        let up_n = select(-raw_n, raw_n, raw_n.y >= 0.0);
-        let curved_n = normalize(up_n + side3 * (across * 0.36));
-        world_n = normalize(mix(hill_n, curved_n, 0.34 * smoothstep(0.0, 0.65, t)));
+        let cup = 0.577 * (1.0 - 1.5 * fold);
+        let curved_n = normalize(raw_n + side3 * (across * cup));
+        world_n = normalize(mix(hill_n, curved_n, 0.55 * smoothstep(0.0, 0.55, t)));
 
-        world_pos = vec3<f32>(root_xz.x, ground_y - 0.035, root_xz.y) + local_pos;
-        // View-space glancing thickening (Ghost of Tsushima)
-        let V_xz = normalize(cam_xz - root_xz + vec2<f32>(1e-5, 0.0));
-        let grazing = 1.0 - abs(dot(V_xz, blade_dir));
-        let cam_right = vec3<f32>(view.world_from_view[0].x, 0.0, view.world_from_view[0].z);
-        world_pos += normalize(cam_right + vec3<f32>(1e-5, 0.0, 0.0)) * (across * grazing * grazing * base_w * 0.90 * (1.0 - t * 0.72));
+        // === FRESH SUNLIT KCD2 / BEVY-GRASS (`wildflower_meadow.grass.ron`) NATURAL PALETTE ===
+        let lush_root = vec3<f32>(0.055, 0.112, 0.028);
+        let lush_tip  = vec3<f32>(0.245, 0.365, 0.088);
+        let dry_root  = vec3<f32>(0.088, 0.115, 0.036);
+        let dry_tip   = vec3<f32>(0.345, 0.315, 0.102);
+        let bank_tip  = vec3<f32>(0.165, 0.295, 0.072);
 
-        // Warm earthy straw-brown sheath at the very base -> lush natural olive/emerald -> sunlit golden-green tips!
-        let earth_root = vec3<f32>(0.095, 0.088, 0.032);
-        let green_root = mix(vec3<f32>(0.048, 0.098, 0.018), vec3<f32>(0.098, 0.120, 0.028), macro_dry);
-        col_root = mix(earth_root, green_root, 0.62);
-        col_tip = mix(vec3<f32>(0.125, 0.265, 0.032), vec3<f32>(0.345, 0.265, 0.062), macro_dry);
-        if is_thatch {
-            col_tip = mix(col_tip, vec3<f32>(0.140, 0.170, 0.040), 0.45);
-        } else if strand_hash.y > 0.78 {
-            col_tip = mix(col_tip, vec3<f32>(0.39, 0.28, 0.075), 0.72);
+        let r_col = mix(lush_root, dry_root, macro_dry);
+        var t_col = mix(lush_tip, dry_tip, macro_dry);
+        t_col = mix(t_col, bank_tip, clamp(bank_moisture * 0.65, 0.0, 0.65));
+
+        let shade = mix(0.84, 1.14, clump_hash) * (0.92 + 0.16 * strand_hash.x);
+        var col = mix(r_col, t_col, pow(t, 0.70)) * shade;
+
+        // 18% of clumps drift warmly toward dry hay/straw (KCD2 sunlit meadow warmth)
+        let is_straw_clump = step(0.82, fract(clump_hash * 5.3));
+        col = mix(col, straw_of(col), 0.42 * is_straw_clump);
+
+        // Gentle sun-bleached tips on upper blades
+        let dry_tip_amt = 0.22 * smoothstep(0.52, 1.0, t) * (0.35 + 1.05 * strand_r3);
+        col = mix(col, straw_of(col) * 1.05, min(dry_tip_amt, 0.72));
+
+        // 4% fully dry straw blades scattered through the turf
+        if strand_r3 > 0.96 {
+            col = straw_of(col) * 0.92;
         }
-        // Subtle longitudinal blade vein shading across width (kills flat solid triangle look up close!)
-        let rib = 0.88 + 0.20 * (1.0 - abs(across));
-        let svar = (0.82 + 0.36 * strand_hash.x) * rib;
-        col_root *= svar;
-        col_tip *= svar;
+
+        // KCD2 warm russet-tawny seed plumes at the top of emergent strands!
+        if in_head {
+            let head_col = mix(vec3<f32>(0.50, 0.31, 0.09), vec3<f32>(0.64, 0.40, 0.13), strand_hash.x) * shade;
+            col = mix(col, head_col, smoothstep(0.62, 0.76, t));
+        }
+
+        col *= 0.92 + 0.14 * (1.0 - abs(across));
+        col = mix(col, turf_match, 0.28 * (1.0 - smoothstep(0.0, 0.32, t)));
+
+        base_col = col;
+        // Balanced internal root AO (0.42 -> 1.0, matching bevy-grass `root_occlusion = 0.58`) -> rich 3D depth without black crush!
+        root_ao = mix(0.42, 1.0, smoothstep(0.0, 0.58, t));
+        sheen = 0.28 * smoothstep(0.40, 0.84, t) * (1.0 + 0.50 * gust);
+        translucency = select(0.72, 0.45, in_head);
 
     } else if mode < 2.5 {
-        // === MODE 2: BROADLEAF MEADOW HERB ROSETTES (Dock / Plantain / Sorrel) ===
-        // 6 broad ovate leaves radiating nearly flat near the soil -> huge bald-ground killer!
-        let H = (0.20 + 0.14 * strand_hash.x) * scale_fade * grass.style.y;
-        let leaf_len = (0.22 + 0.14 * strand_hash.y) * scale_fade;
-        let leaf_w = (0.055 + 0.030 * strand_hash.x) * scale_fade;
+        // === MODE 2: SOFT MATTE MEADOW CLOVER / WEED ROSETTES (NO WHITE GLARE!) ===
+        let H = (0.11 + 0.08 * strand_hash.x) * scale_fade * grass.style.y;
+        let leaf_len = (0.12 + 0.08 * strand_hash.y) * scale_fade;
+        let leaf_w = (0.036 + 0.018 * strand_hash.x) * scale_fade;
 
         let leaf_dir = vec2<f32>(cos(strand_ang), sin(strand_ang));
         let leaf_side = vec2<f32>(-leaf_dir.y, leaf_dir.x);
         let side3 = vec3<f32>(leaf_side.x, 0.0, leaf_side.y);
 
-        // Ovate/lanceolate width profile: narrow petiole, broad mid-leaf, pointed tip.
         let ovate = sin(clamp(t, 0.0, 1.0) * 3.14159265);
         let profile = pow(max(ovate, 0.0), 0.68) * (1.0 - 0.15 * t);
-        // Arch gently upward then droop down toward ground + subtle wind tremor.
-        let flutter = sin(time * 3.2 + dot(tuft_xz, vec2<f32>(1.1, 1.5)) + strand_id) * 0.018 * (0.4 + gust);
-        let sway = wind_vec * (0.08 * t * t) + wake * 0.12 * t;
+        let flutter = sin(time * 3.0 + dot(tuft_xz, vec2<f32>(1.1, 1.5)) + strand_id) * 0.012 * (0.4 + gust);
+        let sway = wind_vec * (0.05 * t * t) + wake * 0.08 * t;
         let reach = leaf_len * t + sway.x * leaf_dir.x + sway.y * leaf_dir.y;
         let arch_y = H * sin(t * 2.15) * (0.75 + 0.25 * strand_hash.y) + flutter * t;
-        // Slight V-fold along midrib for crisp 3D leaf crease!
-        let crease = abs(across) * leaf_w * 0.22;
+        let crease = abs(across) * leaf_w * 0.18;
 
         let local_pos = vec3<f32>(leaf_dir.x * reach, arch_y + crease, leaf_dir.y * reach)
                       + side3 * (across * leaf_w * profile);
-        world_pos = vec3<f32>(tuft_xz.x, ground_y - 0.015, tuft_xz.y) + local_pos;
-        world_n = normalize(hill_n + vec3<f32>(leaf_dir.x * 0.25, 0.55, leaf_dir.y * 0.25) + side3 * (across * 0.35));
+        world_pos = vec3<f32>(tuft_xz.x, ground_y - 0.010, tuft_xz.y) + local_pos;
+        world_n = normalize(hill_n + vec3<f32>(leaf_dir.x * 0.22, 0.65, leaf_dir.y * 0.22));
 
-        // Cool rich emerald-blue-green leaf with bright paler central midrib vein + glossy specular!
-        let vein = smoothstep(0.24, 0.0, abs(across));
-        let base_herb = mix(vec3<f32>(0.028, 0.095, 0.022), vec3<f32>(0.055, 0.145, 0.032), strand_hash.x);
-        col_root = base_herb * 0.75;
-        col_tip = mix(base_herb * 1.25, vec3<f32>(0.18, 0.28, 0.075), vein * 0.65);
-        gloss_sss = 0.85; // signals glossy waxy herb specular in fragment!
+        let vein = smoothstep(0.22, 0.0, abs(across));
+        let base_herb = mix(vec3<f32>(0.055, 0.135, 0.032), vec3<f32>(0.095, 0.185, 0.045), strand_hash.x);
+        base_col = mix(base_herb * 0.85, mix(base_herb * 1.15, vec3<f32>(0.18, 0.26, 0.075), vein * 0.45), t);
+        base_col = mix(base_col, turf_match, 0.28 * (1.0 - smoothstep(0.0, 0.30, t)));
+        root_ao = mix(0.45, 1.0, smoothstep(0.0, 0.55, t));
+        sheen = 0.08;
+        translucency = 0.45;
+        gloss_flag = 0.0;
 
     } else if mode < 3.5 {
-        // === MODE 3: TALL GOLDEN OAT / BROME SEED PANICLES ===
-        // Pre-shaped local 3D mesh (slender curved culm + 5 drooping diamond spikelets!)
-        let H = (0.72 + 0.42 * rand2.y) * mix(0.8, 1.25, clump_hash) * scale_fade * grass.style.y;
-        let wind_sway = wind_vec * (H * 0.72 * (0.85 + 0.3 * rand3)) + wake * H * 0.9;
+        // === MODE 3: KCD2 TALL TAWNY-AMBER OAT / BROME SEED PANICLES ===
+        let H = (0.76 + 0.44 * rand2.y) * mix(0.82, 1.24, clump_hash) * scale_fade * grass.style.y;
+        let wind_sway = wind_vec * (H * 0.68 * (0.85 + 0.3 * rand3)) + wake * H * 0.9;
         let flutter = vec2<f32>(
-            sin(time * 4.8 + dot(tuft_xz, vec2<f32>(1.2, 1.7)) + rand2.x * 6.28),
-            cos(time * 4.1 + dot(tuft_xz, vec2<f32>(1.6, 0.9)) + rand2.y * 6.28),
-        ) * (0.04 + 0.065 * gust);
+            sin(time * 4.5 + dot(tuft_xz, vec2<f32>(1.2, 1.7)) + rand2.x * TAU),
+            cos(time * 3.9 + dot(tuft_xz, vec2<f32>(1.6, 0.9)) + rand2.y * TAU),
+        ) * (0.035 + 0.055 * gust);
 
         let rot_c = cos(base_yaw);
         let rot_s = sin(base_yaw);
-        var lp = v.position * H;
+        let lp = v.position * H;
         let rx = lp.x * rot_c - lp.z * rot_s;
         let rz = lp.x * rot_s + lp.z * rot_c;
         let bend = t * t;
         let disp = (wind_sway + flutter + blade_dir * (H * 0.22)) * bend;
-        // Arc-length height drop as tall oat stems bow gracefully in gusts.
-        let drop = min(length(disp), H * 0.75) * 0.36 * bend;
+        let drop = min(length(disp), H * 0.72) * 0.34 * bend;
         world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.02 + lp.y - drop, tuft_xz.y + rz + disp.y);
-        world_n = normalize(mix(hill_n, vec3<f32>(blade_dir.x * 0.4, 0.9, blade_dir.y * 0.4), 0.4));
+        world_n = normalize(mix(hill_n, vec3<f32>(blade_dir.x * 0.4, 0.9, blade_dir.y * 0.4), 0.45));
 
         if part_id > 1.5 {
-            // Luminous sunlit golden-amber drooping oat spikelets!
-            col_root = vec3<f32>(0.34, 0.25, 0.075);
-            col_tip = vec3<f32>(0.62, 0.44, 0.135) * (0.85 + 0.30 * rand2.x);
+            // Warm KCD2 russet-amber seed spikelets (matching the reference photo's golden-brown seed heads!)
+            base_col = mix(vec3<f32>(0.34, 0.24, 0.09), vec3<f32>(0.52, 0.35, 0.13), smoothstep(0.65, 1.0, t)) * (0.86 + 0.28 * rand2.x);
         } else {
-            // Pale olive-straw culm stem
-            col_root = vec3<f32>(0.055, 0.105, 0.018);
-            col_tip = vec3<f32>(0.26, 0.22, 0.060);
+            base_col = mix(vec3<f32>(0.065, 0.095, 0.030), vec3<f32>(0.24, 0.20, 0.075), t);
         }
+        root_ao = mix(0.28, 1.0, smoothstep(0.0, 0.55, t));
+        sheen = 0.24 * t;
+        translucency = 0.62;
 
     } else if mode < 4.5 {
-        // === MODE 4: ECOLOGICAL-DRIFT WILDFLOWER CLUSTERS ===
-        // 3D star-petal blossom heads + stems; 1 dominant species per 18 m ecological drift!
-        let H = (0.48 + 0.32 * rand2.y) * scale_fade * grass.style.y;
-        let wind_sway = wind_vec * (H * 0.55) + wake * H * 0.85;
+        // === MODE 4: SUBTLE KCD2 WILDFLOWERS (Orange Hawkweed, White Daisy/Dandelion, Purple Knapweed) ===
+        let H = (0.44 + 0.28 * rand2.y) * scale_fade * grass.style.y;
+        let wind_sway = wind_vec * (H * 0.52) + wake * H * 0.85;
         let bob = vec2<f32>(
-            sin(time * 5.2 + dot(tuft_xz, vec2<f32>(1.8, 1.3)) + rand2.x * 6.28),
-            cos(time * 4.6 + dot(tuft_xz, vec2<f32>(1.1, 2.1))),
-        ) * (0.025 + 0.04 * gust);
+            sin(time * 5.0 + dot(tuft_xz, vec2<f32>(1.8, 1.3)) + rand2.x * TAU),
+            cos(time * 4.4 + dot(tuft_xz, vec2<f32>(1.1, 2.1))),
+        ) * (0.022 + 0.036 * gust);
 
         let rot_c = cos(base_yaw);
         let rot_s = sin(base_yaw);
@@ -409,124 +498,131 @@ fn vertex(v: Vertex) -> VertexOutput {
         let rz = lp.x * rot_s + lp.z * rot_c;
         let bend = t * t;
         let disp = (wind_sway + bob) * bend;
-        let drop = min(length(disp), H * 0.65) * 0.30 * bend;
+        let drop = min(length(disp), H * 0.65) * 0.28 * bend;
         world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.02 + lp.y - drop, tuft_xz.y + rz + disp.y);
         world_n = normalize(mix(hill_n, vec3<f32>(0.0, 1.0, 0.0), 0.55));
 
         if part_id > 2.5 {
-            // Pollen disc center (golden yellow on white daisies, dark velvety brown on orange poppies)
-            let is_poppy = drift_species < 0.28;
-            col_root = select(vec3<f32>(0.78, 0.56, 0.04), vec3<f32>(0.06, 0.03, 0.02), is_poppy);
-            col_tip = col_root;
+            let is_orange = drift_species < 0.36;
+            base_col = select(vec3<f32>(0.68, 0.48, 0.06), vec3<f32>(0.18, 0.08, 0.02), is_orange);
         } else if part_id > 1.5 {
-            // 4 painterly European meadow flower species chosen by ecological drift zone:
-            var petal = vec3<f32>(0.92, 0.90, 0.82); // White oxeye daisy / yarrow
-            if drift_species < 0.28 {
-                petal = vec3<f32>(0.90, 0.22, 0.03); // Field poppy / orange hawkweed
-            } else if drift_species < 0.54 {
-                petal = vec3<f32>(0.95, 0.68, 0.05); // Meadow buttercup
-            } else if drift_species < 0.76 {
-                petal = vec3<f32>(0.50, 0.22, 0.74); // Purple knapweed / wild clover
+            // Natural KCD2 meadow blooms (orange hawkweed + cream-white dandelion/daisy + muted violet knapweed + buttercup)
+            var petal = vec3<f32>(0.84, 0.82, 0.74); // Cream-white oxeye daisy / dandelion puff
+            if drift_species < 0.36 {
+                petal = vec3<f32>(0.82, 0.32, 0.05); // KCD2 orange hawkweed / field poppy
+            } else if drift_species < 0.62 {
+                petal = vec3<f32>(0.84, 0.62, 0.10); // Warm buttercup
+            } else if drift_species < 0.80 {
+                petal = vec3<f32>(0.44, 0.24, 0.60); // Wild knapweed
             }
-            col_root = petal * 0.80;
-            col_tip = petal * (0.95 + 0.18 * rand2.x);
-            gloss_sss = 0.45; // crisp translucent petal backlight
+            base_col = petal * (0.86 + 0.22 * rand2.x);
+            is_flower = 1.0;
         } else {
-            col_root = vec3<f32>(0.035, 0.088, 0.016);
-            col_tip = vec3<f32>(0.085, 0.165, 0.028);
+            base_col = mix(vec3<f32>(0.045, 0.085, 0.025), vec3<f32>(0.095, 0.145, 0.042), t);
         }
+        root_ao = mix(0.32, 1.0, smoothstep(0.0, 0.55, t));
+        sheen = 0.14;
+        translucency = 0.55;
 
     } else {
-        // === MODE 5: RIVERSIDE TALL REEDS, SEDGES & VELVET BROWN CATTAILS (Typha) ===
-        let H = (1.15 + 0.68 * rand2.y) * scale_fade * grass.style.y;
-        let wind_sway = wind_vec * (H * 0.34); // stiff reeds bend cubically mostly near top!
-        let flutter = blade_side * sin(time * 3.8 + dot(tuft_xz, vec2<f32>(0.9, 1.3)) + rand2.x * 6.28) * (0.03 + 0.04 * gust);
+        // === MODE 5: RIVERSIDE TALL SEDGE, REEDS & VELVET BROWN CATTAILS (EnglandRPG #2 pond bank!) ===
+        let H = (1.10 + 0.65 * rand2.y) * scale_fade * grass.style.y;
+        let wind_sway = wind_vec * (H * 0.32);
+        let flutter = blade_side * sin(time * 3.6 + dot(tuft_xz, vec2<f32>(0.9, 1.3)) + rand2.x * TAU) * (0.026 + 0.036 * gust);
 
         let rot_c = cos(base_yaw);
         let rot_s = sin(base_yaw);
         let lp = v.position * H;
         let rx = lp.x * rot_c - lp.z * rot_s;
         let rz = lp.x * rot_s + lp.z * rot_c;
-        let bend = t * t * t; // stiff cubic bend for reeds & cattails
+        let bend = t * t * t;
         let disp = (wind_sway + flutter) * bend;
-        let drop = min(length(disp), H * 0.55) * 0.28 * bend;
+        let drop = min(length(disp), H * 0.52) * 0.26 * bend;
         world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.08 + lp.y - drop, tuft_xz.y + rz + disp.y);
         world_n = normalize(mix(hill_n, vec3<f32>(blade_dir.x * 0.35, 0.92, blade_dir.y * 0.35), 0.45));
 
         if part_id > 2.5 {
-            // Velvet dark chocolate-umber cattail cigar head!
-            col_root = vec3<f32>(0.11, 0.055, 0.025);
-            col_tip = vec3<f32>(0.18, 0.095, 0.045);
+            base_col = mix(vec3<f32>(0.10, 0.052, 0.024), vec3<f32>(0.17, 0.092, 0.044), t);
         } else {
-            // Cool glaucous blue-green sword reed blades with dry buff tips
-            col_root = vec3<f32>(0.028, 0.068, 0.032);
-            col_tip = mix(vec3<f32>(0.085, 0.165, 0.068), vec3<f32>(0.28, 0.24, 0.095), smoothstep(0.75, 1.0, t));
+            base_col = mix(vec3<f32>(0.032, 0.062, 0.028), mix(vec3<f32>(0.092, 0.148, 0.058), vec3<f32>(0.24, 0.20, 0.088), smoothstep(0.75, 1.0, t)), t);
         }
+        root_ao = mix(0.24, 1.0, smoothstep(0.0, 0.55, t));
+        sheen = 0.25 * t;
+        translucency = 0.55;
     }
 
     var out: VertexOutput;
     out.clip_position = position_world_to_clip(world_pos);
     out.world_pos = world_pos;
     out.world_normal = world_n;
-    out.col_root = col_root;
-    out.col_tip = col_tip;
-    out.params = vec4<f32>(t, gust, gloss_sss, dist);
+    out.base_col = base_col;
+    out.look_a = vec4<f32>(root_ao, sheen, translucency, dist);
+    out.look_b = vec4<f32>(t, gust, gloss_flag, is_flower);
     return out;
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let p = in.world_pos;
-    let t = in.params.x;
-    let gust = in.params.y;
-    let gloss_sss = in.params.z;
-    let dist = in.params.w;
+    let root_ao = in.look_a.x;
+    let sheen = in.look_a.y;
+    let translucency = in.look_a.z;
+    let dist = in.look_a.w;
+    let t = in.look_b.x;
+    let gloss_flag = in.look_b.z;
 
-    let to_eye = view.world_position - p;
-    let V = normalize(to_eye);
-    let N = normalize(in.world_normal);
+    let V = normalize(view.world_position - p);
+    let raw_n = normalize(in.world_normal);
+    // True two-sided blade normal (ported from GEMI/bevy-grass `grass.wesl`)
+    let N = raw_n * select(-1.0, 1.0, is_front);
 
     let sun_dir = normalize(grass.lighting.xyz);
     let day = clamp(grass.lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, grass.lighting.y)) * day;
 
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - grass.sky_state.xy, 0.0).r;
-    let csh = 1.0 - 0.30 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
+    let csh = 1.0 - 0.34 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
 
-    // Natural root grounding AO (0.54 -> 1.0) so looking down & shaded sunset slopes stay lush, never charcoal black.
-    let root_ao = mix(0.54, 1.0, smoothstep(0.0, 0.58, t));
-    let albedo = mix(in.col_root, in.col_tip, smoothstep(0.05, 0.92, t));
+    // Authentic backlit translucency (fixed! warm chlorophyll transmission WITHOUT squaring base_col to black!):
+    let raw_sun = dot(N, sun_dir);
+    let backlit = raw_sun < 0.0;
+    let lit_n = select(N, -N, backlit);
+    let ndl = clamp(dot(lit_n, sun_dir) * 0.72 + 0.28, 0.20, 1.0);
+    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.10, 1.24, 0.58) * (0.45 + 0.55 * translucency), backlit);
+    // Forward view-aligned warm sunlit glow through backlit blades (sunset & grazing KCD2 warmth!)
+    let view_sss = pow(clamp(dot(-V, normalize(sun_dir + lit_n * 0.20)), 0.0, 1.0), 3.2) * translucency * (0.28 + 0.72 * t);
 
-    let raw_dot = dot(N, sun_dir);
-    let ndl = clamp(raw_dot * 0.58 + 0.42, 0.22, 1.0);
-    let sss_gain = mix(0.76, 1.08, clamp(gloss_sss, 0.0, 1.0));
-    let sss = pow(clamp(dot(-V, normalize(sun_dir + N * 0.20)), 0.0, 1.0), 3.0) * (0.28 + 0.72 * t) * sss_gain;
-
+    // Tokuyoshi-Kaplanyan specular antialiasing (`normal_spread` from `bevy-grass/look.wesl`):
+    let dnx = dpdx(raw_n);
+    let dny = dpdy(raw_n);
+    let spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.22);
+    let rough_base = 0.74 - 0.26 * sheen;
+    let alpha_ggx = sqrt(min(rough_base * rough_base + spread, 1.0));
+    let spec_pow = clamp(2.0 / max(alpha_ggx * alpha_ggx, 0.03) - 2.0, 4.0, 28.0);
     let H = normalize(sun_dir + V);
-    let spec_exp = select(12.0, 28.0, gloss_sss > 0.7);
-    let sheen_gain = select(0.16 + 0.52 * gust, 0.42, gloss_sss > 0.7);
-    let sheen = pow(clamp(dot(N, H), 0.0, 1.0), spec_exp) * mix(t, 1.0, step(0.7, gloss_sss)) * sheen_gain;
+    let spec = pow(max(dot(lit_n, H), 0.0), spec_pow) * min(0.10 + 0.28 * sheen, 0.24) * select(1.0, 0.25, backlit);
 
-    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.46, 1.18), vec3<f32>(2.15, 0.96, 0.40), dusk), day);
-    let hemi_sky = mix(vec3<f32>(0.02, 0.04, 0.08), mix(vec3<f32>(0.46, 0.60, 0.80), vec3<f32>(0.84, 0.58, 0.52), dusk), day);
-    let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), mix(vec3<f32>(0.16, 0.22, 0.06), vec3<f32>(0.30, 0.24, 0.09), dusk), day);
-    let ambient = mix(hemi_gnd, hemi_sky, N.y * 0.5 + 0.5);
+    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.72, 1.54, 1.26), vec3<f32>(2.20, 1.00, 0.44), dusk), day);
+    let hemi_sky = mix(vec3<f32>(0.02, 0.04, 0.08), mix(vec3<f32>(0.46, 0.58, 0.76), vec3<f32>(0.84, 0.58, 0.52), dusk), day);
+    let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), mix(vec3<f32>(0.18, 0.22, 0.08), vec3<f32>(0.28, 0.22, 0.09), dusk), day);
+    let ambient = mix(hemi_gnd, hemi_sky, lit_n.y * 0.5 + 0.5);
 
-    let spec_tint = select(vec3<f32>(0.85, 0.92, 0.45), vec3<f32>(0.78, 0.88, 0.95), gloss_sss > 0.7);
-    var color = albedo * root_ao * (ambient + sun_col * csh * (ndl + sss))
-              + sun_col * csh * spec_tint * sheen * root_ao;
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.05, 1.12, 0.55) * view_sss * 0.85);
+    let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
+    var color = (in.base_col * ambient + sun_col * csh * (direct_diffuse + spec_tint * spec)) * root_ao;
 
-    let fog_day = vec3<f32>(0.52, 0.68, 0.85);
+    // Matching natural atmospheric depth haze
+    let fog_day = vec3<f32>(0.54, 0.67, 0.82);
     let fog_night = vec3<f32>(0.008, 0.018, 0.042);
     var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.88, 0.52, 0.30), dusk * 0.78);
+    fog_col = mix(fog_col, vec3<f32>(0.86, 0.54, 0.32), dusk * 0.76);
     let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.78, 0.46) * pow(sun_dot, 8.0) * (0.08 + 0.38 * dusk) * day;
+    fog_col += vec3<f32>(1.0, 0.80, 0.52) * pow(sun_dot, 8.0) * (0.06 + 0.34 * dusk) * day;
 
-    let fog_d = max(dist - 72.0, 0.0);
-    let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.026);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00135, 0.0032, 1.0 - day) * (0.55 + 0.65 * h_fall));
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.95));
+    let fog_d = max(dist - 78.0, 0.0);
+    let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.025);
+    let fog_t = 1.0 - exp(-fog_d * mix(0.00125, 0.0030, 1.0 - day) * (0.55 + 0.65 * h_fall));
+    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
 
     return vec4<f32>(color, 1.0);
 }

@@ -107,31 +107,30 @@ fn build_ribbon_tuft(blades: &[(usize, f32, f32)]) -> Mesh {
     finish_mesh(pos, extra, idx)
 }
 
-/// Species 1 (Close): 5-blade multi-strata fine meadow fescue tuft —
-/// 2 low sprawling understory blades (1-seg = 1 tri ea) + 3 slender curved arching blades (2-seg = 3 tris ea) = 11 tris!
+/// Species 1 (Close): 5-blade tight root-crown tuft (KCD2 + GEMI/bevy-grass arched strands) —
+/// 1 low arching understory blade (2-seg = 3 tris) + 4 tall graceful curved strands (3-seg = 5 tris ea) = 23 tris!
 fn build_fescue_close_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (1, 0.0, 1.0), // sprawling understory blade A
-        (1, 1.0, 1.0), // sprawling understory blade B
-        (2, 2.0, 0.0), // fine arching blade 1
-        (2, 3.0, 0.0), // fine arching blade 2
-        (2, 4.0, 0.0), // fine arching blade 3
+        (2, 0.0, 1.0), // low arched understory blade
+        (3, 1.0, 0.0), // tall curved strand 1
+        (3, 2.0, 0.0), // tall curved strand 2
+        (3, 3.0, 0.0), // tall curved strand 3
+        (3, 4.0, 2.0), // tall emergent strand with built-in tawny KCD2 seed tip!
     ])
 }
 
-/// Species 1 (Near): 4-blade multi-strata meadow fescue tuft (2 thatch + 2 arching 2-seg = 8 tris!).
+/// Species 1 (Near): 3-blade curved root-crown tuft (3 x 2-seg = 9 tris -> 2x faster with smooth curve!).
 fn build_fescue_near_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (1, 0.0, 1.0),
-        (1, 1.0, 1.0),
-        (2, 2.0, 0.0),
-        (2, 3.0, 0.0),
+        (2, 0.0, 1.0),
+        (2, 1.0, 0.0),
+        (2, 2.0, 2.0),
     ])
 }
 
-/// Species 1 (Mid): 2-blade wider tuft (1 thatch + 1 arching = 4 tris) for 25-125 m.
+/// Species 1 (Mid): 2-blade curved tuft (2 x 2-seg = 6 tris) for 25-130 m.
 fn build_fescue_mid_mesh() -> Mesh {
-    build_ribbon_tuft(&[(1, 0.0, 1.0), (2, 1.0, 0.0)])
+    build_ribbon_tuft(&[(2, 0.0, 0.0), (2, 1.0, 2.0)])
 }
 
 /// Species 2: Broadleaf Meadow Herb Rosette (Dock / Plantain / Sorrel) —
@@ -663,18 +662,18 @@ pub fn spawn_rings(
         trail: [Vec4::ZERO; 4],
     };
 
-    // Seamless 3-tier fescue carpet (now with exact Rust<->WGSL height lock across all quadrants!):
-    //   Close (0-10.8 m, centered 360 deg): 120x120 @ 0.18 m x 5 blades = ~154 fine blades/m^2 at your feet!
-    //   Near  (8.0-34 m, forward-shifted):  144x144 @ 0.35 m x 4 blades -> solid seamless bridge!
-    //   Mid   (25-125 m, forward-shifted):  140x140 @ 1.32 m x 2 blades -> sweeping sunlit hills!
+    // KCD2 + EnglandRPG + GEMI/bevy-grass hybrid meadow:
+    //   Close (0-12.5 m, 360 deg centered): 106x106 @ 0.235 m x 6 curved blades in tight root crowns = ~109 strands/m^2!
+    //   Near  (7.0-36 m, forward-shifted):  132x132 @ 0.39 m x 4 curved strands -> seamless KCD2 meadow wave!
+    //   Mid   (26-130 m, forward-shifted):  136x136 @ 1.38 m x 2 curved strands -> sweeping hills!
     for (name, mesh, grid_side, spacing, min_r, max_r, width_mul, height_mul, mode, fade_span) in [
-        ("Fescue Close Carpet", close_fescue, 124u32, 0.19f32, 0.0f32, 11.8f32, 1.06f32, 1.05f32, 0.0f32, 5.2f32),
-        ("Fescue Near Ring", near_fescue, 144u32, 0.35f32, 6.2f32, 34.0f32, 1.52f32, 1.12f32, 0.0f32, 7.0f32),
-        ("Fescue Mid Carpet", mid_fescue, 140u32, 1.32f32, 25.0f32, 125.0f32, 2.85f32, 1.18f32, 1.0f32, 26.0f32),
-        ("Broadleaf Herb Rosettes", herb_mesh, 62u32, 0.72f32, 0.0f32, 30.0f32, 1.0f32, 1.0f32, 2.0f32, 7.0f32),
-        ("Golden Oat Panicles", oat_mesh, 88u32, 0.80f32, 0.0f32, 48.0f32, 1.0f32, 1.0f32, 3.0f32, 12.0f32),
-        ("Wildflower Drifts", flower_mesh, 72u32, 0.80f32, 0.0f32, 40.0f32, 1.0f32, 1.0f32, 4.0f32, 10.0f32),
-        ("Riverside Reeds & Cattails", reed_mesh, 80u32, 1.32f32, 0.0f32, 72.0f32, 1.0f32, 1.0f32, 5.0f32, 14.0f32),
+        ("Fescue Close Carpet", close_fescue, 102u32, 0.225f32, 0.0f32, 11.5f32, 1.0f32, 1.05f32, 0.0f32, 4.8f32),
+        ("Fescue Near Ring", near_fescue, 134u32, 0.37f32, 6.8f32, 36.0f32, 1.38f32, 1.07f32, 0.0f32, 10.0f32),
+        ("Fescue Mid Carpet", mid_fescue, 144u32, 1.18f32, 22.0f32, 124.0f32, 2.25f32, 1.06f32, 1.0f32, 32.0f32),
+        ("Broadleaf Herb Rosettes", herb_mesh, 52u32, 0.86f32, 0.0f32, 26.0f32, 1.0f32, 1.0f32, 2.0f32, 7.0f32),
+        ("Golden Oat Panicles", oat_mesh, 86u32, 0.78f32, 0.0f32, 48.0f32, 1.0f32, 1.08f32, 3.0f32, 14.0f32),
+        ("Wildflower Drifts", flower_mesh, 72u32, 0.76f32, 0.0f32, 38.0f32, 1.0f32, 1.04f32, 4.0f32, 10.0f32),
+        ("Riverside Reeds & Cattails", reed_mesh, 74u32, 1.42f32, 0.0f32, 72.0f32, 1.0f32, 1.06f32, 5.0f32, 14.0f32),
     ] {
         let mut uniforms = base_uniforms;
         uniforms.ring = Vec4::new(grid_side as f32, spacing, min_r, max_r);

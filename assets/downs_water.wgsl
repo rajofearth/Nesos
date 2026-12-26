@@ -140,17 +140,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let swell_fade = 1.0 - smoothstep(0.18, 0.95, footprint);
     let rip_fade = 1.0 - smoothstep(0.035, 0.24, footprint);
 
-    let big = swell(turn * adv_a * vec2<f32>(0.42, 0.65)) * wa
-            + swell(turn * adv_b * vec2<f32>(0.42, 0.65)) * wb;
-    var slope = (transpose(turn) * big.yz) * 0.055 * swell_fade;
+    let big = swell(turn * adv_a * vec2<f32>(0.48, 0.72)) * wa
+            + swell(turn * adv_b * vec2<f32>(0.48, 0.72)) * wb;
+    var slope = (transpose(turn) * big.yz) * 0.072 * swell_fade;
 
     var rip_h = big.x;
     if rip_fade > 0.01 {
-        let rip = swell(adv_a * vec2<f32>(2.4, 3.1)) * wa
-                + swell(adv_b * vec2<f32>(2.4, 3.1)) * wb;
-        let stat = swell(turn * (p * 1.31 + vec2<f32>(7.7, 2.1)) * 2.1);
-        slope += (rip.yz * 0.062 + transpose(turn) * stat.yz * 0.032) * rip_fade;
-        rip_h = rip.x * 0.65 + stat.x * 0.35;
+        // Crisp multi-frequency wind chop + fine capillary wavelets (EnglandRPG pond realism!)
+        let rip = swell(adv_a * vec2<f32>(2.9, 3.8)) * wa
+                + swell(adv_b * vec2<f32>(2.9, 3.8)) * wb;
+        let chop = swell(turn * (adv_a * 5.8 + vec2<f32>(3.1, -4.7))) * wa
+                 + swell(turn * (adv_b * 5.8 + vec2<f32>(3.1, -4.7))) * wb;
+        let stat = swell(turn * (p * 1.45 + vec2<f32>(7.7, 2.1)) * 2.4);
+        slope += (rip.yz * 0.082 + transpose(turn) * chop.yz * 0.055 + transpose(turn) * stat.yz * 0.036) * rip_fade;
+        rip_h = rip.x * 0.50 + chop.x * 0.30 + stat.x * 0.20;
     }
 
     let N = normalize(vec3<f32>(slope.x, 1.0, slope.y));
@@ -163,45 +166,42 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dusk = (1.0 - smoothstep(0.08, 0.36, lighting.y)) * day;
 
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p / 520.0 - sky_state.xy, 0.0).r;
-    let csh = 1.0 - 0.48 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
-    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.46, 1.18), vec3<f32>(2.15, 0.92, 0.36), dusk), day);
+    let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
-    // Refracted real scanned river-pebble streambed + animated caustics + Beer-Lambert absorption!
+    // Refracted natural river-pebble streambed + subtle caustics + rich dark European pond/river absorption (EnglandRPG #2!)
     let refract_uv = p * 0.55 + slope * min(clean_depth, 1.2) * 0.85;
-    let bed_pebbles = textureSample(pebbles_tex, linear_sampler, refract_uv).rgb * vec3<f32>(0.76, 0.74, 0.70);
-    let caustic_wave = pow(clamp(1.0 - abs(rip_h - 0.52) * 4.2, 0.0, 1.0), 3.0) * rip_fade * (1.0 - smoothstep(0.4, 2.2, clean_depth));
-    let bed_lit = bed_pebbles * (vec3<f32>(0.24, 0.32, 0.38) * day + sun_col * csh * (0.62 + 0.85 * caustic_wave));
+    let bed_pebbles = textureSample(pebbles_tex, linear_sampler, refract_uv).rgb * vec3<f32>(0.54, 0.52, 0.46);
+    let caustic_wave = pow(clamp(1.0 - abs(rip_h - 0.52) * 4.2, 0.0, 1.0), 3.0) * rip_fade * (1.0 - smoothstep(0.35, 1.9, clean_depth));
+    let bed_lit = bed_pebbles * (vec3<f32>(0.18, 0.22, 0.20) * day + sun_col * csh * (0.52 + 0.65 * caustic_wave));
 
     let path_len = clean_depth / max(ndv, 0.22);
-    let transmittance = exp(-vec3<f32>(0.78, 0.34, 0.26) * path_len);
-    let deep_water = vec3<f32>(0.018, 0.075, 0.088) * (0.20 + 0.80 * day) * csh;
+    let transmittance = exp(-vec3<f32>(1.15, 0.72, 0.88) * path_len);
+    let deep_water = vec3<f32>(0.022, 0.036, 0.024) * (0.20 + 0.80 * day) * csh;
     let under_col = mix(deep_water, bed_lit, transmittance);
 
-    // Crisp sky + moving cloud reflection + sparkly sunlight ripple glints.
-    let refl_col = eval_sky(R, sun_dir, day, dusk);
+    // Crisp sky + cloud reflection darkened gently near grassy banks (fake bank-canopy occlusion like EnglandRPG pond!)
+    let bank_occ = 0.52 + 0.48 * smoothstep(0.15, 1.35, clean_depth);
+    let refl_col = eval_sky(R, sun_dir, day, dusk) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
     let alignment = max(dot(R, sun_dir), 0.0);
-    let glint = sun_col * (pow(alignment, 360.0) * 1.65 + pow(alignment, 28.0) * 0.14) * csh * day;
+    let glint = sun_col * (pow(alignment, 420.0) * 1.45 + pow(alignment, 36.0) * 0.12) * csh * day;
 
-    var color = mix(under_col, refl_col, clamp(fresnel * 0.92 + 0.06, 0.0, 0.96)) + glint;
+    var color = mix(under_col, refl_col, clamp(fresnel * 0.90, 0.0, 0.94)) + glint;
 
-    // Subtle frothy edge foam along shallow gravel shoreline.
-    let edge_foam = (1.0 - smoothstep(0.01, 0.16, clean_depth)) * smoothstep(0.32, 0.72, rip_h) * rip_fade;
-    color = mix(color, vec3<f32>(0.78, 0.82, 0.84) * (0.2 + 0.8 * day) * csh, edge_foam * 0.35);
+    // Subtle edge meniscus / pebble foam only on shallow ripple crests
+    let edge_foam = (1.0 - smoothstep(0.01, 0.14, clean_depth)) * smoothstep(0.38, 0.74, rip_h) * rip_fade;
+    color = mix(color, vec3<f32>(0.68, 0.70, 0.68) * (0.2 + 0.8 * day) * csh, edge_foam * 0.26);
 
-    // Soft shoreline alpha feather over the first 4 cm so water kisses wet pebbles cleanly.
-    let shore_alpha = smoothstep(0.0, 0.05, clean_depth);
-
-    // Exact atmospheric fog match.
-    let fog_day = vec3<f32>(0.52, 0.68, 0.85);
+    let fog_day = vec3<f32>(0.54, 0.67, 0.82);
     let fog_night = vec3<f32>(0.008, 0.018, 0.042);
     var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.88, 0.52, 0.30), dusk * 0.78);
+    fog_col = mix(fog_col, vec3<f32>(0.86, 0.54, 0.32), dusk * 0.76);
     let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.78, 0.46) * pow(sun_dot, 8.0) * (0.08 + 0.38 * dusk) * day;
+    fog_col += vec3<f32>(1.0, 0.80, 0.52) * pow(sun_dot, 8.0) * (0.06 + 0.34 * dusk) * day;
 
-    let fog_d = max(dist - 72.0, 0.0);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00135, 0.0032, 1.0 - day) * 1.12);
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.95));
+    let fog_d = max(dist - 78.0, 0.0);
+    let fog_t = 1.0 - exp(-fog_d * mix(0.00125, 0.0030, 1.0 - day) * 1.12);
+    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
 
     return vec4<f32>(color, 1.0);
 }

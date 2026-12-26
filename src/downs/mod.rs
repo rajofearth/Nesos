@@ -133,6 +133,8 @@ pub struct DownsTerrainMat {
     pub soil: Handle<Image>,
     #[texture(9)]
     pub litter: Handle<Image>,
+    #[texture(10)]
+    pub clump: Handle<Image>,
 }
 impl Material for DownsTerrainMat {
     fn vertex_shader() -> ShaderRef {
@@ -411,9 +413,9 @@ pub fn setup(
     let litter = load_repeating(&assets, "forest_leaves_03.png");
 
     let mut grading = ColorGrading::default();
-    grading.global.post_saturation = 1.12;
-    grading.midtones.contrast = 1.03;
-    grading.highlights.gain = 1.02;
+    grading.global.post_saturation = 0.98;
+    grading.midtones.contrast = 1.04;
+    grading.highlights.gain = 1.00;
 
     let initial_cam = if std::env::args().any(|a| a == "--river") {
         river_bank_view()
@@ -483,6 +485,7 @@ pub fn setup(
             wind: wind_field.texture.clone(),
             soil,
             litter,
+            clump: local_field.clump_tex.clone(),
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
