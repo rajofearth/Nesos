@@ -24,6 +24,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(9) var litter_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(10) var clump_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(11) var woods: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(12) var sky_radiance: texture_2d<f32>;
 
 fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -97,21 +98,27 @@ fn terrain_normal(p: vec2<f32>, eps: f32) -> vec3<f32> {
     return normalize(vec3<f32>(hl - hr, 2.0 * eps, hd - hu));
 }
 
+fn sky_irradiance(n: vec3<f32>, dusk: f32) -> vec3<f32> {
+    let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
+        + vec3<f32>(0.067170, 0.088842, 0.120590) * n.x
+        + vec3<f32>(0.211683, 0.262582, 0.372720) * n.y
+        + vec3<f32>(-0.059156, -0.080388, -0.113399) * n.z;
+    let dusk_ir = vec3<f32>(0.309567, 0.311636, 0.320766)
+        + vec3<f32>(0.064866, 0.052850, 0.036904) * n.x
+        + vec3<f32>(0.255104, 0.272551, 0.301435) * n.y
+        + vec3<f32>(-0.126480, -0.096465, -0.059008) * n.z;
+    return max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02));
+}
+
 fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32) -> vec3<f32> {
-    let up = max(dir.y, 0.0);
-    let optical = exp(-pow(up, 0.58) * 3.0);
-    let zenith = mix(vec3<f32>(0.008, 0.02, 0.055), vec3<f32>(0.10, 0.33, 0.78), day);
-    let horizon = mix(vec3<f32>(0.016, 0.034, 0.075), vec3<f32>(0.54, 0.67, 0.82), day);
-    var col = mix(zenith, horizon, optical);
-    col = mix(col, vec3<f32>(0.86, 0.48, 0.24), dusk * pow(1.0 - up, 2.0) * 0.78);
-    let dome_y = up + 0.14;
-    let cp = (view.world_position.xz + dir.xz * (157.0 / dome_y)) / 520.0 - sky_state.xy;
-    let c0 = textureSampleLevel(clouds_tex, linear_sampler, cp, 0.0).r;
-    let c1 = textureSampleLevel(clouds_tex, linear_sampler, cp * 3.07 + vec2<f32>(0.08, -0.135), 0.0).r;
-    let mask = smoothstep(0.95 - sky_state.z * 0.9, 1.07 - sky_state.z * 0.9, c0 + 0.28 * (c1 - 0.5))
-             * smoothstep(0.02, 0.16, up);
-    let clit = mix(vec3<f32>(0.04, 0.06, 0.11), mix(vec3<f32>(1.18, 1.16, 1.12), vec3<f32>(1.26, 0.78, 0.42), dusk), day);
-    return mix(col, clit, mask * 0.88);
+    let az = atan2(dir.z, dir.x);
+    let el = asin(clamp(dir.y, 0.0, 1.0));
+    let v_half = clamp((511.5 - el * 325.94932) / 1024.0, 0.001, 0.499);
+    let u_day = fract((az + 0.68) * 0.159154943 + 0.5949707);
+    let u_dusk = fract((az + 0.864) * 0.159154943 + 0.6130371);
+    let c_day = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_day, v_half), 0.0).rgb;
+    let c_dusk = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_dusk, v_half + 0.5), 0.0).rgb;
+    return mix(vec3<f32>(0.016, 0.034, 0.075), mix(c_day, c_dusk, dusk), day);
 }
 
 @vertex
@@ -258,11 +265,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let csh = 1.0 - 0.34 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
     let ndl = max(dot(N, sun_dir), 0.0);
-    let hemi_sky = mix(vec3<f32>(0.02, 0.04, 0.08), mix(vec3<f32>(0.42, 0.54, 0.72), vec3<f32>(0.76, 0.54, 0.50), dusk), day);
-    let hemi_gnd = mix(vec3<f32>(0.01, 0.015, 0.01), mix(vec3<f32>(0.15, 0.18, 0.07), vec3<f32>(0.24, 0.19, 0.08), dusk), day);
-    let ambient = mix(hemi_gnd, hemi_sky, N.y * 0.5 + 0.5) * mix(1.0, micro_tuft_ao, grass_zone);
+    let woods_s = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
+    let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), sky_irradiance(N, dusk), day)
+                * mix(1.0, micro_tuft_ao, grass_zone)
+                * mix(vec3<f32>(1.0), vec3<f32>(0.58, 0.68, 0.78), woods_s.b);
 
-    var color = albedo * (ambient + sun_col * csh * (1.0 - 0.78 * textureSampleLevel(woods,linear_sampler,fract(p.xz/1024.0),0.0).r) * tuft_shadow * ndl);
+    var color = albedo * (ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * tuft_shadow * ndl);
 
     if wet_total > 0.02 {
         let R = reflect(-V, N);
@@ -275,12 +283,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(color, sky_refl, fresnel * mix(0.28, 0.94, standing) * wet_total) + sun_col * spec * wet_total;
     }
 
-    let fog_day = vec3<f32>(0.54, 0.67, 0.82);
+    let fog_day = vec3<f32>(0.54, 0.61, 0.70);
     let fog_night = vec3<f32>(0.008, 0.018, 0.042);
     var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.86, 0.54, 0.32), dusk * 0.76);
+    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
     let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.80, 0.52) * pow(sun_dot, 8.0) * (0.06 + 0.34 * dusk) * day;
+    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day;
 
     let fog_d = max(dist - 78.0, 0.0);
     let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.025);

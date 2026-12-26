@@ -140,19 +140,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let csh = 1.0 - 0.38 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
 
     let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.85, 1.62, 1.30), vec3<f32>(2.15, 0.92, 0.36), dusk), day);
-    let ambient = mix(vec3<f32>(0.02, 0.03, 0.06), mix(vec3<f32>(0.19, 0.30, 0.50), vec3<f32>(0.36, 0.25, 0.33), dusk), day);
+    let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
+        + vec3<f32>(0.067170, 0.088842, 0.120590) * N.x
+        + vec3<f32>(0.211683, 0.262582, 0.372720) * N.y
+        + vec3<f32>(-0.059156, -0.080388, -0.113399) * N.z;
+    let dusk_ir = vec3<f32>(0.309567, 0.311636, 0.320766)
+        + vec3<f32>(0.064866, 0.052850, 0.036904) * N.x
+        + vec3<f32>(0.255104, 0.272551, 0.301435) * N.y
+        + vec3<f32>(-0.126480, -0.096465, -0.059008) * N.z;
+    let ambient = mix(vec3<f32>(0.02, 0.03, 0.06), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)) * 0.72, day);
     let ndl = max(dot(N, sun_dir), 0.0);
     var col = albedo * (ambient + sun_col * csh * ndl);
 
-    // Crisp 2-Component RDR2 / Death Stranding Aerial Perspective (tuned so alpine ridges & shadows read clearly!).
+    // Crisp 2-Component RDR2 / Death Stranding Aerial Perspective matched to baked HDRI horizon!
     let avg_y = max(0.5 * (view.world_position.y + p.y) - 10.0, 0.0);
     let mist_density = 0.00020 * exp(-avg_y * 0.0095);
     let mist_t = 1.0 - exp(-dist * mist_density);
     let rayleigh_ext = 1.0 - exp(-dist * vec3<f32>(0.00010, 0.00014, 0.00021));
 
     let sun_dot = max(dot(ray_dir, sun_dir), 0.0);
-    let cool_haze = mix(vec3<f32>(0.46, 0.62, 0.82), vec3<f32>(0.84, 0.50, 0.30), dusk * 0.78);
-    let warm_glow = mix(vec3<f32>(0.96, 0.86, 0.68), vec3<f32>(1.15, 0.68, 0.34), dusk);
+    let cool_haze = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
+    let warm_glow = mix(vec3<f32>(0.96, 0.86, 0.68), vec3<f32>(1.15, 0.72, 0.40), dusk);
     let haze_col = mix(cool_haze, warm_glow, pow(sun_dot, 6.0) * (0.35 + 0.45 * dusk));
 
     col = mix(col, haze_col, clamp(rayleigh_ext, vec3<f32>(0.0), vec3<f32>(0.94)));

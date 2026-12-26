@@ -63,6 +63,7 @@ fn main() {
                 ..default()
             },
             downs::grass::DownsGrassPlugin,
+            downs::understory::UnderstoryPlugin,
         ))
         .add_systems(
             Startup,

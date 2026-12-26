@@ -19,23 +19,43 @@ fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
 // Wet margin covers fully; upland eases from a layered home meadow to a floor
 // that keeps dry hills planted without a square spawn boundary or bank contour.
 fn cover_patch(x: f32, z: f32, dry: f32) -> f32 {
-    noise(x * 0.36, z * 0.36) * 0.42 + noise(x * 1.7, z * 1.7) * 0.26 + (0.48 - dry) * 0.14
+    noise(x * 0.28, z * 0.28) * 0.36 + noise(x * 1.15, z * 1.15) * 0.18 + (0.48 - dry) * 0.10
 }
 
 fn cover_weight(x: f32, z: f32, y: f32, patch: f32) -> f32 {
     let shore = 1. - smoothstep(0.12, 0.85, y);
     let home = 1. - smoothstep(16., 40., x.abs().max(z.abs()));
-    let upland = (0.92 - 0.15 * home + patch * 0.24).clamp(0.74, 0.98);
+    let upland = (0.93 - 0.14 * home + patch * 0.18).clamp(0.82, 0.98);
     upland + (1. - upland) * shore
 }
 
 fn blade_size(y: f32, t: f32, dry: f32, patch: f32) -> (f32, f32, f32) {
     let shore = 1. - smoothstep(0.12, 0.85, y);
-    let width = 0.006 + 0.003 * shore;
+    let width = 0.0075 + 0.002 * shore;
     let spread = 0.006 + 0.002 * shore;
-    let upland = 0.23 + t * 0.27 + dry * 0.10 + patch * 0.14;
+    let upland = 0.24 + t * 0.28 + dry * 0.09 + patch * 0.12;
     let bank = 0.47 + t * 0.52;
     (width, spread, upland * (1. - shore) + bank * shore)
+}
+
+fn bank_sedge_chance(y: f32) -> f32 {
+    if !(-0.65..0.18).contains(&y) {
+        return 0.;
+    }
+    0.33 * (1. - smoothstep(0.02, 0.18, y))
+}
+
+fn bank_grass_gate(y: f32) -> f32 {
+    smoothstep(-0.04, 0.14, y)
+}
+
+fn flower_chance(x: f32, z: f32, y: f32, patch: f32) -> f32 {
+    if y <= 0.42 {
+        return 0.;
+    }
+    let altitude = smoothstep(0.42, 0.72, y);
+    let cluster = smoothstep(0.16, 0.54, noise(x * 0.39 + 60., z * 0.39));
+    altitude * cluster * (0.14 + 0.09 * patch).max(0.)
 }
 
 #[derive(Default)]
@@ -135,40 +155,39 @@ pub fn update(
         let y = height(x, z);
         let dry = crate::world::dryness(x, z, y);
         let patch = cover_patch(x, z, dry);
-        if (-0.65..0.10).contains(&y) {
+        let sedge = bank_sedge_chance(y);
+        if sedge > 0. && noise(x * 1.1, z * 1.1) > 0.06 && r() < sedge {
             // Loose stands of dark ribbon weed and upright sedge, rooted in the bed.
-            if noise(x * 1.1, z * 1.1) > 0.06 && r() < 0.33 {
-                let emergent = y > -0.19;
-                let root = Vec3::new(x, y - 0.035, z);
-                for _ in 0..5 {
-                    let d = Vec2::from_angle(r() * 6.283185).extend(0.).xzy();
-                    let h = if emergent {
-                        0.46 + r() * 0.47
-                    } else {
-                        (-y) * r() * 0.87
-                    };
-                    ribbon(
-                        root + d * 0.09,
-                        d,
-                        0.009 + r() * 0.011,
-                        h,
-                        h * 0.24,
-                        Vec3::new(0.045, 0.102, 0.043),
-                        0.04,
-                        0.,
-                    );
-                }
+            let emergent = y > -0.19;
+            let root = Vec3::new(x, y - 0.035, z);
+            for _ in 0..5 {
+                let d = Vec2::from_angle(r() * 6.283185).extend(0.).xzy();
+                let h = if emergent {
+                    0.46 + r() * 0.47
+                } else {
+                    (-y) * r() * 0.87
+                };
+                ribbon(
+                    root + d * 0.09,
+                    d,
+                    0.009 + r() * 0.011,
+                    h,
+                    h * 0.24,
+                    Vec3::new(0.045, 0.102, 0.043),
+                    0.04,
+                    0.,
+                );
             }
             continue;
         }
-        if y < -0.045 || r() > cover_weight(x, z, y, patch) {
+        let weight = cover_weight(x, z, y, patch) * bank_grass_gate(y);
+        if weight <= 0. || r() > weight {
             continue;
         }
         let root = Vec3::new(x, y - 0.047, z);
         let tint = crate::world::grass_color(dry);
         let (width, spread, len) = blade_size(y, r(), dry, patch);
-        let flower =
-            y > 0.48 && noise(x * 0.39 + 60., z * 0.39) > 0.32 && r() < 0.14 + 0.09 * patch;
+        let flower = r() < flower_chance(x, z, y, patch);
         for _ in 0..6 {
             let d = Vec3::new(1., 0., 0.);
             let d = Quat::from_rotation_y(r() * 6.283185) * d;
@@ -352,5 +371,35 @@ mod tests {
         }
         assert!(n > 50);
         assert!(sum / n as f32 > 0.88);
+    }
+
+    #[test]
+    fn riverbank_sedge_and_grass_blend_smoothly() {
+        let mut prev_sedge = bank_sedge_chance(-0.2);
+        let mut prev_grass = bank_grass_gate(-0.2);
+        for i in 1..=50 {
+            let y = -0.2 + i as f32 * 0.01;
+            let sedge = bank_sedge_chance(y);
+            let grass = bank_grass_gate(y);
+            assert!((sedge - prev_sedge).abs() < 0.05, "sedge jump at y={y}");
+            assert!((grass - prev_grass).abs() < 0.12, "grass jump at y={y}");
+            prev_sedge = sedge;
+            prev_grass = grass;
+        }
+        assert!(bank_sedge_chance(0.0) > 0.3);
+        assert_eq!(bank_sedge_chance(0.2), 0.);
+        assert_eq!(bank_grass_gate(-0.05), 0.);
+        assert_eq!(bank_grass_gate(0.15), 1.);
+    }
+
+    #[test]
+    fn flower_chance_feathers_without_cliff() {
+        let mut prev = flower_chance(10., 10., 0.40, 0.2);
+        for i in 1..=40 {
+            let y = 0.40 + i as f32 * 0.01;
+            let f = flower_chance(10., 10., y, 0.2);
+            assert!((f - prev).abs() < 0.03, "flower jump at y={y}");
+            prev = f;
+        }
     }
 }

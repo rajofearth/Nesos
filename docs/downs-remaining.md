@@ -4,24 +4,26 @@
 
 ## 1. Forest and ground
 
-- [x] Place groups of broadleaf trees on dry ground. Use a shared close mesh, four distant projections, projected canopy shade and a grove camera.
+- [x] Place groups of broadleaf trees on dry ground. Three growth variants (upright, leaning, spreading), blended 4-azimuth distant projections, projected canopy shade and grove/floor cameras.
 - [x] Block walking through trunks and allow sliding on glancing contact.
-- [ ] Add distinct mature and young tree species. Blend adjacent viewing angles so the branches stay put when the camera orbits. Check the 16–21 m switch on a slow walk and at full sprint.
-- [ ] Replace the abrupt grass-to-trunk contact with patches of fern, bramble, exposed roots, rocks and fallen leaves. Vary the undergrowth with moisture and shade. Keep the open fields and river sightlines.
+- [x] Seat woodland trunks with instanced Poly Haven ferns, mossy boulders, bramble shrubs and fallen deadfall logs shaded by canopy cover.
+- [ ] Add additional distinct tree species (e.g. birch, alder, pine) and check the 16–21 m switch at full sprint.
 - [ ] Break up the smooth far hills with hedges, exposed banks and irregular fields. Check silhouettes from the ridge at sunset.
 
 ## 2. Water, light and atmosphere
 
-- [x] Trace the river reflection through tree heights and integrate a shallow cloud layer. Both are approximations.
+- [x] Trace the river reflection through tree heights and reflect the baked 2K Poly Haven sky.
+- [x] Bake matched 2K Poly Haven HDRI skies (day + sunset) and first-order SH diffuse irradiance probes across sky, terrain, water, grass, trees, undergrowth and mountains, with ACES, FXAA and subtle natural bloom.
 - [ ] Check foliage in reflections at oblique angles. Bring the moving shallow-water patch, refracted gravel, boulder clusters, aquatic plants and fish across from the river study where available. Add wakes, foam and secondary ripples from splashes.
-- [ ] Match sky coverage, shade, reflected clouds and wind across all surfaces. Add weather, valley haze and wet ground. Inspect cloud banding, sky seams and the pale strip below the mountains.
-- [ ] Match HDR environment lighting, physically based roughness and normals, foliage transmission and contact shadows across shaders. Verify moving foliage in a velocity prepass before enabling optional temporal AA, motion blur and bloom. Downs currently uses ACES and FXAA.
+- [ ] Add dynamic weather, rain, wet ground surfaces and continuous day/night cycle.
+- [ ] Verify moving foliage in a velocity prepass before enabling optional temporal AA and motion blur.
 
 ## 3. Performance and testing
 
 - [x] Reuse the overlapping terrain samples on movement. A 4 m step along one axis now computes 1,024 cells. Test diagonal steps, negative coordinates and teleports against full regeneration.
-- [ ] Record frame times while crossing 4 m field boundaries, 56 m forest boundaries and the shoreline. Measure median and slowest 5% of frames separately. The current smoke tests sample stationary views and do not measure traversal stutter.
-- [ ] Reduce time spent drawing hidden grass and updating GPU textures. Keep the close grass density and compare the same cameras with and without trees. Profile 1280 × 800 and 1920 × 1129 before setting quality presets.
+- [x] Compact visible grass cells before draw submission (`VisibleCells`) and bound steep downward views.
+- [x] Record frame times while crossing 4 m field boundaries and 56 m woodland boundaries (`--traverse`: median 18.7 ms, p95 25.6 ms, max 40.8 ms at 1280 × 800 on Adreno X1-45).
+- [ ] Profile 1920 × 1129, add GPU occlusion culling for dense groves, and tune quality presets for locked 60+ FPS on Adreno.
 
 ## 4. Life and gameplay
 

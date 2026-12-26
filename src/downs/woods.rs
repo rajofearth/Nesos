@@ -1,4 +1,4 @@
-//! Tree Small 02 (Poly Haven, CC0). The near mesh and far views share one root.
+//! Three Poly Haven CC0 trees. The near meshes and far views share a root and crown shape.
 use super::*;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -42,6 +42,7 @@ struct Tree {
     size: f32,
     angle: f32,
     breadth: f32,
+    kind: usize,
 }
 impl Tree {
     fn new(p: Vec2, size: f32, angle: f32, breadth: f32) -> Self {
@@ -50,7 +51,15 @@ impl Tree {
             size,
             angle,
             breadth,
+            kind: 0,
         }
+    }
+
+    fn species(mut self, kind: usize) -> Self {
+        self.kind = kind;
+        // The larger forked canopies need less horizontal scaling.
+        self.breadth *= [1., 0.91, 0.9][kind];
+        self
     }
 }
 
@@ -84,23 +93,37 @@ fn stands(origin: Vec2) -> Vec<Tree> {
                 continue;
             }
             let size = (1.15 + 1.75 * r(7.) + 0.65 * grove) * (1. - 0.26 * riparian);
-            trees.push(Tree::new(
-                p,
-                size,
-                r(8.) * std::f32::consts::TAU,
-                0.9 + 0.62 * r(9.),
-            ));
+            // Keep broad low trees in pockets along the river and more
+            // upright specimens in exposed stands, with some local mixing.
+            let choice = r(15.) + 0.23 * bank_group + 0.18 * riparian;
+            let kind = if choice < 0.43 {
+                0
+            } else if choice < 0.84 {
+                1
+            } else {
+                2
+            };
+            trees.push(
+                Tree::new(p, size, r(8.) * std::f32::consts::TAU, 0.9 + 0.62 * r(9.)).species(kind),
+            );
             // Lower, younger trees at the woodland margin hide the repeated bare trunks.
             if r(10.) < 0.57 && p.distance_squared(Vec2::new(-58., 42.)) > 62. * 62. {
                 let q = p + Vec2::from_angle(r(11.) * 6.283185) * 3.5;
                 let y = terrain_height(q);
                 if y > 0.4 && puddle_depth(q, y) <= 0. {
-                    trees.push(Tree::new(
-                        q,
-                        size * (0.24 + 0.38 * r(12.)),
-                        r(13.) * 5.,
-                        1.4 + 0.4 * r(14.),
-                    ));
+                    trees.push(
+                        Tree::new(
+                            q,
+                            size * (0.24 + 0.38 * r(12.)),
+                            r(13.) * 5.,
+                            1.4 + 0.4 * r(14.),
+                        )
+                        .species(if r(16.) > 0.65 {
+                            (kind + 1) % 3
+                        } else {
+                            kind
+                        }),
+                    );
                 }
             }
         }
@@ -122,7 +145,9 @@ fn stands(origin: Vec2) -> Vec<Tree> {
     {
         let p = Vec2::new(x, z);
         if p.distance(origin) < 490. {
-            trees.push(Tree::new(p, s, i as f32 * 2.4, 1.18));
+            trees.push(
+                Tree::new(p, s, i as f32 * 2.4, 1.18).species([0, 1, 2, 1, 0, 2, 1, 2, 0][i]),
+            );
         }
     }
     trees
@@ -138,21 +163,30 @@ fn mesh(pos: Vec<[f32; 3]>, colors: Vec<[f32; 4]>, uv: Vec<[f32; 2]>) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
 }
-fn branch_mesh() -> Mesh {
+fn branch_mesh((kind, bytes): (usize, &[u8])) -> Mesh {
     let mut pos = vec![];
     let mut colors = vec![];
-    for v in include_bytes!("../../assets/copse.mesh").chunks_exact(16) {
+    let mut normals = Vec::with_capacity(bytes.len() / 16);
+    for v in bytes.chunks_exact(16) {
         let [x, y, z] =
             std::array::from_fn(|i| f32::from_le_bytes(v[4 * i..4 * i + 4].try_into().unwrap()));
-        pos.push([x, y, z - 0.18 * y]);
-        colors.push([v[12] as f32 / 255., v[13] as f32 / 255., 0., 1.]);
+        pos.push([x, y, z]);
+        normals.push(std::array::from_fn::<_, 3, _>(|i| {
+            (v[12 + i] as f32 - 128.) / 127.
+        }));
+        colors.push([
+            v[15] as f32 / 255.,
+            if v[15] == 0 { 0. } else { 1. },
+            0.,
+            kind as f32 + 1.,
+        ]);
     }
     let uv = [[0., 0.], [1., 1.], [1., -1.]]
         .into_iter()
         .cycle()
         .take(pos.len())
         .collect();
-    mesh(pos, colors, uv)
+    mesh(pos, colors, uv).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
 }
 
 fn distant(trees: &[Tree]) -> Mesh {
@@ -163,7 +197,7 @@ fn distant(trees: &[Tree]) -> Mesh {
         // Positions carry roots. Billboard expansion happens after CPU frustum culling.
         for [u, v] in [[0., 0.], [1., 0.], [1., 1.], [0., 0.], [1., 1.], [0., 1.]] {
             pos.push(t.base.to_array());
-            colors.push([t.size, t.angle, t.breadth, 0.]);
+            colors.push([t.size, t.angle, t.breadth, -(t.kind as f32)]);
             uv.push([u, v]);
         }
     }
@@ -172,7 +206,7 @@ fn distant(trees: &[Tree]) -> Mesh {
 
 #[derive(Resource)]
 pub struct Woods {
-    close: Handle<Mesh>,
+    close: [Handle<Mesh>; 3],
     mat: Handle<Canopy>,
     distant: Option<Entity>,
     origin: Vec2,
@@ -199,8 +233,8 @@ pub fn init(
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        &[0, 0],
-        TextureFormat::Rg8Unorm,
+        &[0, 0, 0, 0],
+        TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     ));
     for (_, m) in terrain.iter_mut() {
@@ -221,7 +255,18 @@ pub fn init(
         bark: load_repeating(&assets, "bark_brown_02.png"),
     });
     c.insert_resource(Woods {
-        close: meshes.add(branch_mesh()),
+        close: [
+            (0, include_bytes!("../../assets/copse.mesh").as_slice()),
+            (
+                1,
+                include_bytes!("../../assets/copse_spreading.mesh").as_slice(),
+            ),
+            (
+                2,
+                include_bytes!("../../assets/copse_leaning.mesh").as_slice(),
+            ),
+        ]
+        .map(|tree| meshes.add(branch_mesh(tree))),
         mat,
         distant: None,
         origin: Vec2::splat(f32::INFINITY),
@@ -232,11 +277,11 @@ pub fn init(
     });
 }
 
-// A metre per texel. R stores projected shade, G stores canopy height for bank reflections.
+// A metre per texel, RGBA stores projected shade, canopy height, cover and zero.
 fn canopy_map(trees: &[Tree], data: &mut [u8], golden: bool) {
     data.fill(0);
     for t in trees {
-        let radius = 1.54 * t.size * t.breadth;
+        let radius = [1.54, 1.86, 1.74][t.kind] * t.size * t.breadth;
         let shift = if golden {
             Vec2::new(-6., 7.)
         } else {
@@ -246,18 +291,29 @@ fn canopy_map(trees: &[Tree], data: &mut [u8], golden: bool) {
             .into_iter()
             .enumerate()
         {
-            let r = radius.ceil() as i32 + 1;
+            let r = (radius * 1.22).ceil() as i32;
             for z in -r..=r {
                 for x in -r..=r {
                     let p = centre.floor().as_ivec2() + IVec2::new(x, z);
-                    let d = (p.as_vec2() + 0.5).distance(centre) / radius;
-                    let i = ((p.y.rem_euclid(1024) * 1024 + p.x.rem_euclid(1024)) * 2) as usize + k;
-                    let amount = if k == 0 {
-                        1. - smoothstep(0.32, 1.18, d)
+                    let q = p.as_vec2() + 0.5;
+                    let d = q.distance_squared(centre) / (radius * radius);
+                    if d > 1.48 {
+                        continue;
+                    }
+                    let i = ((p.y.rem_euclid(1024) * 1024 + p.x.rem_euclid(1024)) * 4) as usize;
+                    let d = d.sqrt();
+                    let edge = hash21(q + Vec2::splat(t.angle)) - 0.5;
+                    if k == 0 {
+                        // Broken edges and gaps at branch tips let shafts reach the ground.
+                        let pattern =
+                            (1. - smoothstep(0.28, 1.12, d + edge * 0.27)) * (0.78 + edge * 0.41);
+                        data[i] = data[i].max((pattern * 255.) as u8);
                     } else {
-                        (t.size * 4.5 / 20.).min(1.) * (1. - smoothstep(0.38, 1.1, d))
-                    };
-                    data[i] = data[i].max((amount * 255.) as u8);
+                        let cover = 1. - smoothstep(0.18, 1.1, d + edge * 0.17);
+                        let height = (t.size * 4.5 / 20.).min(1.) * (1. - smoothstep(0.38, 1.1, d));
+                        data[i + 1] = data[i + 1].max((height * 255.) as u8);
+                        data[i + 2] = data[i + 2].max((cover * 255.) as u8);
+                    }
                 }
             }
         }
@@ -311,7 +367,7 @@ pub fn update(
         if dist < 22. * 22. {
             w.near.entry(i).or_insert_with(|| {
                 c.spawn((
-                    Mesh3d(w.close.clone()),
+                    Mesh3d(w.close[t.kind].clone()),
                     MeshMaterial3d(w.mat.clone()),
                     NotShadowCaster,
                     Transform::from_translation(t.base)
@@ -346,6 +402,10 @@ fn slide(mut p: Vec2, motion: Vec2, trees: impl Iterator<Item = Tree> + Clone) -
 }
 
 impl Woods {
+    pub(super) fn planting(&self) -> impl Iterator<Item = (Vec3, f32, f32)> + '_ {
+        self.trees.iter().map(|t| (t.base, t.size, t.breadth))
+    }
+
     pub fn walk(&self, p: Vec2, motion: Vec2) -> Vec2 {
         slide(p, motion, self.near.keys().map(|&i| self.trees[i]))
     }
@@ -363,16 +423,15 @@ fn sprint_stops_at_trunk_and_glancing_steps_slide() {
 #[test]
 fn shadow_and_reflection_move_independently() {
     let t = Tree::new(Vec2::new(-2., 1.), 2., 0., 1.);
-    let mut map = vec![0; 1024 * 1024 * 2];
+    let mut map = vec![0; 1024 * 1024 * 4];
     canopy_map(&[t], &mut map, false);
     let noon = map.clone();
     canopy_map(&[t], &mut map, true);
-    assert!(map.chunks_exact(2).any(|v| v[1] > 0));
+    assert!(map.chunks_exact(4).any(|v| v[1] > 0 && v[2] > 0));
     assert!(
-        noon.iter()
-            .skip(1)
-            .step_by(2)
-            .eq(map.iter().skip(1).step_by(2))
+        noon.chunks_exact(4)
+            .zip(map.chunks_exact(4))
+            .all(|(a, b)| a[1..] == b[1..] && b[3] == 0)
     );
     assert!(noon != map);
 }
@@ -381,6 +440,7 @@ fn world_locked_stands() {
     let a = stands(Vec2::ZERO);
     let b = stands(Vec2::new(56., 0.));
     assert!(a.len() > 200);
+    assert!((0..3).all(|kind| a.iter().any(|t| t.kind == kind)));
     for t in a.iter().filter(|t| t.base.length() < 155.) {
         assert!(b.contains(t));
         assert!(terrain_height(t.base.xz()) > 0.);

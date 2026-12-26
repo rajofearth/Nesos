@@ -46,14 +46,23 @@ fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
 // leaves no bare rim where the permanent meadow meets the streamed hills.
 fn meadow_density(x: f32, z: f32) -> f32 {
     let d = x.abs().max(z.abs()) + noise(x * 0.18, z * 0.18) * 2.6;
-    let edge = ((d - 9.) / 16.).clamp(0., 1.);
+    let edge = ((d - 11.) / 15.5).clamp(0., 1.);
     let e = edge * edge * (3. - 2. * edge);
-    (1.0 - e * (0.32 - 0.08 * noise(x * 0.35, z * 0.35))).max(0.68)
+    (1.0 - e * (0.26 - 0.06 * noise(x * 0.35, z * 0.35))).max(0.74)
 }
 
 fn meadow_stems(y: f32, patch: f32, dry: f32) -> f32 {
-    let stems = (0.78 + patch * 0.30 + (0.45 - dry) * 0.08).clamp(0.68, 0.94);
-    stems * (0.24 + 0.76 * smoothstep(0.05, 0.30, y))
+    let stems = (0.80 + patch * 0.26 + (0.45 - dry) * 0.08).clamp(0.72, 0.95);
+    stems * (0.42 + 0.58 * smoothstep(0.04, 0.28, y))
+}
+
+fn seed_head_chance(x: f32, z: f32, y: f32, patch: f32) -> f32 {
+    if y <= 0.30 {
+        return 0.;
+    }
+    let altitude = smoothstep(0.30, 0.52, y);
+    let cluster = smoothstep(0.18, 0.54, noise(x * 0.31 + 21., z * 0.31));
+    altitude * cluster * (0.095 + 0.06 * patch).max(0.)
 }
 
 pub fn plant(
@@ -93,9 +102,15 @@ pub fn plant(
         let mut uv = vec![];
         let mut count = 0;
         let mut distant = Vec::new();
-        for _ in 0..1800 {
-            let x = ((tile % 10) as f32 + rand()) * span - crate::stream::SIZE;
-            let z = ((tile / 10) as f32 + rand()) * span - crate::stream::SIZE;
+        const GRID: usize = 42;
+        let step = span / GRID as f32;
+        let tile_x = (tile % 10) as f32 * span - crate::stream::SIZE;
+        let tile_z = (tile / 10) as f32 * span - crate::stream::SIZE;
+        for cell in 0..GRID * GRID {
+            let gx = (cell % GRID) as f32;
+            let gz = (cell / GRID) as f32;
+            let x = tile_x + (gx + 0.075 + rand() * 0.85) * step;
+            let z = tile_z + (gz + 0.075 + rand() * 0.85) * step;
             let y = height(x, z);
             if y < 0.045 || rand() > meadow_density(x, z) {
                 continue;
@@ -113,10 +128,7 @@ pub fn plant(
                 let dir = Vec3::new(angle.sin(), 0., angle.cos());
                 let side = Vec3::new(dir.z, 0., -dir.x);
                 let root = Vec3::new(x, y - 0.025, z) + dir * rand() * 0.08;
-                let seed_head = blade == 0
-                    && y > 0.32
-                    && noise(x * 0.31 + 21., z * 0.31) > 0.34
-                    && rand() < 0.095 + 0.06 * patch;
+                let seed_head = blade == 0 && rand() < seed_head_chance(x, z, y, patch);
                 let length = if seed_head {
                     h * 1.58
                 } else {
@@ -308,5 +320,17 @@ mod tests {
         }
         assert!(n > 50);
         assert!(sum / n as f32 > 0.69);
+    }
+
+    #[test]
+    fn seed_heads_feather_smoothly() {
+        let mut prev = seed_head_chance(4., 5., 0.28, 0.2);
+        for i in 1..=30 {
+            let y = 0.28 + i as f32 * 0.01;
+            let s = seed_head_chance(4., 5., y, 0.2);
+            assert!((s - prev).abs() < 0.025, "seed head jump at y={y}");
+            prev = s;
+        }
+        assert_eq!(seed_head_chance(4., 5., 0.28, 0.2), 0.);
     }
 }
