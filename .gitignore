@@ -2,3 +2,10 @@
 *.log
 /logs
 /capture.png
+/grove.png
+/world-*.txt
+
+/settings-v1.txt
+/pause.png
+/src/firstone/
+/src/hiker.glb

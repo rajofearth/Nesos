@@ -1,34 +1,55 @@
-# Nēsos
+# Nēsos 0.4.0 · Crossing
 
-A first-person exploration and building game for Windows ARM64. [Νῆσος](https://atlas.perseus.tufts.edu/dictionaries/entry/urn%3Acite2%3Ascaife-viewer%3Adictionaries.v1%3Alsj-n70768/) means island in ancient Greek.
+[Windows x64](https://github.com/rajofearth/Nesos/releases/download/v0.4.0/Nesos-0.4.0-x64.exe) · [Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.4.0/Nesos-0.4.0-ARM64.exe) · [Release notes and test route](docs/releases/v0.4.0.md)
 
-The first experiment is a 500 × 500 m coastal forest. Walk inland from the wreckage and follow the water. The full game should make you want to live here long before you feel safe here.
+Use x64 on Intel and AMD Windows PCs, including those with NVIDIA GPUs. Use ARM64 on Snapdragon. Both require Vulkan. Each standalone executable extracts the same assets to %LOCALAPPDATA%/Nesos/0.4.0.
 
-## Run on Windows
+WASD walks, Shift sprints and the mouse looks around. Esc opens Settings through the pause menu. F1 cycles the HUD, F2 visits the grove, F3 returns home, F11 toggles fullscreen, F4 cycles display modes and F5 visits the bend. The game captures its own window automatically and writes a ZIP to %LOCALAPPDATA%/Nesos/logs when you quit normally.
 
-Install Rust, Visual Studio C++ ARM64 build tools and the Windows SDK. From the repository root in PowerShell run
+[Rendering notes and voxel experiment](docs/rendering-study.md)
+
+## Current view
+
+The development build starts in first person. Press F to toggle the flashlight. A reminder appears for seven seconds at dusk. Press V to switch views and C to cycle through three animated [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) hikers. The camera pulls forward near trees and terrain. The [MIT notice](docs/Rocketbox-LICENSE.md) ships with the portable build. The published 0.4.0 binaries still use first person only.
+
+## Build and test
+
+The published binaries use the firstone feature. For matching builds, follow the [local art import steps](docs/rendering-study.md#building-with-firstone). For the procedural fallback, use the command below.
+
+Run cargo build --locked --release --features portable --target x86_64-pc-windows-msvc or use aarch64-pc-windows-msvc for ARM64. The portable executable accepts --smoke with --wild, --slope, --menu, --reach or --roam. Add --noon, --sunset or --ultra for comparisons.
+
+[Forest profiling](docs/forest-study.md) · [Firstone study](docs/upper-reach.md)
+
+## Earlier builds
+
+
+[Download Wildwater for Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.2.0-wildwater/Nesos-Wildwater-ARM64.exe) · [Original bounded meadow](https://github.com/rajofearth/Nesos/releases/tag/v0.1.0-meadow)
+
+The single unsigned executable needs Vulkan. It extracts its assets to %LOCALAPPDATA%\Nesos\0.2.0. Logs and the visited tile journal live under %LOCALAPPDATA%\Nesos. Smoke tests leave the journal untouched.
+
+![River meadow in the exploration build](docs/wildwater.png)
+
+WASD walks, Shift sprints and the mouse looks around. F1 cycles FPS, full diagnostics and hidden. F2 takes you to the grove and F3 returns to the river. F4 toggles the requested window size between 1280 × 800 and 1920 × 1200. Windows may constrain the larger window. F5 visits the upper river. Quit from the pause menu.
+
+## Exploring
+
+Walk west past the original grove or follow the water south. The central meadow remains resident. Around it, 28.8 m tiles load nearest first. The game keeps a 7 × 7 neighborhood with up to two background generation tasks and admits one finished tile per frame. The HUD shows loaded outer tiles, explored tiles and pending workers. The tree count covers loaded trunks, including ones hidden behind other trees.
+
+The fixed landscape function and seed 710239 reproduce terrain and pines on return. The journal saves which tiles were entered, including across launches. Each launch starts at the river. This version does not save player position or terrain edits. Outer terrain is simpler than the hand-dressed meadow. The streaming radius, floating point precision and generation speed limit extreme travel.
+
+## Build and check
+
+Use Rust with the Windows ARM64 target and Visual Studio ARM64 C++ tools.
 
 ~~~powershell
-rustup target add aarch64-pc-windows-msvc
-$env:WGPU_BACKEND = "vulkan"
-cargo run --locked --target aarch64-pc-windows-msvc --release
+cargo test --locked --target aarch64-pc-windows-msvc
+cargo build --locked --release --features portable --target aarch64-pc-windows-msvc
 ~~~
 
-For a quicker development build run `.\play.ps1`, or `.\play.ps1 -Smoke` for an unattended launch check. Use WASD to walk, either Shift to sprint, the mouse to look and Esc to quit. Add `-- --smoke` to capture the opening view and exit automatically. Keep assets beside the working project when running through Cargo. Logs stay local.
+Run the executable with --smoke for a stationary capture, --smoke --reach for the outer river, --smoke --native for the larger window, or --smoke --roam for a 145 m outbound and return test. The --profile mode temporarily disables effects and is unsuitable for quoting gameplay FPS.
 
-## Field notes
+[References](docs/visual-studies.md) · [Asset sources](docs/resources.md) · [Opening](docs/opening.md)
 
-- [Opening](docs/opening.md)
-- [World, art direction and the original reference images](docs/world.md)
-- [Rendering plan, hardware budget and measurement](docs/engineering.md)
-- [Tools and research links](docs/resources.md)
+![Streamed outer hills](docs/outer-forest.png)
 
-This is an early procedural prototype. Building, people, wildlife, the mimic, weather, a full day cycle and the arrival sequence are future milestones. No survival stats are decided. The images below are targets supplied by the creator.
-
-![Target forest at sunrise](docs/references/valley.png)
-
-## Prototype capture
-
-![Native ARM64 debug capture](docs/shoreline-prototype.png)
-
-This is the rendered shoreline, separate from the reference above. The stationary Vulkan debug run measured about 6 FPS at 1920 × 1200 on the X1-45 with 1,458 trees generated. No sustained release benchmark yet. Run .\verify.ps1 for terrain tests and an automated capture.
+On the Snapdragon X Plus X1P-42-100 with Adreno X1-45 the stationary river view measured a median 31 FPS at 1920 × 1129 and 49 FPS at 1280 × 800. These were short release runs using the one-second HUD samples after the first eight samples. The automated route reached x = -152 and returned to x = -7. The 60 FPS goal remains open.

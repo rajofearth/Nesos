@@ -7,34 +7,24 @@ use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
-const WORLD_MIN: f32 = -250.0;
-const WORLD_SIZE: f32 = 500.0;
+const WORLD_MIN: f32 = -30.0;
+const WORLD_SIZE: f32 = 60.0;
 const CHUNK_COUNT: usize = 6;
 const CHUNK_SIZE: f32 = WORLD_SIZE / CHUNK_COUNT as f32;
-const MIN_GROUND: f32 = 0.86;
-
-const VIEWPOINT_X: f32 = 0.0;
-const VIEWPOINT_Z: f32 = 220.0;
-
 const MAT_BARK: usize = 0;
+#[cfg(not(feature = "firstone"))]
 const MAT_NEEDLES_DEEP: usize = 1;
+#[cfg(not(feature = "firstone"))]
 const MAT_NEEDLES_MID: usize = 2;
+#[cfg(not(feature = "firstone"))]
 const MAT_NEEDLES_SUN: usize = 3;
-const MAT_GRASS: usize = 4;
-const MAT_GRASS_DRY: usize = 5;
-const MAT_ROCK: usize = 6;
-const MAT_MOSS: usize = 7;
-const MAT_COUNT: usize = 8;
+const MAT_COUNT: usize = 4;
 
 const MAT_NAMES: [&str; MAT_COUNT] = [
     "Forest bark",
     "Forest needles deep",
     "Forest needles mid",
     "Forest needles sun",
-    "Forest grass",
-    "Forest grass dry",
-    "Forest rock",
-    "Forest moss",
 ];
 
 pub fn spawn(
@@ -42,6 +32,9 @@ pub fn spawn(
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
+    wind: &mut Assets<crate::meadow::Grass>,
+    weather: &crate::weather::Weather,
+    lighting: &crate::rendering::Lighting,
 ) -> usize {
     let mat_handles = build_materials(mats);
     for i in 1..=3 {
@@ -52,23 +45,71 @@ pub fn spawn(
             0.83 + i as f32 * 0.05,
         );
         mat.base_color_texture = Some(assets.load("bough.png"));
-        mat.alpha_mode = AlphaMode::Mask(0.35);
+        #[cfg(feature = "firstone")]
+        {
+            mat.base_color_texture = Some(assets.load(
+                [
+                    "embedded://nesos/firstone/A.png",
+                    "embedded://nesos/firstone/B.png",
+                    "embedded://nesos/firstone/D.png",
+                ][i - 1],
+            ));
+            mat.base_color = Color::srgb(0.65, 0.65, 0.66);
+        }
+        mat.alpha_mode = AlphaMode::Mask(0.44);
         mat.cull_mode = None;
         mat.double_sided = true;
         mat.reflectance = 0.04;
         mat.perceptual_roughness = 1.;
     }
     let bark = mats.get_mut(&mat_handles[0]).unwrap();
-    bark.base_color = Color::srgb(0.76, 0.76, 0.76);
+    bark.base_color = Color::srgb(0.84, 0.80, 0.74);
+    lighting.bark.apply(bark);
+    bark.reflectance = 0.05;
+    bark.perceptual_roughness = 0.94;
     bark.base_color_texture = Some(crate::world::texture(assets, "bark_brown_02.png"));
     let mut batch = Batch::new();
 
     let tree_spots = plant_trees(&mut batch);
-    scatter_grass(&mut batch);
-    scatter_meadow_grass(&mut batch);
-    scatter_rocks(&mut batch, &tree_spots);
-
-    flush(commands, meshes, &mat_handles, batch);
+    let foliage = mat_handles
+        .iter()
+        .map(|h| {
+            wind.add(crate::meadow::Grass {
+                base: mats.get(h).unwrap().clone(),
+                extension: crate::meadow::Wind {
+                    clouds: weather.map.clone(),
+                    sky_state: Vec4::ZERO,
+                    contact: Vec4::ZERO,
+                    weather: Vec4::ZERO,
+                    strength: -1.,
+                    trail: [Vec4::ZERO; 4],
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut variants = foliage.clone();
+    if cfg!(feature = "firstone") {
+        let mut far = mats.get(&mat_handles[1]).unwrap().clone();
+        far.base_color_texture = Some(assets.load("embedded://nesos/firstone/distant.png"));
+        far.base_color = Color::srgb(0.49, 0.46, 0.52);
+        far.alpha_mode = AlphaMode::Mask(0.32);
+        variants.push(wind.add(crate::meadow::Grass {
+            base: far,
+            extension: crate::meadow::Wind {
+                clouds: weather.map.clone(),
+                sky_state: Vec4::ZERO,
+                contact: Vec4::ZERO,
+                weather: Vec4::ZERO,
+                strength: -1.,
+                trail: [Vec4::ZERO; 4],
+            },
+        }));
+    }
+    if !cfg!(feature = "firstone") {
+        variants.push(foliage[MAT_COUNT / 2].clone());
+    }
+    commands.insert_resource(crate::stream::Pines(variants));
+    flush(commands, meshes, &foliage, batch);
     let count = tree_spots.len();
     commands.insert_resource(crate::Trunks(tree_spots));
     count
@@ -88,10 +129,6 @@ fn build_materials(mats: &mut Assets<StandardMaterial>) -> Vec<Handle<StandardMa
         mats.add(make(Color::srgb(0.055, 0.17, 0.095), 0.90, 0.28)),
         mats.add(make(Color::srgb(0.095, 0.29, 0.125), 0.86, 0.30)),
         mats.add(make(Color::srgb(0.24, 0.43, 0.155), 0.82, 0.32)),
-        mats.add(make(Color::srgb(0.21, 0.41, 0.12), 0.90, 0.25)),
-        mats.add(make(Color::srgb(0.46, 0.43, 0.21), 0.92, 0.25)),
-        mats.add(make(Color::srgb(0.37, 0.38, 0.40), 0.90, 0.34)),
-        mats.add(make(Color::srgb(0.26, 0.37, 0.16), 0.95, 0.22)),
     ]
 }
 
@@ -132,6 +169,8 @@ impl Batch {
 struct MeshBuilder {
     ox: f32,
     oz: f32,
+    wind: Vec<[f32; 4]>,
+    uv: Vec<[f32; 2]>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     indices: Vec<u32>,
@@ -142,6 +181,8 @@ impl MeshBuilder {
         Self {
             ox,
             oz,
+            wind: vec![],
+            uv: Vec::new(),
             positions: Vec::new(),
             normals: Vec::new(),
             indices: Vec::new(),
@@ -156,6 +197,7 @@ impl MeshBuilder {
     }
 
     #[inline]
+    #[cfg(not(feature = "firstone"))]
     fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, n: Vec3) {
         self.push(a, n);
         self.push(b, n);
@@ -163,49 +205,54 @@ impl MeshBuilder {
     }
 
     #[inline]
+    #[cfg(not(feature = "firstone"))]
     fn tri_outward(&mut self, a: Vec3, b: Vec3, c: Vec3, interior: Vec3) -> Option<Vec3> {
         let (a, b, c, n) = orient_outward(a, b, c, interior)?;
         self.tri(a, b, c, n);
         Some(n)
     }
 
-    /// Two-sided triangle with custom normals; `facing` picks the front winding.
-    fn tri_double(&mut self, a: Vec3, b: Vec3, c: Vec3, normal: Vec3, facing: Vec3) {
-        let geo = (b - a).cross(c - a);
-        if geo.dot(facing) >= 0.0 {
-            self.tri(a, b, c, normal);
-            self.tri(a, c, b, normal);
-        } else {
-            self.tri(a, c, b, normal);
-            self.tri(a, b, c, normal);
-        }
-    }
-
     fn into_mesh(self, mat: usize) -> Mesh {
-        let uvs: Vec<[f32; 2]> = self
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                if (1..=3).contains(&mat) {
-                    [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]][i % 6]
-                } else {
-                    [(p[0] + p[2]) * 0.58, p[1] * 0.31]
-                }
-            })
-            .collect();
-        Mesh::new(
+        let uvs: Vec<[f32; 2]> = if !self.uv.is_empty() {
+            self.uv
+        } else {
+            self.positions
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if (1..=3).contains(&mat) {
+                        [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]][i % 6]
+                    } else {
+                        [(p[0] + p[2]) * 0.58, p[1] * 0.31]
+                    }
+                })
+                .collect()
+        };
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_COLOR,
+            if self.wind.is_empty() {
+                vec![[1.0f32; 4]; self.positions.len()]
+            } else {
+                self.wind
+            },
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_indices(Indices::U32(self.indices));
+        if mat == MAT_BARK {
+            let _ = mesh.generate_tangents();
+        }
+        mesh
     }
 }
 
 #[inline]
+#[cfg(not(feature = "firstone"))]
 fn orient_outward(a: Vec3, b: Vec3, c: Vec3, interior: Vec3) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
     let n = (b - a).cross(c - a);
     let len = n.length();
@@ -224,7 +271,7 @@ fn orient_outward(a: Vec3, b: Vec3, c: Vec3, interior: Vec3) -> Option<(Vec3, Ve
 fn flush(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    mat_handles: &[Handle<StandardMaterial>],
+    mat_handles: &[Handle<crate::meadow::Grass>],
     batch: Batch,
 ) {
     for (idx, slot) in batch.builders.into_iter().enumerate() {
@@ -236,13 +283,26 @@ fn flush(
         let chunk = idx / MAT_COUNT;
         let ox = WORLD_MIN + (chunk % CHUNK_COUNT) as f32 * CHUNK_SIZE;
         let oz = WORLD_MIN + (chunk / CHUNK_COUNT) as f32 * CHUNK_SIZE;
-        let mesh = meshes.add(builder.into_mesh(mat));
-        commands.spawn((
+        let raw = builder.into_mesh(mat);
+        if mat != MAT_BARK {
+            crown(
+                commands,
+                &raw,
+                meshes,
+                Vec3::new(ox, 0., oz),
+                &mat_handles[0],
+            );
+        }
+        let mesh = meshes.add(raw);
+        let mut entity = commands.spawn((
             Name::new(MAT_NAMES[mat]),
             Mesh3d(mesh),
             MeshMaterial3d(mat_handles[mat].clone()),
             Transform::from_xyz(ox, 0.0, oz),
         ));
+        if mat != MAT_BARK {
+            entity.insert(bevy::light::NotShadowCaster);
+        }
     }
 }
 
@@ -275,145 +335,40 @@ impl Rng {
     }
 }
 
-fn hash2(ix: i32, iz: i32, seed: u32) -> f32 {
-    let mut h = (ix as u32).wrapping_mul(0x27d4_eb2d)
-        ^ (iz as u32).wrapping_mul(0x1656_67b1)
-        ^ seed.wrapping_mul(0x9e37_79b9);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x2c1b_3c6d);
-    h ^= h >> 12;
-    h = h.wrapping_mul(0x297a_2d39);
-    h ^= h >> 15;
-    (h & 0x00ff_ffff) as f32 / 16_777_215.0
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn value_noise(x: f32, z: f32, seed: u32) -> f32 {
-    let xf = x.floor();
-    let zf = z.floor();
-    let ix = xf as i32;
-    let iz = zf as i32;
-    let tx = x - xf;
-    let tz = z - zf;
-    let sx = tx * tx * (3.0 - 2.0 * tx);
-    let sz = tz * tz * (3.0 - 2.0 * tz);
-    let a = hash2(ix, iz, seed);
-    let b = hash2(ix + 1, iz, seed);
-    let c = hash2(ix, iz + 1, seed);
-    let d = hash2(ix + 1, iz + 1, seed);
-    lerp(lerp(a, b, sx), lerp(c, d, sx), sz)
-}
-
-fn fbm(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
-    let mut amp = 0.5;
-    let mut freq = 1.0;
-    let mut sum = 0.0;
-    let mut norm = 0.0;
-    for i in 0..octaves {
-        sum += amp * value_noise(x * freq, z * freq, seed.wrapping_add(i * 101));
-        norm += amp;
-        amp *= 0.5;
-        freq *= 2.03;
-    }
-    sum / norm
-}
-
-fn forest_density(x: f32, z: f32) -> f32 {
-    let broad = fbm(x * 0.0085 + 11.3, z * 0.0085 - 4.7, 7, 4);
-    let mid = fbm(x * 0.026 - 3.1, z * 0.026 + 8.9, 31, 3);
-    let fine = value_noise(x * 0.075, z * 0.075, 53);
-    let mix = broad * 0.64 + mid * 0.28 + fine * 0.08;
-    0.03 + 0.93 * smoothstep(0.45, 0.62, mix)
-}
-
-fn too_close(spots: &[(f32, f32)], x: f32, z: f32, radius: f32) -> bool {
-    let r2 = radius * radius;
-    spots.iter().any(|&(sx, sz)| {
-        let dx = x - sx;
-        let dz = z - sz;
-        dx * dx + dz * dz < r2
-    })
-}
-
-/// Keep the south-shore spawn point and its sightline toward the island interior open.
-fn in_start_clearing(x: f32, z: f32) -> bool {
-    let dx = x - VIEWPOINT_X;
-    let dz = z - VIEWPOINT_Z;
-    if dx * dx + dz * dz < 4.0 * 4.0 {
-        return true;
-    }
-    if (110.0..220.0).contains(&z) {
-        let half_width = 1.8 + 0.025 * (VIEWPOINT_Z - z);
-        if dx.abs() < half_width {
-            return true;
-        }
-    }
-    false
-}
-
-// ---------------------------------------------------------------------------
-// Evergreens
-// ---------------------------------------------------------------------------
-
 fn plant_trees(batch: &mut Batch) -> Vec<(f32, f32)> {
-    let mut rng = Rng::new(0x51a7_c0de_1234_5678);
-    let mut spots: Vec<(f32, f32)> = Vec::new();
-
-    let cell = 6.2_f32;
-    let span = WORLD_SIZE - 4.0;
-    let n = (span / cell).floor() as i32;
-    let start = WORLD_MIN + 2.0 + (span - n as f32 * cell) * 0.5;
-
-    for gz in 0..n {
-        for gx in 0..n {
-            let x = start + (gx as f32 + 0.5 + rng.range(-0.42, 0.42)) * cell;
-            let z = start + (gz as f32 + 0.5 + rng.range(-0.42, 0.42)) * cell;
-            if in_start_clearing(x, z) {
-                continue;
-            }
-            if rng.next_f32() > forest_density(x, z).max(if z > 130. { 0.91 } else { 0.43 }) {
-                continue;
-            }
-            if too_close(&spots, x, z, 4.2) {
-                continue;
-            }
-
-            let ground = crate::world::height(x, z);
-            if ground < MIN_GROUND {
-                continue;
-            }
-            let d = 1.3;
-            let hx1 = crate::world::height(x + d, z);
-            let hx0 = crate::world::height(x - d, z);
-            let hz1 = crate::world::height(x, z + d);
-            let hz0 = crate::world::height(x, z - d);
-            if hx1.min(hx0).min(hz1).min(hz0) < MIN_GROUND {
-                continue;
-            }
-            let slope_x = (hx1 - hx0) / (2.0 * d);
-            let slope_z = (hz1 - hz0) / (2.0 * d);
-            if slope_x * slope_x + slope_z * slope_z > 0.56 * 0.56 {
-                continue;
-            }
-
-            let chunk = Batch::chunk_of(x, z);
-            add_tree(batch, chunk, x, z, ground, &mut rng);
-            spots.push((x, z));
+    let mut rng = Rng::new(825711);
+    let mut spots = Vec::new();
+    for _ in 0..480 {
+        let x = rng.range(-27., 27.);
+        let z = rng.range(-27., 27.);
+        if (x - crate::world::river(z)).abs() < rng.range(6., 11.)
+            || (z > 6. && x > -11. && x < 6.)
+            || spots
+                .iter()
+                .any(|&(a, b): &(f32, f32)| (a - x).hypot(b - z) < 2.24)
+        {
+            continue;
         }
+        let y = crate::world::height(x, z);
+        if y < 0.38
+            || (crate::world::height(x + 1., z) - y).hypot(crate::world::height(x, z + 1.) - y)
+                > 0.82
+        {
+            continue;
+        }
+        add_tree(batch, Batch::chunk_of(x, z), x, z, y, &mut rng);
+        spots.push((x, z));
     }
     spots
 }
-
+#[cfg(not(feature = "firstone"))]
 fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &mut Rng) {
-    let total_h = 12.0 + 12.3 * rng.next_f32().powf(1.3);
+    let young = x.abs().max(z.abs()) > 28.8 && crate::world::noise(x * 0.41, z * 0.41) > 0.08;
+    let total_h = if young {
+        3.2 + 6. * rng.next_f32()
+    } else {
+        11.0 + 11.3 * rng.next_f32().powf(1.3)
+    };
     let trunk_r = 0.10 + total_h * 0.0095;
     let base_y = ground - 0.25;
     let lean_x = rng.range(-0.032, 0.032) * total_h;
@@ -434,7 +389,7 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
     // Tapered, gently bent trunk with a flared buried base.
     {
         let bark = batch.get(chunk, MAT_BARK);
-        let sides = 7usize;
+        let sides = 11usize;
         let ring_offsets = [
             0.0,
             0.85,
@@ -516,17 +471,25 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         }
     }
 
-    let start = rng.range(0.16, 0.43);
-    let radius = total_h * rng.range(0.125, 0.21);
+    let start = if young {
+        rng.range(0.08, 0.24)
+    } else {
+        rng.range(0.16, 0.44) + if x < -10. && x > -30. { 0.08 } else { 0. }
+    };
+    // Vary crown outline without changing the seeded placement sequence.
+    let form = crate::world::noise(x * 0.31, z * 0.31);
+    let radius = total_h * rng.range(0.125, 0.21) * (1. + 0.15 * form);
+    let phase = (x * 0.41 + z * 0.29).rem_euclid(TAU);
     for i in 0..105 {
         let t = i as f32 / 105.;
         let y = base_y + total_h * (start + (1. - start) * t);
         let (cx, cz) = bend(y);
         let a = i as f32 * 2.39996 + rng.range(-0.45, 0.45);
         let dir = Vec3::new(a.sin(), 0., a.cos());
-        let len = radius * (1. - t).powf(0.65) * rng.range(0.55, 1.29) + 0.13;
+        let tier = 1. + 0.13 * (t * 44. + phase).sin();
+        let len = radius * (1. - t).powf(0.72 - 0.3 * form) * tier * rng.range(0.55, 1.29) + 0.13;
         let origin = Vec3::new(cx, y, cz);
-        let tip = origin + dir * len - Vec3::Y * len * rng.range(0.1, 0.62);
+        let tip = origin + dir * len - Vec3::Y * len * (rng.range(0.08, 0.48) + 0.18 - t * 0.35);
         let tint = if t > 0.78 {
             MAT_NEEDLES_SUN
         } else if rng.next_f32() < 0.5 {
@@ -534,317 +497,326 @@ fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &
         } else {
             MAT_NEEDLES_DEEP
         };
+        if i % 4 == 0 || (young && i % 5 == 0) {
+            continue;
+        }
         let b = batch.get(chunk, tint);
         for tilt in [0.18, 1.24] {
+            if tilt > 1. && i % 2 == 1 {
+                continue;
+            }
             let side =
-                (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.45;
-            let n = (tip - origin).cross(side).normalize_or_zero();
+                (Vec3::new(-dir.z, 0., dir.x) * f32::cos(tilt) + Vec3::Y * tilt.sin()) * len * 0.39;
+            // Wrap bough normals outward from the crown axis + up so conifers shade like rounded volumes.
+            let radial = Vec3::new(dir.x, 0., dir.z);
+            let n = (radial * 0.72 + Vec3::Y * 0.68).normalize_or_zero();
             b.tri(origin - side, origin + side, tip - side, n);
             b.tri(tip - side, origin + side, tip + side, n);
+            // Shared phase per tree, with motion concentrated at branch tips.
+            let level = (y - base_y) / total_h;
+            for flex in [0., 0., 1., 1., 0., 1.] {
+                b.wind.push([phase, 32896., level * level * flex, flex]);
+            }
         }
     }
 }
 
-fn scatter_grass(batch: &mut Batch) {
-    let mut rng = Rng::new(0x6772_6173_7321_0001);
-    let cell = 3.6_f32;
-    let span = WORLD_SIZE - 8.0;
-    let n = (span / cell).floor() as i32;
-    let start = WORLD_MIN + 4.0 + (span - n as f32 * cell) * 0.5;
-
-    for gz in 0..n {
-        for gx in 0..n {
-            let x = start + (gx as f32 + 0.5 + rng.range(-0.44, 0.44)) * cell;
-            let z = start + (gz as f32 + 0.5 + rng.range(-0.44, 0.44)) * cell;
-            let patch = value_noise(x * 0.045, z * 0.045, 71);
-            let fine = value_noise(x * 0.12, z * 0.12, 83);
-            let density = 0.18 + 0.82 * smoothstep(0.30, 0.72, patch * 0.65 + fine * 0.35);
-            if rng.next_f32() > density * 0.72 {
-                continue;
+pub fn outer(spots: &[(f32, f32)], seed: u64) -> Vec<(usize, Mesh)> {
+    let mut batch = Batch::new();
+    let mut rng = Rng::new(seed);
+    for &(x, z) in spots {
+        add_tree(&mut batch, 0, x, z, crate::world::height(x, z), &mut rng);
+    }
+    // Reuse every second complete branch for the far canopy. Merge its three
+    // tints into one draw per tile and keep the original trunk at all ranges.
+    #[cfg(not(feature = "firstone"))]
+    if !spots.is_empty() {
+        let mut far = MeshBuilder::new(WORLD_MIN, WORLD_MIN);
+        for b in batch.builders[1..4].iter().flatten() {
+            for i in (0..b.positions.len()).step_by(12) {
+                let center = (Vec3::from(b.positions[i]) + Vec3::from(b.positions[i + 1])) * 0.5;
+                for j in i..i + 6 {
+                    let p = Vec3::from(b.positions[j]);
+                    far.push(
+                        center + (p - center) * 1.15 + Vec3::new(WORLD_MIN, 0., WORLD_MIN),
+                        Vec3::from(b.normals[j]),
+                    );
+                }
             }
-            let ground = crate::world::height(x, z);
-            if ground < MIN_GROUND {
-                continue;
-            }
-            let dry = value_noise(x * 0.03 + 5.0, z * 0.03 - 2.0, 97) * 0.7 + rng.next_f32() * 0.3;
-            let mat = if dry > 0.63 { MAT_GRASS_DRY } else { MAT_GRASS };
-            let chunk = Batch::chunk_of(x, z);
-            add_grass_tuft(batch, chunk, x, z, ground, mat, &mut rng);
+        }
+        if !far.positions.is_empty() {
+            batch.builders[4] = Some(far);
         }
     }
-}
-
-/// Extra-dense meadow around the spawn clearing and along its open sightline.
-fn scatter_meadow_grass(batch: &mut Batch) {
-    let mut rng = Rng::new(0x6d65_6164_6f77_0003);
-    let cell = 0.34_f32;
-    let x_min = -37.5_f32;
-    let x_max = 37.5_f32;
-    let z_min = 107.0_f32;
-    let z_max = 250.0_f32;
-    let nx = ((x_max - x_min) / cell).floor() as i32;
-    let nz = ((z_max - z_min) / cell).floor() as i32;
-
-    for gz in 0..nz {
-        for gx in 0..nx {
-            let x = x_min + (gx as f32 + 0.5 + rng.range(-0.45, 0.45)) * cell;
-            let z = z_min + (gz as f32 + 0.5 + rng.range(-0.45, 0.45)) * cell;
-            let dx = x - VIEWPOINT_X;
-            let dz = z - VIEWPOINT_Z;
-            let dist = (dx * dx + dz * dz).sqrt();
-            let circle_w = 1.0 - smoothstep(28.0, 36.0, dist);
-            let half_width = 1.8 + 0.025 * (VIEWPOINT_Z - z);
-            let wedge_w = if (108.0..VIEWPOINT_Z).contains(&z) {
-                1.0 - smoothstep(0.72, 1.0, dx.abs() / (half_width + 1.5))
+    if cfg!(feature = "firstone") && !spots.is_empty() {
+        // Two intersecting atlas views per tree beyond the detailed mesh ring.
+        let mut proxy = MeshBuilder::new(-30., -30.);
+        let mut random = Rng::new(seed);
+        for &(x, z) in spots {
+            let kind = if crate::world::noise(x * 0.08, z * 0.08) + random.next_f32() > 0.99 {
+                2
+            } else if random.next_f32() > 0.49 {
+                1
             } else {
-                0.0
+                0
             };
-            let zone = circle_w.max(wedge_w);
-            if zone <= 0.0 {
-                continue;
-            }
-            let patch = value_noise(x * 0.06 + 1.7, z * 0.06 - 3.1, 211);
-            let density = (0.40 + 0.52 * smoothstep(0.25, 0.75, patch)) * zone;
-            if rng.next_f32() > density {
-                continue;
-            }
-            let ground = crate::world::height(x, z);
-            if ground < MIN_GROUND {
-                continue;
-            }
-            let dry = value_noise(x * 0.03 + 5.0, z * 0.03 - 2.0, 97) * 0.7 + rng.next_f32() * 0.3;
-            let mat = if dry > 0.63 { MAT_GRASS_DRY } else { MAT_GRASS };
-            let chunk = Batch::chunk_of(x, z);
-            add_grass_tuft(batch, chunk, x, z, ground, mat, &mut rng);
-        }
-    }
-}
-
-fn add_grass_tuft(
-    batch: &mut Batch,
-    chunk: usize,
-    x: f32,
-    z: f32,
-    ground: f32,
-    mat: usize,
-    rng: &mut Rng,
-) {
-    let builder = batch.get(chunk, mat);
-    let blades = if rng.next_f32() < 0.35 { 5 } else { 4 };
-    let scale = rng.range(0.35, 0.74);
-    let lean_bias = rng.range(0.08, 0.29) * scale;
-    let base_rot = rng.range(0.0, TAU);
-    let base = Vec3::new(x, ground - 0.04, z);
-    let up = Vec3::Y;
-
-    for b in 0..blades {
-        let ang = base_rot + b as f32 * 2.399_963_2 + rng.range(-0.35, 0.35);
-        let dir = Vec3::new(ang.cos(), 0.0, ang.sin());
-        let side = Vec3::new(-dir.z, 0.0, dir.x);
-        let half_w = rng.range(0.008, 0.018) * scale;
-        let blade_h = rng.range(0.55, 1.12) * scale;
-        let lean = lean_bias * rng.range(0.45, 1.15);
-        let root = base + dir * (rng.range(0.0, 0.14) * scale);
-
-        let root_l = root - side * half_w;
-        let root_r = root + side * half_w;
-        let mid_c = root + dir * (lean * 0.38) + up * (blade_h * 0.58);
-        let mid_l = mid_c - side * (half_w * 0.68);
-        let mid_r = mid_c + side * (half_w * 0.68);
-        let tip = root + dir * lean + up * blade_h;
-
-        let normal = (up + dir * 0.35 + side * rng.range(-0.12, 0.12)).normalize();
-        builder.tri_double(root_l, root_r, mid_r, normal, dir);
-        builder.tri_double(root_l, mid_r, mid_l, normal, dir);
-        builder.tri_double(mid_l, mid_r, tip, normal, dir);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Mossy boulders
-// ---------------------------------------------------------------------------
-
-fn scatter_rocks(batch: &mut Batch, tree_spots: &[(f32, f32)]) {
-    let mut rng = Rng::new(0x524f_434b_5300_0002);
-    let cell = 12.5_f32;
-    let span = WORLD_SIZE - 8.0;
-    let n = (span / cell).floor() as i32;
-    let start = WORLD_MIN + 4.0 + (span - n as f32 * cell) * 0.5;
-
-    for gz in 0..n {
-        for gx in 0..n {
-            let x = start + (gx as f32 + 0.5 + rng.range(-0.44, 0.44)) * cell;
-            let z = start + (gz as f32 + 0.5 + rng.range(-0.44, 0.44)) * cell;
-            let broad = fbm(x * 0.018 + 4.2, z * 0.018 - 9.1, 131, 3);
-            let fine = value_noise(x * 0.06, z * 0.06, 149);
-            let density = smoothstep(0.50, 0.72, broad * 0.8 + fine * 0.2) * 0.6 + 0.02;
-            if rng.next_f32() > density {
-                continue;
-            }
-            if crate::world::height(x, z) < MIN_GROUND {
-                continue;
-            }
-
-            let cluster_scale = 0.65 + 1.25 * rng.next_f32().powf(1.5);
-            let count = 1
-                + if rng.next_f32() < 0.55 { 1 } else { 0 }
-                + if rng.next_f32() < 0.22 { 1 } else { 0 };
-            let cluster_rot = rng.range(0.0, TAU);
-
-            for b in 0..count {
-                let (bx, bz, r) = if b == 0 {
-                    (x, z, cluster_scale * rng.range(0.65, 1.0))
-                } else {
-                    let a = cluster_rot + (b - 1) as f32 * 2.3 + rng.range(-0.4, 0.4);
-                    let dist = cluster_scale * rng.range(0.55, 1.05);
-                    (
-                        x + a.cos() * dist,
-                        z + a.sin() * dist,
-                        cluster_scale * rng.range(0.32, 0.62),
-                    )
-                };
-                if bx < WORLD_MIN + 3.0
-                    || bx > WORLD_MIN + WORLD_SIZE - 3.0
-                    || bz < WORLD_MIN + 3.0
-                    || bz > WORLD_MIN + WORLD_SIZE - 3.0
-                {
-                    continue;
+            let angle = random.range(0., TAU);
+            let scale = if random.next_f32() < 0.18 {
+                random.range(0.21, 0.45)
+            } else {
+                random.range(0.60, 0.95)
+            };
+            let h = [28., 27., 19.][kind] * scale;
+            let p = Vec3::new(x, crate::world::height(x, z) - 0.25, z);
+            for (offset, view) in [(0., 0.), (TAU * 0.25, 1.)] {
+                let u = 0.001 + (kind as f32 * 2. + view) * 0.125;
+                let d = Quat::from_rotation_y(angle + offset) * Vec3::X * h * 0.144;
+                let card_n = (Quat::from_rotation_y(angle + offset) * Vec3::Z * 0.84
+                    + Vec3::Y * 0.54)
+                    .normalize();
+                let top = p + Vec3::Y * h;
+                for (v, uv, edge) in [
+                    (p - d, [u, 0.999], -1.0f32),
+                    (p + d, [u + 0.123, 0.999], 1.0),
+                    (top - d, [u, 0.001], -1.0),
+                    (top - d, [u, 0.001], -1.0),
+                    (p + d, [u + 0.123, 0.999], 1.0),
+                    (top + d, [u + 0.123, 0.001], 1.0),
+                ] {
+                    // Tilt side normals slightly outward so far cards shade like rounded crowns.
+                    let n = (card_n + d.normalize_or_zero() * (edge * 0.35)).normalize();
+                    proxy.push(v, n);
+                    proxy.uv.push(uv);
                 }
-                let vx = bx - VIEWPOINT_X;
-                let vz = bz - VIEWPOINT_Z;
-                if vx * vx + vz * vz < 16.0 {
-                    continue;
-                }
-                if too_close(tree_spots, bx, bz, 2.2 + r * 0.5) {
-                    continue;
-                }
-
-                let by = crate::world::height(bx, bz);
-                if by < MIN_GROUND {
-                    continue;
-                }
-                let probe = r * 0.7;
-                let p1 = crate::world::height(bx + probe, bz);
-                let p2 = crate::world::height(bx - probe, bz);
-                let p3 = crate::world::height(bx, bz + probe);
-                let p4 = crate::world::height(bx, bz - probe);
-                let lo = p1.min(p2).min(p3).min(p4);
-                let hi = p1.max(p2).max(p3).max(p4);
-                if lo < MIN_GROUND || (hi - lo) / (2.0 * probe) > 0.42 {
-                    continue;
-                }
-
-                let mossy = rng.next_f32() < 0.42;
-                let chunk = Batch::chunk_of(bx, bz);
-                add_rock(batch, chunk, bx, bz, by, r, mossy, &mut rng);
             }
         }
+        batch.builders[4] = Some(proxy);
     }
+    batch
+        .builders
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.map(|v| (i, v.into_mesh(i.min(3)))))
+        .collect()
 }
 
-fn add_rock(
-    batch: &mut Batch,
-    chunk: usize,
-    x: f32,
-    z: f32,
-    ground: f32,
-    radius: f32,
-    mossy: bool,
-    rng: &mut Rng,
-) {
-    let (verts, faces) = icosahedron();
-    let rot = rng.range(0.0, TAU);
-    let (rs, rc) = rot.sin_cos();
-    let sx = radius * rng.range(0.85, 1.20);
-    let sy = radius * rng.range(0.58, 0.86);
-    let sz = radius * rng.range(0.82, 1.18);
-    let cy = ground + sy * 0.34;
-    let seed = rng.range(0.0, 40.0);
-    let floor = ground - 0.45;
-    let interior = Vec3::new(x, cy, z);
-
-    let transform = |dir: Vec3| -> Vec3 {
-        let p = rock_point(dir, seed);
-        let rx = p.x * rc - p.z * rs;
-        let rz = p.x * rs + p.z * rc;
-        Vec3::new(x + rx * sx, (cy + p.y * sy).max(floor), z + rz * sz)
+#[cfg(feature = "firstone")]
+fn add_tree(batch: &mut Batch, chunk: usize, x: f32, z: f32, ground: f32, rng: &mut Rng) {
+    let kind = if crate::world::noise(x * 0.08, z * 0.08) + rng.next_f32() > 0.99 {
+        2
+    } else if rng.next_f32() > 0.49 {
+        1
+    } else {
+        0
     };
-
-    for face in faces.iter() {
-        let a = verts[face[0]];
-        let b = verts[face[1]];
-        let c = verts[face[2]];
-        let ab = (a + b).normalize();
-        let bc = (b + c).normalize();
-        let ca = (c + a).normalize();
-        let tris = [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)];
-        for (da, db, dc) in tris {
-            let pa = transform(da);
-            let pb = transform(db);
-            let pc = transform(dc);
-            let Some((oa, ob, oc, n)) = orient_outward(pa, pb, pc, interior) else {
-                continue;
-            };
-            if mossy && n.y > 0.42 {
-                batch.get(chunk, MAT_MOSS).tri(oa, ob, oc, n);
+    let mut bytes: &[u8] = [
+        include_bytes!("firstone/A.bin").as_slice(),
+        include_bytes!("firstone/B.bin").as_slice(),
+        include_bytes!("firstone/D.bin").as_slice(),
+    ][kind];
+    let rot = Quat::from_rotation_y(rng.range(0., TAU));
+    let scale = if rng.next_f32() < 0.18 {
+        rng.range(0.21, 0.45)
+    } else {
+        rng.range(0.60, 0.95)
+    };
+    let origin = Vec3::new(x, ground - 0.05, z);
+    let height = [28., 27., 19.][kind] * scale;
+    // Bake the local slope once per tree. A ridge can shelter one stand while
+    // the next catches the same gust. No terrain samples in the vertex shader.
+    let sample = crate::world::height;
+    let slope = Vec2::new(
+        sample(x + 9., z) - sample(x - 9., z),
+        sample(x, z + 9.) - sample(x, z - 9.),
+    ) / 18.;
+    let phase = x * 0.083 + z * 0.047;
+    let aspect = (slope.clamp(Vec2::splat(-1.), Vec2::ONE) * 127.).round() + 128.;
+    let packed = aspect.x * 256. + aspect.y;
+    for material in [0, kind + 1] {
+        let dst = batch.get(chunk, material);
+        let base = dst.positions.len() as u32;
+        let nv = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let ni = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        bytes = &bytes[8..];
+        for vertex in bytes[..nv * 32].chunks_exact(32) {
+            let f = |i: usize| f32::from_le_bytes(vertex[i..i + 4].try_into().unwrap());
+            let p = origin + rot * Vec3::new(f(0), f(4), f(8)) * scale;
+            dst.positions.push([p.x - dst.ox, p.y, p.z - dst.oz]);
+            dst.normals
+                .push((rot * Vec3::new(f(12), f(16), f(20))).to_array());
+            // Carry gust phase and slope, normalized bend and branch flexibility through batching.
+            let level = ((p.y - origin.y) / height).clamp(0., 1.);
+            let flex = if material == 0 {
+                0.
             } else {
-                batch.get(chunk, MAT_ROCK).tri(oa, ob, oc, n);
+                ((p - origin).xz().length() / (scale * 3.)).min(1.)
+            };
+            dst.wind.push([phase, packed, level * level, flex]);
+            dst.uv.push([f(24), f(28)]);
+        }
+        bytes = &bytes[nv * 32..];
+        // The imported bark mesh winds its triangles opposite the outward vertex normals.
+        if material == 0 {
+            for tri in bytes[..ni * 2].chunks_exact(6) {
+                for edge in [0, 4, 2] {
+                    let i = u16::from_le_bytes([tri[edge], tri[edge + 1]]);
+                    dst.indices.push(base + i as u32);
+                }
             }
+        } else {
+            dst.indices.extend(
+                bytes[..ni * 2]
+                    .chunks_exact(2)
+                    .map(|i| base + u16::from_le_bytes([i[0], i[1]]) as u32),
+            );
+        }
+        bytes = &bytes[ni * 2..];
+    }
+}
+
+// Keep the sampled branches at the same coordinates as their visible foliage.
+pub fn crown(
+    c: &mut Commands,
+    mesh: &Mesh,
+    meshes: &mut Assets<Mesh>,
+    origin: Vec3,
+    material: &Handle<crate::meadow::Grass>,
+) -> Entity {
+    let coords = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    let ids = mesh.indices().unwrap().iter().collect::<Vec<_>>();
+    let mut hull = MeshBuilder::new(0., 0.);
+    for face in ids.chunks_exact(3).step_by(9) {
+        for &i in face {
+            hull.push(Vec3::from(coords[i]), Vec3::Y);
         }
     }
+    c.spawn((
+        Name::new("Crown shade"),
+        bevy::camera::visibility::RenderLayers::layer(2),
+        Mesh3d(meshes.add(hull.into_mesh(0))),
+        MeshMaterial3d(material.clone()),
+        Transform::from_translation(origin),
+    ))
+    .id()
 }
 
-fn rock_point(dir: Vec3, seed: f32) -> Vec3 {
-    let d = dir.normalize();
-    let bump = 1.0
-        + 0.15 * (d.x * 3.1 + seed).sin()
-        + 0.12 * (d.y * 4.3 - seed * 1.7).sin()
-        + 0.10 * (d.z * 5.2 + seed * 0.6).cos()
-        + 0.06 * ((d.x + d.z) * 7.3 + seed).sin();
-    d * bump
-}
-
-fn icosahedron() -> ([Vec3; 12], [[usize; 3]; 20]) {
-    let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
-    let raw = [
-        [-1.0, t, 0.0],
-        [1.0, t, 0.0],
-        [-1.0, -t, 0.0],
-        [1.0, -t, 0.0],
-        [0.0, -1.0, t],
-        [0.0, 1.0, t],
-        [0.0, -1.0, -t],
-        [0.0, 1.0, -t],
-        [t, 0.0, -1.0],
-        [t, 0.0, 1.0],
-        [-t, 0.0, -1.0],
-        [-t, 0.0, 1.0],
-    ];
-    let mut verts = [Vec3::ZERO; 12];
-    for (i, p) in raw.iter().enumerate() {
-        verts[i] = Vec3::from_array(*p).normalize();
+// Alpha-weighted box filtering avoids black fringes from transparent atlas texels.
+pub fn filter_landscape(
+    soil: Res<Assets<crate::stream::Terrain>>,
+    materials: Res<Assets<crate::meadow::Grass>>,
+    mut images: ResMut<Assets<Image>>,
+    mut complete: Local<bool>,
+) {
+    if *complete {
+        return;
     }
-    let faces = [
-        [0, 11, 5],
-        [0, 5, 1],
-        [0, 1, 7],
-        [0, 7, 10],
-        [0, 10, 11],
-        [1, 5, 9],
-        [5, 11, 4],
-        [11, 10, 2],
-        [10, 7, 6],
-        [7, 1, 8],
-        [3, 9, 4],
-        [3, 4, 2],
-        [3, 2, 6],
-        [3, 6, 8],
-        [3, 8, 9],
-        [4, 9, 5],
-        [2, 4, 11],
-        [6, 2, 10],
-        [8, 6, 7],
-        [9, 8, 1],
-    ];
-    (verts, faces)
+    let mut ready = true;
+    let trees = materials
+        .iter()
+        .filter_map(|(_, m)| m.base.base_color_texture.as_ref());
+    let terrain = soil.iter().flat_map(|(_, m)| {
+        let ext = &m.extension;
+        m.base.base_color_texture.iter().chain([
+            &ext.gravel,
+            &ext.stone,
+            &ext.litter,
+            &ext.moss,
+            &ext.turf,
+        ])
+    });
+    for tex in trees.chain(terrain) {
+        let Some(image) = images.get(tex) else {
+            ready = false;
+            continue;
+        };
+        if image.texture_descriptor.mip_level_count > 1 {
+            continue;
+        }
+        use bevy::render::render_resource::TextureFormat;
+        if !matches!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
+        ) {
+            continue;
+        }
+        let (mut w, mut h) = (image.width() as usize, image.height() as usize);
+        let img = images.get_mut(tex).unwrap();
+        let Some(data) = img.data.as_mut() else {
+            continue;
+        };
+        let mut start = 0;
+        while w >= 8 && h >= 8 && w % 2 == 0 && h % 2 == 0 {
+            let end = data.len();
+            data.reserve(w * h);
+            for y in (0..h).step_by(2) {
+                for x in (0..w).step_by(2) {
+                    let mut rgb = [0u32; 3];
+                    let mut a = 0;
+                    for offset in [0, 1, w, w + 1] {
+                        let i = start + 4 * (x + y * w + offset);
+                        let alpha = data[i + 3] as u32;
+                        a += alpha;
+                        for k in 0..3 {
+                            rgb[k] += alpha * data[i + k] as u32;
+                        }
+                    }
+                    data.extend(rgb.map(|v| (v / a.max(1)) as u8));
+                    data.push(((a + 2) / 4) as u8);
+                }
+            }
+            start = end;
+            w /= 2;
+            h /= 2;
+            img.texture_descriptor.mip_level_count += 1;
+        }
+        use bevy::image::{ImageFilterMode, ImageSampler};
+        if let ImageSampler::Descriptor(desc) = &mut img.sampler {
+            desc.mipmap_filter = ImageFilterMode::Linear;
+            desc.min_filter = ImageFilterMode::Linear;
+        } else {
+            img.sampler = ImageSampler::linear();
+        }
+    }
+    *complete = ready;
+}
+
+// Bevy 0.17 blends between cascades, but returns full light immediately past the last.
+// Patch only this pinned WGSL module, leaving the shared Cargo registry untouched.
+pub fn soften_boundary(mut shaders: ResMut<Assets<Shader>>, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    use bevy::shader::Source;
+    let Some(id) = shaders.iter().find_map(|(id, s)| match &s.source {
+        Source::Wgsl(src)
+            if src.starts_with("#define_import_path bevy_pbr::shadows")
+                && src.contains("fn fetch_directional_shadow(") =>
+        {
+            Some(id)
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    *done = true;
+    let Source::Wgsl(src) = &mut shaders.get_mut(id).unwrap().source else {
+        return;
+    };
+    if src.matches("return shadow;").count() != 1 {
+        warn!("Check shadow fade against the installed Bevy version");
+        return;
+    }
+    *src = src
+        .replace(
+            "return shadow;",
+            r#"
+    let limit = (*light).cascades[(*light).num_cascades - 1u].far_bound;
+    return mix(shadow, 1.0, smoothstep(limit * 0.66, limit, -view_z));"#,
+        )
+        .into();
+    info!("Directional shadow fade installed");
 }
