@@ -15,7 +15,7 @@ struct WildlifeUniforms {
     anim: vec4<f32>, // x = time, y = kind (0=bird, 1=butterfly, 2=dragonfly), z = rain, w = overcast
     pos_scale: array<vec4<f32>, 48>,
     fwd_bank: array<vec4<f32>, 48>,
-    wing_style: array<vec4<f32>, 48>, // x = phase, y = flap_amp, z = tint_seed, w = glide_factor
+    wing_style: array<vec4<f32>, 48>, // x = phase, y = flap_amp, z = tint_seed, w = rest / fold blend
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> u: WildlifeUniforms;
@@ -61,7 +61,10 @@ fn vertex(v: Vertex) -> WildOut {
 
     let phase = ws.x;
     let amp = ws.y;
-    let glide = ws.w;
+    let rest = ws.w;
+    // CPU integrates phase using vertical acceleration, ascent and energy.
+    // A banked glide locks both wrists with a little less dihedral.
+    let glide = (1.0 - amp) * (1.0 - 0.35 * abs(fb.w));
 
     if kind < 0.5 {
         // === SOARING & WHEELING BIRD: 2-JOINT ARTICULATED FLAP + THERMAL DIHEDRAL GLIDE ===
@@ -69,8 +72,8 @@ fn vertex(v: Vertex) -> WildOut {
             let inner = clamp(span / 0.48, 0.0, 1.0);
             let outer = clamp((span - 0.44) / 0.56, 0.0, 1.0);
 
-            let stroke_inner = sin(phase) * 0.24 * amp;
-            let stroke_outer = sin(phase - 0.62) * 0.40 * amp;
+            let stroke_inner = sin(phase) * 0.18 * amp;
+            let stroke_outer = sin(phase - 0.62) * 0.24 * amp;
 
             // Soaring dihedral arch: slight upward lift at wrist, delicately curved primary tips
             let glide_arch = (inner * 0.095 - outer * outer * 0.055) * glide;
@@ -78,7 +81,7 @@ fn vertex(v: Vertex) -> WildOut {
 
             // Slight span foreshortening preserves true wing length during large strokes
             let bend_sq = dy * dy;
-            lp.x *= 1.0 - clamp(bend_sq * 0.36, 0.0, 0.22);
+            lp.x *= sqrt(max(0.28, 1.0 - bend_sq / max(lp.x * lp.x, 0.005)));
             lp.y += dy;
 
             // Aerodynamic wing pitch twist on downstroke vs upstroke
@@ -86,6 +89,9 @@ fn vertex(v: Vertex) -> WildOut {
             lp.y += (chord - 0.5) * twist;
             lp.z -= abs(stroke_outer) * 0.06 * outer;
 
+            // Fold the primaries back along the tail at the perch.
+            lp = mix(lp, vec3<f32>(wsign * (0.047 + 0.026 * sin(span * 3.14)),
+                0.027 - chord * 0.055, 0.11 - span * 0.42 - 0.065 * chord), rest);
             let slope = clamp((stroke_inner * 1.2 + stroke_outer * 1.4) * wsign, -0.85, 0.85);
             ln = normalize(ln + vec3<f32>(-slope, 0.0, 0.0));
         } else {
@@ -97,7 +103,8 @@ fn vertex(v: Vertex) -> WildOut {
         if abs(wsign) > 0.2 {
             let lag = wing_pair * 0.24;
             let stroke = sin(phase - lag) + 0.18 * sin((phase - lag) * 2.0);
-            let angle = (0.16 + 1.08 * stroke) * amp; // sweeps from nearly vertical clap to gentle downstroke
+            let bask = 0.78 + 0.53 * sin(phase - lag);
+            let angle = (0.16 + 1.08 * stroke) * amp + bask * rest;
             let ca = cos(angle);
             let sa = sin(angle);
             let rx = abs(lp.x);
@@ -112,7 +119,7 @@ fn vertex(v: Vertex) -> WildOut {
         // === RIVER DRAGONFLY: RAPID TWIN-PAIR SHIMMER FLUTTER ===
         if abs(wsign) > 0.2 {
             let lag = wing_pair * 1.38; // forewing and hindwing beat out of phase
-            let angle = sin(phase + lag) * 0.46 * amp;
+            let angle = sin(phase + lag) * 0.46 * amp + 0.11 * rest;
             let ca = cos(angle);
             let sa = sin(angle);
             let rx = abs(lp.x);
@@ -199,7 +206,7 @@ fn fragment(in: WildOut, @builtin(front_facing) is_front: bool) -> @location(0) 
         }
 
         // Subtle sunlit translucent feather edge when gliding high against bright sky
-        let feather_trans = vec3<f32>(0.32, 0.22, 0.14) * back_lit * span * 0.45 * overcast_dim;
+        let feather_trans = vec3<f32>(0.32, 0.22, 0.14) * back_lit * span * 0.45 * overcast_dim * day;
         col = albedo * (sky_amb * 0.75 + sun_col * overcast_dim * (0.25 + 0.85 * ndl)) + feather_trans;
     } else if kind < 1.5 {
         // === MEADOW BUTTERFLY WING PATTERNS ===

@@ -1,11 +1,7 @@
-//! Evening Fireflies for Rolling Downs:
-//! - Single-draw-call GPU-instanced swarm of 64 warm golden-green fireflies drifting slowly
-//!   across meadow hollows, woodland margins, and riverbanks above `terrain_height`.
-//! - Automatically fades in when sun elevation drops low (`lighting.y < 0.24`, i.e. golden
-//!   sunset, dusk, and night), pulses with HDR bioluminescence (`> 1.5` to softly catch `Bloom`),
-//!   and tucks away in heavy rain (`rain_intensity > 0.45`) or bright midday sun (vertex-culled
-//!   for zero fragment cost at midday).
+//! A single billboard batch for fireflies. Local light, shelter and nearby signals
+//! determine emergence and courtship. Dormant swarms skip material updates.
 
+use super::wildlife::{breeze_at, canopy_at};
 use std::f32::consts::TAU;
 
 use bevy::{
@@ -20,8 +16,7 @@ use bevy::{
 
 use super::{
     DownsCamera, SceneState, river_center, river_half_width, smoothstep, terrain_height,
-    weather::WeatherState,
-    wind::WindField,
+    weather::WeatherState, wind::WindField,
 };
 
 pub const FIREFLY_COUNT: usize = 64;
@@ -34,7 +29,7 @@ pub struct FireflyUniforms {
     pub params: Vec4,
     /// xyz = world position above terrain, w = effective pulse brightness (<= 0 => culled)
     pub pos_pulse: [Vec4; FIREFLY_COUNT],
-    /// x = base radius, y = hue tint [0..1], z = shimmer phase, w = reserved
+    /// x = base radius, y = hue tint [0..1], z = pulse phase, w = emergence
     pub style: [Vec4; FIREFLY_COUNT],
 }
 
@@ -87,52 +82,142 @@ pub fn firefly_visibility(sun_elevation: f32, rain_intensity: f32) -> f32 {
     (sun_factor * rain_factor).clamp(0.0, 1.0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FireflyState {
+    Dormant,
+    Emerging,
+    CourtshipFlashing,
+    Sheltering,
+}
+
+#[derive(Clone, Copy)]
+struct Microclimate {
+    light: f32,
+    rain: f32,
+    wind: Vec2,
+    gust: f32,
+    shade: f32,
+    player: Vec3,
+}
+
 #[derive(Clone, Debug)]
-pub struct FireflyAgent {
-    pub home: Vec2,
-    pub roam_radius: f32,
-    pub base_height: f32,
-    pub wander_speed: f32,
-    pub wander_phase: f32,
-    pub bob_freq: f32,
-    pub pulse_freq: f32,
-    pub pulse_phase: f32,
-    pub radius: f32,
-    pub hue: f32,
-    pub is_riverbank: bool,
-    pub pos: Vec3,
-    pub pulse: f32,
+struct FireflyAgent {
+    home: Vec2,
+    roam_radius: f32,
+    base_height: f32,
+    wander_speed: f32,
+    wander_phase: f32,
+    bob_freq: f32,
+    pulse_freq: f32,
+    pulse_phase: f32,
+    radius: f32,
+    hue: f32,
+    is_riverbank: bool,
+    pos: Vec3,
+    pulse: f32,
+    state: FireflyState,
+    lift: f32,
+    avoidance: Vec2,
 }
 
 impl FireflyAgent {
-    pub fn evaluate(&mut self, time: f32, wind_dir: Vec2, visibility: f32) {
-        let w = time * self.wander_speed + self.wander_phase;
-        let r = self.roam_radius;
+    fn settle(&mut self) {
+        self.lift = 0.;
+        self.avoidance = Vec2::ZERO;
+        self.pulse = 0.;
+        self.pos = Vec3::new(
+            self.home.x,
+            terrain_height(self.home).max(0.) + 0.06,
+            self.home.y,
+        );
+    }
+
+    // Local phase coupling. Each insect sees only nearby active flashes. Distance
+    // and a longer reply latency in some individuals leave space between waves.
+    fn response(&self, neighbors: &[(Vec3, f32)]) -> f32 {
+        let mut sum = 0.;
+        let mut weight = 0.;
+        for &(p, phase) in neighbors {
+            let d2 = p.distance_squared(self.pos);
+            if phase < 0. || !(0.001..144.).contains(&d2) {
+                continue;
+            }
+            let w = 1. - d2 / 144.;
+            let lag = 0.055 * d2.sqrt() + if self.hue > 0.68 { 0.68 } else { 0. };
+            sum += w * (phase - self.pulse_phase - lag).sin();
+            weight += w;
+        }
+        sum / weight.max(1.)
+    }
+
+    fn step(&mut self, dt: f32, t: f32, c: Microclimate, neighbors: &[(Vec3, f32)]) {
+        use FireflyState::*;
+        let damp = if self.is_riverbank { 1. } else { c.shade };
+        let light = c.light + 0.035 * (1. - damp) + 0.014 * self.hue;
+        let weather_bad = c.rain >= RAIN_HIDE_THRESHOLD
+            || c.gust > if self.state == Sheltering { 1.30 } else { 1.55 };
+        if light >= SUN_MAX_ELEVATION || weather_bad {
+            self.state = if light >= SUN_MAX_ELEVATION {
+                Dormant
+            } else {
+                Sheltering
+            };
+            if self.lift > 0. {
+                self.lift = (self.lift - dt * 0.85).max(0.);
+                self.pulse = (self.pulse - dt * 2.).max(0.);
+                if self.lift == 0. {
+                    self.settle();
+                } else {
+                    let floor = terrain_height(self.pos.xz()).max(0.) + 0.06;
+                    self.pos.y = (self.pos.y - 2. * dt).max(floor);
+                }
+            }
+            return;
+        }
+        self.lift = (self.lift + dt * (0.32 + 0.16 * damp + 0.08 * self.hue)).min(1.);
+        self.state = if self.lift < 1. {
+            Emerging
+        } else {
+            CourtshipFlashing
+        };
+        let sync = if self.state == CourtshipFlashing {
+            self.response(neighbors)
+        } else {
+            0.
+        };
+        self.pulse_phase =
+            (self.pulse_phase + dt * (self.pulse_freq * TAU + 1.38 * sync)).rem_euclid(TAU);
+        let away = self.pos - c.player;
+        let push = away.xz().try_normalize().unwrap_or(Vec2::X)
+            * (1. - smoothstep(0., 2.6, away.length()))
+            * 2.7;
+        self.avoidance = (self.avoidance + push * dt) * (-dt * 0.72).exp();
+        let w = t * self.wander_speed + self.wander_phase;
         let drift = Vec2::new(
-            (w * 0.67).sin() * r + (w * 1.41 + self.wander_phase * 0.7).cos() * (r * 0.35),
-            (w * 0.53 + 0.8).cos() * r + (w * 1.19 - self.wander_phase * 0.6).sin() * (r * 0.35),
-        ) + wind_dir * ((time * 0.31 + self.wander_phase).sin() * 0.45);
-
-        let xz = self.home + drift;
-        let ground = terrain_height(xz).max(0.12);
-        let bob = (time * self.bob_freq + self.wander_phase * 1.9).sin() * 0.34
-            + (time * self.bob_freq * 0.47 + self.pulse_phase).cos() * 0.16;
-        let wy = (ground + self.base_height + bob).max(ground + 0.24);
-        self.pos = Vec3::new(xz.x, wy, xz.y);
-
-        // Asymmetric natural bioluminescent pulse (gentle glow-up, warm peak, restful dim phase)
-        let wave = (time * self.pulse_freq * TAU + self.pulse_phase).sin() * 0.5 + 0.5;
-        let flash = wave.powf(2.2);
-        let shimmer = 0.90 + 0.10 * (time * 5.2 + self.pulse_phase * 2.3).sin();
-        self.pulse = (0.12 + 0.88 * flash) * shimmer * visibility;
+            (w * 0.67).sin() + 0.35 * (w * 1.41).cos(),
+            (w * 0.53 + 0.8).cos() + 0.35 * (w * 1.19).sin(),
+        ) * self.roam_radius
+            + c.wind * ((t * 0.31 + self.wander_phase).sin() * 0.45);
+        let rise = smoothstep(0., 1., self.lift);
+        let goal = self.home + drift * rise + self.avoidance;
+        let xz = self.pos.xz() + (goal - self.pos.xz()).clamp_length_max(dt * 1.45);
+        let bob = (t * self.bob_freq + self.wander_phase * 1.9).sin() * 0.32;
+        let height = 0.06 + (self.base_height + bob) * rise;
+        self.pos = Vec3::new(xz.x, terrain_height(xz).max(0.) + height, xz.y);
+        let wave = 0.5 + 0.5 * self.pulse_phase.cos();
+        let peak = wave * wave * wave;
+        let glow = 0.055 + 0.945 * peak * peak;
+        self.pulse = glow
+            * rise
+            * firefly_visibility(light, c.rain)
+            * (1. - 0.35 * smoothstep(1.1, 1.55, c.gust));
     }
 }
 
 #[derive(Resource, Debug)]
-pub struct FireflySwarm {
-    pub agents: Vec<FireflyAgent>,
-    pub mat: Handle<FirefliesMat>,
-    pub visibility: f32,
+struct FireflySwarm {
+    agents: Vec<FireflyAgent>,
+    mat: Handle<FirefliesMat>,
 }
 
 struct Rng(u32);
@@ -148,7 +233,7 @@ impl Rng {
 
 /// Deterministic placement of 64 fireflies across overlook meadow hollows, woodland margins,
 /// and meandering riverbanks.
-pub fn spawn_initial_fireflies() -> Vec<FireflyAgent> {
+fn spawn_initial_fireflies() -> Vec<FireflyAgent> {
     let mut rng = Rng(0xF1EF_1927);
     let mut agents = Vec::with_capacity(FIREFLY_COUNT);
 
@@ -206,15 +291,18 @@ pub fn spawn_initial_fireflies() -> Vec<FireflyAgent> {
             wander_speed: rng.range(0.24, 0.48),
             wander_phase: rng.range(0.0, TAU),
             bob_freq: rng.range(0.75, 1.45),
-            pulse_freq: rng.range(0.26, 0.52),
+            pulse_freq: rng.range(0.35, 0.44),
             pulse_phase: rng.range(0.0, TAU),
             radius: rng.range(0.030, 0.048),
             hue: rng.next_f32(),
             is_riverbank,
             pos: Vec3::ZERO,
             pulse: 0.0,
+            state: FireflyState::Dormant,
+            lift: 0.,
+            avoidance: Vec2::ZERO,
         };
-        agent.evaluate(0.0, Vec2::X, 0.0);
+        agent.settle();
         agents.push(agent);
     }
 
@@ -262,7 +350,7 @@ impl Plugin for FirefliesPlugin {
             ..default()
         })
         .add_systems(Startup, setup_fireflies.after(super::setup))
-        .add_systems(Update, update_fireflies.after(super::sync_materials));
+        .add_systems(Update, update_fireflies.after(super::woods::update));
     }
 }
 
@@ -272,10 +360,7 @@ fn setup_fireflies(
     mut mats: ResMut<Assets<FirefliesMat>>,
 ) {
     let agents = spawn_initial_fireflies();
-    let mut uniforms = FireflyUniforms::default();
-    for (i, a) in agents.iter().enumerate() {
-        uniforms.style[i] = Vec4::new(a.radius, a.hue, a.pulse_phase, 0.0);
-    }
+    let uniforms = FireflyUniforms::default();
     let mat = mats.add(FirefliesMat { uniforms });
 
     commands.spawn((
@@ -286,77 +371,88 @@ fn setup_fireflies(
         NotShadowCaster,
     ));
 
-    commands.insert_resource(FireflySwarm {
-        agents,
-        mat,
-        visibility: 0.0,
-    });
+    commands.insert_resource(FireflySwarm { agents, mat });
 }
 
+// The scene blends the key light toward the moon. Its elevation alone would
+// silence the swarm at midnight. Use daylight to gate that contribution.
+fn ambient_light(tod: super::TimeOfDaySample, overcast: f32) -> f32 {
+    tod.light_dir.y * tod.day * (1. - 0.18 * overcast)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn update_fireflies(
     time: Res<Time>,
     state: Res<SceneState>,
     wind: Res<WindField>,
     weather: Res<WeatherState>,
     cam: Single<&Transform, With<DownsCamera>>,
+    images: Res<Assets<Image>>,
+    woods: Res<super::woods::Woods>,
     mut swarm: ResMut<FireflySwarm>,
     mut mats: ResMut<Assets<FirefliesMat>>,
 ) {
     let dt = time.delta_secs().min(0.05);
-    let sun_dir = if state.golden_hour {
-        Vec3::new(0.64, 0.165, -0.75).normalize()
-    } else {
-        Vec3::new(0.68, 0.57, -0.55).normalize()
-    };
-    let target_vis = firefly_visibility(sun_dir.y, weather.rain_intensity);
-
-    // On smoke captures snap immediately so frame 5 reflects steady sunset visibility;
-    // in interactive play blend smoothly on [T] or rain changes.
-    if state.smoke {
-        swarm.visibility = target_vis;
-    } else {
-        let rate = (dt * 2.4).min(1.0);
-        swarm.visibility += (target_vis - swarm.visibility) * rate;
-        if swarm.visibility < 0.002 && target_vis == 0.0 {
-            swarm.visibility = 0.0;
-        }
+    let light = ambient_light(state.time_of_day(), weather.overcast);
+    let strength = wind.strength * weather.wind_boost();
+    if light >= SUN_MAX_ELEVATION
+        && swarm
+            .agents
+            .iter()
+            .all(|a| a.state == FireflyState::Dormant && a.lift == 0.)
+    {
+        return;
     }
-
-    let vis = swarm.visibility;
+    let shade = images.get(&woods.shade);
+    // Snapshot before updating so iteration order cannot propagate a whole wave in one frame.
+    let signals: [(Vec3, f32); FIREFLY_COUNT] = std::array::from_fn(|i| {
+        let a = &swarm.agents[i];
+        (
+            a.pos,
+            if a.state == FireflyState::CourtshipFlashing {
+                a.pulse_phase
+            } else {
+                -1.
+            },
+        )
+    });
     let Some(mat) = mats.get_mut(&swarm.mat) else {
         return;
     };
-    mat.uniforms.params = Vec4::new(vis, wind.time, sun_dir.y, weather.rain_intensity);
-
-    // Zero CPU agent work & zero GPU fragment cost at midday / heavy rain!
-    if vis <= 0.001 {
-        return;
-    }
-
-    let cam_xz = cam.translation.xz();
-    let t = wind.time;
-    let wind_dir = wind.main_dir;
-
-    for (i, agent) in swarm.agents.iter_mut().enumerate() {
-        // Gently re-home far-behind fireflies during long walks so the meadow stays alive around the player.
-        if !state.smoke && agent.home.distance_squared(cam_xz) > 95.0 * 95.0 {
-            let offset = agent.home - cam_xz;
-            let wrapped = cam_xz - offset.normalize_or_zero() * 52.0;
-            if agent.is_riverbank {
-                let rc = river_center(wrapped.y);
-                let rw = river_half_width(wrapped.y);
-                let side = if wrapped.x < rc { -1.0 } else { 1.0 };
-                agent.home = Vec2::new(rc + side * (rw + 4.5), wrapped.y);
-            } else {
-                agent.home = wrapped;
+    let mut peak = 0.0f32;
+    let camera = cam.translation.xz();
+    for (i, a) in swarm.agents.iter_mut().enumerate() {
+        if !state.smoke && a.home.distance_squared(camera) > 95. * 95. {
+            let wrapped = camera + (camera - a.home).normalize_or_zero() * 52.;
+            let center = river_center(wrapped.y);
+            let side = if wrapped.x < center { -1. } else { 1. };
+            let bank = river_half_width(wrapped.y);
+            if !a.is_riverbank || (center + side * (bank + 2.5) - camera.x).abs() < 72. {
+                a.home = if a.is_riverbank || (wrapped.x - center).abs() < bank {
+                    Vec2::new(center + side * (bank + 2.5), wrapped.y)
+                } else {
+                    wrapped
+                };
+                a.settle();
             }
         }
-
-        agent.evaluate(t, wind_dir, vis);
-        mat.uniforms.pos_pulse[i] = Vec4::new(agent.pos.x, agent.pos.y, agent.pos.z, agent.pulse);
+        let cover = canopy_at(shade, a.home).max_element();
+        let breeze = breeze_at(&wind, &images, a.home);
+        let climate = Microclimate {
+            light,
+            rain: weather.rain_intensity,
+            wind: breeze.xy(),
+            gust: strength * (1. + 0.5 * breeze.z) * (1. - 0.18 * cover),
+            shade: cover,
+            player: cam.translation,
+        };
+        a.step(dt, wind.time, climate, &signals);
+        peak = peak.max(a.pulse);
+        mat.uniforms.pos_pulse[i] = a.pos.extend(a.pulse);
+        mat.uniforms.style[i] = Vec4::new(a.radius, a.hue, a.pulse_phase, a.lift);
     }
+    mat.uniforms.params = Vec4::new(peak, wind.time, light, weather.rain_intensity);
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,29 +486,125 @@ mod tests {
         assert!(drizzle > 0.2 && drizzle < dusk_vis, "drizzle={drizzle}");
     }
 
-    #[test]
-    fn fireflies_stay_above_terrain_and_pulse_organically() {
-        let mut agents = spawn_initial_fireflies();
-        assert_eq!(agents.len(), FIREFLY_COUNT);
+    fn clear(phase: f32) -> Microclimate {
+        let sample = super::super::eval_time_of_day(phase);
+        Microclimate {
+            light: ambient_light(sample, 0.),
+            rain: 0.,
+            wind: Vec2::X,
+            gust: 1.,
+            shade: 0.,
+            player: Vec3::splat(500.),
+        }
+    }
 
-        let mut min_pulse = f32::INFINITY;
-        let mut max_pulse = 0.0f32;
-        for step in 0..20 {
-            let t = step as f32 * 0.4;
-            for a in &mut agents {
-                a.evaluate(t, Vec2::new(0.8, 0.6), 0.8);
-                let ground = terrain_height(a.pos.xz()).max(0.12);
-                assert!(
-                    a.pos.y >= ground + 0.20,
-                    "firefly clipped below terrain: y={} ground={}",
-                    a.pos.y,
-                    ground
-                );
-                min_pulse = min_pulse.min(a.pulse);
-                max_pulse = max_pulse.max(a.pulse);
+    #[test]
+    fn fireflies_emerge_from_banks_flash_at_night_and_settle_in_storms() {
+        use super::super::{PHASE_MORNING, PHASE_NIGHT, PHASE_SUNSET};
+        use FireflyState::*;
+        let mut swarm = spawn_initial_fireflies();
+        assert_eq!(swarm.len(), FIREFLY_COUNT);
+        let a = swarm.iter_mut().find(|a| a.is_riverbank).unwrap();
+        a.step(0.05, 0., clear(PHASE_MORNING), &[]);
+        assert_eq!(a.state, Dormant);
+        assert_eq!(a.pulse, 0.);
+        let floor = a.pos.y;
+        a.step(0.05, 0.05, clear(PHASE_SUNSET), &[]);
+        assert_eq!(a.state, Emerging);
+        assert!(a.pos.y > floor && a.lift < 0.1);
+        let night = clear(PHASE_NIGHT);
+        let mut min = 1.0f32;
+        let mut max = 0.0f32;
+        for i in 0..180 {
+            a.step(0.05, i as f32 * 0.05, night, &[]);
+            if i > 80 {
+                assert_eq!(a.state, CourtshipFlashing);
+                assert!(a.pos.y >= terrain_height(a.pos.xz()).max(0.) + 0.2);
+                min = min.min(a.pulse);
+                max = max.max(a.pulse);
             }
         }
-        assert!(max_pulse > 0.70, "expected bright pulse peak, got {max_pulse}");
-        assert!(min_pulse < 0.25, "expected dim pulse trough, got {min_pulse}");
+        assert!(min < 0.1 && max > 0.9);
+        let player = a.pos + Vec3::X * 0.5;
+        a.step(0.05, 9.1, Microclimate { player, ..night }, &[]);
+        assert!(a.avoidance.x < 0.);
+        for bad in [
+            Microclimate { rain: 0.6, ..night },
+            Microclimate { gust: 1.8, ..night },
+        ] {
+            for _ in 0..30 {
+                a.step(0.05, 10., bad, &[]);
+            }
+            assert_eq!(a.state, Sheltering);
+            assert_eq!(a.pulse, 0.);
+            assert_eq!(a.lift, 0.);
+            a.step(0.05, 10.5, night, &[]);
+            assert_eq!(a.state, Emerging);
+        }
+        for _ in 0..30 {
+            a.step(0.05, 11., clear(PHASE_MORNING), &[]);
+        }
+        assert_eq!(a.state, Dormant);
+        assert_eq!(a.pulse, 0.);
+    }
+
+    #[test]
+    fn fireflies_answer_local_signals_with_a_distance_delay() {
+        let mut a = spawn_initial_fireflies().remove(0);
+        a.pulse_phase = 0.;
+        a.hue = 0.2;
+        let neighbor = |d: f32| [(a.pos + Vec3::X * d, 1.3)];
+        let close = a.response(&neighbor(2.));
+        let far = a.response(&neighbor(9.));
+        assert!(close > far && far > 0.);
+        assert_eq!(a.response(&neighbor(14.)), 0.);
+        assert_eq!(a.response(&[(a.pos + Vec3::X, -1.)]), 0.);
+    }
+
+    #[test]
+    fn continuous_twilight_and_dawn_drive_the_whole_swarm() {
+        let mut swarm = spawn_initial_fireflies();
+        let dt = 0.05;
+        let steps = (super::super::DAY_CYCLE_SECS / dt) as usize;
+        let started = std::time::Instant::now();
+        let mut saw_flashes = false;
+        for tick in 0..=steps {
+            let t = tick as f32 * dt;
+            let phase = (t / super::super::DAY_CYCLE_SECS).fract();
+            let c = clear(phase);
+            let signals: [(Vec3, f32); FIREFLY_COUNT] = std::array::from_fn(|i| {
+                let a = &swarm[i];
+                (
+                    a.pos,
+                    if a.state == FireflyState::CourtshipFlashing {
+                        a.pulse_phase
+                    } else {
+                        -1.
+                    },
+                )
+            });
+            for a in &mut swarm {
+                a.step(dt, t, c, &signals);
+                assert!(a.pos.is_finite() && (0.0..=1.0).contains(&a.pulse));
+            }
+            if (0.66..0.68).contains(&phase) {
+                assert!(
+                    swarm
+                        .iter()
+                        .all(|a| a.state == FireflyState::CourtshipFlashing)
+                );
+                saw_flashes |= swarm.iter().any(|a| a.pulse > 0.9);
+            }
+        }
+        assert!(saw_flashes);
+        assert!(
+            swarm
+                .iter()
+                .all(|a| a.state == FireflyState::Dormant && a.pulse == 0.)
+        );
+        println!(
+            "firefly simulation mean {:.3} ms/step",
+            started.elapsed().as_secs_f64() * 1000. / (steps + 1) as f64
+        );
     }
 }
