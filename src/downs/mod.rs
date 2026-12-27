@@ -7,6 +7,7 @@ pub mod audio;
 pub mod field;
 pub mod fireflies;
 pub mod grass;
+pub mod player;
 pub mod quality;
 pub mod river_life;
 pub mod understory;
@@ -718,7 +719,12 @@ pub fn setup(
 
     commands.spawn((
         DownsCamera,
-        Camera3d::default(),
+        Camera3d {
+            depth_texture_usages: (bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT
+                | bevy::render::render_resource::TextureUsages::TEXTURE_BINDING).into(),
+            ..default()
+        },
+        player::beam::Pool::default(),
         bevy::render::view::Hdr,
         bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         grading,
@@ -883,8 +889,8 @@ pub fn setup(
 pub fn control(
     time: Res<Time>,
     real_time: Res<Time<Real>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<AccumulatedMouseMotion>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<AccumulatedMouseMotion>),
+    mut view: ResMut<player::View>,
     mut state: ResMut<SceneState>,
     woods: Res<woods::Woods>,
     mut wind_field: ResMut<wind::WindField>,
@@ -904,7 +910,8 @@ pub fn control(
         exit.write(AppExit::Success);
         return;
     }
-    if keys.just_pressed(KeyCode::KeyV) {
+    view.begin(&keys, &mut cam, tour.active);
+    if keys.just_pressed(KeyCode::F2) {
         win.present_mode = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
             bevy::window::PresentMode::AutoVsync
         } else {
@@ -952,7 +959,7 @@ pub fn control(
         } else {
             5.8
         };
-        let motion = Quat::from_rotation_y(yaw) * input * speed;
+        let motion = view.motion(Quat::from_rotation_y(yaw) * input, speed, dt);
         let next = woods.walk(cam.translation.xz(), motion.xz() * dt);
         cam.translation.x = next.x;
         cam.translation.z = next.y;
@@ -986,13 +993,14 @@ pub fn control(
         slot.z = (slot.z - dt * 0.55).max(0.0);
     }
     let pos_xz = cam.translation.xz();
-    if pos_xz.distance_squared(state.last_step) > 0.65 * 0.65 {
+    if !view.third && pos_xz.distance_squared(state.last_step) > 0.65 * 0.65 {
         state.last_step = pos_xz;
         let idx = state.trail_idx;
         state.trail[idx] = Vec4::new(pos_xz.x, pos_xz.y, 1.0, 0.0);
         state.trail_idx = (idx + 1) % 4;
     }
 
+    view.follow(&mut cam, &woods, dt, tour.active);
     for mut t in &mut sky_follow {
         t.translation.x = cam.translation.x;
         t.translation.z = cam.translation.z;
@@ -1059,6 +1067,7 @@ pub fn control(
 
 #[allow(clippy::too_many_arguments)]
 pub fn sync_materials(
+    view: Res<player::View>,
     state: Res<SceneState>,
     wind_field: Res<wind::WindField>,
     local_field: Res<field::LocalField>,
@@ -1133,7 +1142,7 @@ pub fn sync_materials(
         m.atmos = sky_atmos;
         m.moon = sky_moon;
     }
-    let contact = Vec4::new(pos_xz.x, pos_xz.y, 0.0, 0.0);
+    let contact = view.contact(pos_xz);
     for mut ring in &mut grass_rings {
         ring.uniforms.lighting = lighting;
         ring.uniforms.sky_state = sky_state;

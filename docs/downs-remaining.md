@@ -28,7 +28,15 @@
 - [x] Add real-life diurnal & weather-driven creature lifecycle AI (`0.026 ms` CPU): canopy-roosting/foraging/soaring/river-skimming/startling birds, flower-seeking/feeding/sheltering butterflies, patrolling/hovering/intercepting/perching dragonflies, synchronized twilight/night courtship fireflies, and boulder-avoiding/fleeing river fish.
 - [x] Add spatial nature soundscape (`brook.ogg`, `breeze.ogg`, `canopy.ogg`, `surf.ogg`) anchored to river/canopy/wind/rain with automatic `--smoke` mute and `[M]` toggle.
 - [ ] Terrestrial wildlife (rabbits/deer) once realistic licensed 3D models are sourced (no procedural block animals).
-- [ ] Keep playable character on hold until a genuinely realistic licensed rig with layered cloth/hair is sourced.
+- [x] Play as the [Microsoft Rocketbox](Rocketbox-LICENSE.md) traveler. Press V for the shoulder camera, Shift to sprint, F to override the automatic dusk flashlight and F2 for VSync. First person remains the default.
+
+### Playable character
+
+The traveler uses the idle, walk and run clips in `Male_Adult_05.glb`. Foot placement samples the terrain and the planted foot bends grass. The right arm reaches for the flashlight after the animation blend. The torch lights PBR surfaces directly and a depth pass carries the beam onto the meadow. The depth pass approximates reflected light and contact shadows. It cannot see occluders outside the camera view.
+
+Run `blender -b -P tools/tailor_character.py` from the project root to regenerate `assets/downs_tailoring.bin`. The bake fits the cloak, mantle, folded hood, scarf and hair ribbons to the idle rig. The runtime projects Verlet particles against animated capsules at 90 Hz. The wool shader generates its twill and braid from panel coordinates. The solver approximates body contact and has no full cloth self-collision.
+
+Use `--smoke --third` for the shoulder view. Add `--stride` to sprint during capture, `--sunset` for low sun or `--night` for the automatic torch.
 
 ## Character references
 
