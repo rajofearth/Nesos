@@ -6,6 +6,7 @@
 //   4. Root-to-ground color blending (`ground_tint`), strong root AO (0.76), true two-sided backlit translucency,
 //      and Tokuyoshi-Kaplanyan `normal_spread` specular AA (zero harsh sub-pixel sparkle!).
 
+#import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::view_transformations::position_world_to_clip
 
@@ -385,11 +386,11 @@ fn vertex(v: Vertex) -> VertexOutput {
         world_n = normalize(mix(hill_n, curved_n, 0.55 * smoothstep(0.0, 0.55, t)));
 
         // === FRESH SUNLIT KCD2 / BEVY-GRASS (`wildflower_meadow.grass.ron`) NATURAL PALETTE ===
-        let lush_root = vec3<f32>(0.055, 0.112, 0.028);
-        let lush_tip  = vec3<f32>(0.245, 0.365, 0.088);
+        let lush_root = vec3<f32>(0.046, 0.109, 0.035);
+        let lush_tip  = vec3<f32>(0.186, 0.316, 0.099);
         let dry_root  = vec3<f32>(0.088, 0.115, 0.036);
-        let dry_tip   = vec3<f32>(0.345, 0.315, 0.102);
-        let bank_tip  = vec3<f32>(0.165, 0.295, 0.072);
+        let dry_tip   = vec3<f32>(0.296, 0.290, 0.119);
+        let bank_tip  = vec3<f32>(0.131, 0.269, 0.089);
 
         let r_col = mix(lush_root, dry_root, macro_dry);
         var t_col = mix(lush_tip, dry_tip, macro_dry);
@@ -400,10 +401,10 @@ fn vertex(v: Vertex) -> VertexOutput {
 
         // 18% of clumps drift warmly toward dry hay/straw (KCD2 sunlit meadow warmth)
         let is_straw_clump = step(0.82, fract(clump_hash * 5.3));
-        col = mix(col, straw_of(col), 0.42 * is_straw_clump);
+        col = mix(col, straw_of(col), 0.34 * is_straw_clump);
 
         // Gentle sun-bleached tips on upper blades
-        let dry_tip_amt = 0.22 * smoothstep(0.52, 1.0, t) * (0.35 + 1.05 * strand_r3);
+        let dry_tip_amt = 0.16 * smoothstep(0.52, 1.0, t) * (0.35 + 1.05 * strand_r3);
         col = mix(col, straw_of(col) * 1.05, min(dry_tip_amt, 0.72));
 
         // 4% fully dry straw blades scattered through the turf
@@ -506,7 +507,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let root_ao = in.look_a.x;
     let sheen = in.look_a.y;
     let translucency = in.look_a.z;
-    let dist = in.look_a.w;
     let t = in.t_val;
 
     let V = normalize(view.world_position - p);
@@ -518,8 +518,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let day = clamp(grass.lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, grass.lighting.y)) * day;
 
-    let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - grass.sky_state.xy, 0.0).r;
-    let csh = 1.0 - 0.34 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
+    let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - grass.sky_state.xy, 0.0).r;
+    let csh = 1.0 - 0.42 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
 
     // Deep root shadow + crisp directional contrast + soft chlorophyll backlighting on thinner upper blade tips!
     let raw_sun = dot(N, sun_dir);
@@ -529,7 +529,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     // Fade narrow highlights as the last section falls below a pixel.
     let tip_coverage = 1.0 - 0.55 * smoothstep(0.045, 0.24, fwidth(t));
     let tip_thin = smoothstep(0.24, 1.0, t) * tip_coverage;
-    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.14, 1.12, 0.61) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
+    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.08, 1.09, 0.76) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
     // Soft all-angle tip rim/backlighting + strong sun-facing forward scatter through thin sunlit tips
     let back_align = clamp(dot(-V, normalize(sun_dir + lit_n * 0.18)), 0.0, 1.0);
     let view_sss = pow(back_align, 2.8) * translucency * (0.20 + 1.05 * tip_thin);
@@ -555,35 +555,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         + vec3<f32>(0.064866, 0.052850, 0.036904) * lit_n.x
         + vec3<f32>(0.255104, 0.272551, 0.301435) * lit_n.y
         + vec3<f32>(-0.126480, -0.096465, -0.059008) * lit_n.z;
-    let woods_s = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
+    let shade = canopy_shadow(woods, linear_sampler, p.xz, sun_dir, false);
     let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
-                * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.72, 0.82), woods_s.b);
+                * grove_fill(shade);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.32, 1.13, 0.54) * (view_sss * 0.92 + tip_glow));
-    let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.21, 1.10, 0.70) * (view_sss * 0.92 + tip_glow));
+    let spec_tint = vec3<f32>(0.84, 0.91, 0.75);
     let root_amb = mix(0.64, 1.0, smoothstep(0.0, 0.60, t));
-    var color = (in.base_col * ambient * root_amb + sun_col * csh * (1.0 - 0.78 * woods_s.r) * (direct_diffuse + spec_tint * spec)) * root_ao;
-
-    // Matching natural atmospheric depth haze
-    let fog_day = vec3<f32>(0.54, 0.61, 0.70);
-    let fog_night = vec3<f32>(0.008, 0.018, 0.042);
-    var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
-    let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day;
-
-    let fog_d = max(dist - 78.0, 0.0);
-    let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.025);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00125, 0.0030, 1.0 - day) * (0.55 + 0.65 * h_fall));
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
+    var color = (in.base_col * ambient * root_amb + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec)) * root_ao;
 
     // Thin edges flicker between the sunlit blade and its darker neighbours.
     // Estimate the fraction of each pixel inside the ribbon, then filter
     // that contrast toward shaded foliage under the same sky and canopy.
     let footprint = max(fwidth(in.edge), vec2<f32>(0.0001));
     let coverage = smoothstep(vec2<f32>(0.0), footprint * 0.85, in.edge);
-    let turf = vec3<f32>(0.105, 0.145, 0.041)
-        * (ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * 0.55);
-    color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.54 * (1.0 - fog_t));
-    return vec4<f32>(color, 1.0);
+    let turf = vec3<f32>(0.088, 0.140, 0.055)
+        * (ambient + sun_col * csh * shade.x * 0.55);
+    color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.54);
+    return vec4<f32>(valley_air(color, view.world_position, -V, distance(p, view.world_position),
+        in.clip_position.xy, grass.lighting, grass.sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);
 }
