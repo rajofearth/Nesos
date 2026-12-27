@@ -4,6 +4,7 @@
 //! 6-species GPU-instanced opaque meadow flora, and live 2D spatial wind simulation.
 
 pub mod audio;
+pub mod fauna;
 pub mod field;
 pub mod fireflies;
 pub mod grass;
@@ -702,7 +703,9 @@ pub fn setup(
     grading.midtones.contrast = 1.07;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if std::env::args().any(|a| a == "--floor") {
+    let initial_cam = if std::env::args().any(|a| a == "--fauna") {
+        fauna::view()
+    } else if std::env::args().any(|a| a == "--floor") {
         woodland_floor()
     } else if std::env::args().any(|a| a == "--grove") {
         grove_view()

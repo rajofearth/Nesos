@@ -27,7 +27,7 @@
 
 - [x] Add real-life diurnal & weather-driven creature lifecycle AI (`0.026 ms` CPU): canopy-roosting/foraging/soaring/river-skimming/startling birds, flower-seeking/feeding/sheltering butterflies, patrolling/hovering/intercepting/perching dragonflies, synchronized twilight/night courtship fireflies, and boulder-avoiding/fleeing river fish.
 - [x] Add spatial nature soundscape (`brook.ogg`, `breeze.ogg`, `canopy.ogg`, `surf.ogg`) anchored to river/canopy/wind/rain with automatic `--smoke` mute and `[M]` toggle.
-- [ ] Terrestrial wildlife (rabbits/deer) once realistic licensed 3D models are sourced (no procedural block animals).
+- [x] Terrestrial wildlife. Six red deer graze, drink at dawn and dusk, and bed under trees at night or in heavy rain. Three foxes patrol the margins, seven rabbits forage near cover, and five ducks paddle along the river. All four use the rigged SurvivalProps models with skinned animation and packed PBR textures. Run `downs --smoke --fauna` for the grove close-up or add `--night` for moonlight.
 - [ ] Keep playable character on hold until a genuinely realistic licensed rig with layered cloth/hair is sourced.
 
 ## Character references
