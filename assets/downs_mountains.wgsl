@@ -2,6 +2,7 @@
 // Uses domain-warped ridged multifractal + glacial U-valley carving + geological cliff/heather/snow
 // strata + 2-component RDR2/Death Stranding valley-mist & blue-violet Rayleigh aerial perspective!
 
+#import "downs_sky.wgsl"::{cloud_plane, valley_air}
 #import bevy_pbr::{
     forward_io::{Vertex, VertexOutput},
     mesh_view_bindings::view,
@@ -269,10 +270,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     albedo = mix(albedo, vec3<f32>(0.84, 0.87, 0.92), snow_alt * 0.90);
 
     let overcast = weather_info.z;
-    let twilight = weather_info.w;
 
     // Cloud shadows sweeping across distant highland faces!
-    let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 920.0 - sky_state.xy, 0.0).r;
+    let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.38 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
 
     let sun_col = mix(vec3<f32>(0.26, 0.36, 0.56), mix(vec3<f32>(1.85, 1.62, 1.30), vec3<f32>(2.15, 0.92, 0.36), dusk), day);
@@ -289,26 +289,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let ndl = max(dot(N, sun_dir), 0.0);
     var col = albedo * (ambient + sun_col * csh * hedge_shadow * ndl);
 
-    // Crisp 2-Component RDR2 / Death Stranding Aerial Perspective matched to baked HDRI / night horizon!
-    let avg_y = max(0.5 * (view.world_position.y + p.y) - 10.0, 0.0);
-    let mist_density = (0.00020 + 0.00018 * overcast) * exp(-avg_y * 0.0095);
-    let mist_t = 1.0 - exp(-dist * mist_density);
-    let rayleigh_ext = 1.0 - exp(-dist * vec3<f32>(0.00010, 0.00014, 0.00021));
-
-    let sun_dot = max(dot(ray_dir, sun_dir), 0.0);
-    let day_base = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.46, 0.50, 0.55), overcast);
-    var night_base = mix(vec3<f32>(0.032, 0.052, 0.095), vec3<f32>(0.028, 0.042, 0.072), overcast);
-    night_base = mix(night_base, vec3<f32>(0.16, 0.11, 0.19), twilight * 0.55);
-    var cool_haze = mix(night_base, day_base, day);
-    cool_haze = mix(cool_haze, vec3<f32>(0.84, 0.59, 0.42), dusk * (0.88 - 0.22 * overcast));
-    let warm_glow = mix(vec3<f32>(0.96, 0.86, 0.68), vec3<f32>(1.15, 0.72, 0.40), dusk);
-    let haze_col = mix(cool_haze, warm_glow, pow(sun_dot, 6.0) * (0.35 + 0.45 * dusk) * day * (1.0 - 0.70 * overcast));
-
-    col = mix(col, haze_col, clamp(rayleigh_ext, vec3<f32>(0.0), vec3<f32>(0.94)));
-    col = mix(col, haze_col * mix(1.02, 1.06, day), clamp(mist_t * 0.88, 0.0, 0.92));
-
-    // Blend bottom skirt smoothly into horizon haze so no hard cutoff ever appears.
-    let far_fade = smoothstep(5400.0, 6750.0, dist);
-    col = mix(col, haze_col, far_fade * 0.85);
-    return vec4<f32>(col, 1.0);
+    let path = dist + 7200.0 * smoothstep(5400.0, 6750.0, dist);
+    return vec4<f32>(valley_air(col, view.world_position, ray_dir, path, in.position.xy,
+        lighting, sky_state.xyz, clouds_tex, linear_sampler, clouds_tex, false), 1.0);
 }

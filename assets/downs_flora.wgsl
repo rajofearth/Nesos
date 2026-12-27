@@ -1,6 +1,8 @@
 // Short grass, rosettes, flower colonies and damp-ground sedges.
 // CPU compaction supplies the same stable world-space roots for both passes.
 
+#import "downs_grass.wgsl"::local_wind_gust
+#import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::view_transformations::position_world_to_clip
 
@@ -81,20 +83,6 @@ fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
     let wear = smoothstep(0.64, 0.78, broad * 0.32 + detail * 0.68);
     let growth = broad * 0.58 + detail * 0.42;
     return vec2<f32>(wear, mix(0.68, 1.52, smoothstep(0.29, 0.68, growth)));
-}
-
-fn local_wind_gust(p: vec2<f32>, time: f32, wind_vec: vec2<f32>, gust: f32) -> vec2<f32> {
-    let wlen = length(wind_vec);
-    let wdir = select(vec2<f32>(0.78, -0.62), wind_vec / max(wlen, 1e-4), wlen > 1e-4);
-    let wperp = vec2<f32>(-wdir.y, wdir.x);
-    let along = dot(p, wdir);
-    let across = dot(p, wperp);
-    let wave1 = sin(along * 0.42 - time * 2.35 + sin(across * 0.28 + time * 0.75) * 1.4) * 0.5 + 0.5;
-    let wave2 = sin(along * 0.95 - time * 3.80 - across * 0.55) * 0.5 + 0.5;
-    let eddy = sin(across * 0.68 + along * 0.31 - time * 1.95) * cos(along * 0.52 - across * 0.44 + time * 1.35);
-    let gust_scale = (0.38 + 0.92 * wave1 * wave1 + 0.45 * wave2) * (0.82 + 0.55 * gust);
-    let cross_swirl = wperp * (eddy * (0.24 + 0.38 * wlen + 0.25 * gust));
-    return wind_vec * gust_scale + cross_swirl;
 }
 
 fn cull_vert() -> VertexOutput {
@@ -233,8 +221,8 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
         clamp(bank_moisture * 0.65, 0.0, 0.7),
     );
     let r_col = mix(vec3<f32>(0.042, 0.088, 0.022), vec3<f32>(0.068, 0.094, 0.030), macro_dry * 0.80);
-    var t_col = mix(vec3<f32>(0.172, 0.274, 0.062), vec3<f32>(0.242, 0.240, 0.076), macro_dry * 0.80);
-    t_col = mix(t_col, vec3<f32>(0.115, 0.220, 0.052), clamp(bank_moisture * 0.55, 0.0, 0.55));
+    var t_col = mix(vec3<f32>(0.139, 0.252, 0.078), vec3<f32>(0.211, 0.219, 0.087), macro_dry * 0.80);
+    t_col = mix(t_col, vec3<f32>(0.092, 0.204, 0.067), clamp(bank_moisture * 0.55, 0.0, 0.55));
 
     let shade = mix(0.84, 1.14, macro_n) * (0.90 + 0.20 * strand_hash.x);
     var col = mix(r_col, t_col, pow(t, 0.72)) * shade;
@@ -598,7 +586,6 @@ fn vs_flora(v: Vertex) -> VertexOutput {
 
 // ============================================================================
 // LEAN FRAGMENT SHADER (matches downs_grass.wgsl SH probe, sun/sunset, shadows)
-// All flora layers lie within <38 m (<78 m fog start), skipping dead fog math!
 // ============================================================================
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
@@ -616,15 +603,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let day = clamp(grass.lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, grass.lighting.y)) * day;
 
-    let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - grass.sky_state.xy, 0.0).r;
-    let csh = 1.0 - 0.34 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
+    let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - grass.sky_state.xy, 0.0).r;
+    let csh = 1.0 - 0.42 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
 
     let raw_sun = dot(N, sun_dir);
     let backlit = raw_sun < 0.0;
     let lit_n = select(N, -N, backlit);
     let ndl = clamp(dot(lit_n, sun_dir) * 0.84 + 0.16, 0.10, 1.0);
     let tip_thin = smoothstep(0.24, 1.0, t);
-    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.14, 1.12, 0.61) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
+    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.08, 1.09, 0.76) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
     let sss_d = clamp(dot(-V, normalize(sun_dir + lit_n * 0.18)), 0.0, 1.0);
     let sss_q = sss_d * sss_d;
     let view_sss = sss_q * sss_d * translucency * (0.20 + 1.05 * tip_thin);
@@ -645,14 +632,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         + vec3<f32>(0.064866, 0.052850, 0.036904) * lit_n.x
         + vec3<f32>(0.255104, 0.272551, 0.301435) * lit_n.y
         + vec3<f32>(-0.126480, -0.096465, -0.059008) * lit_n.z;
-    let woods_s = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
+    let shade = canopy_shadow(woods, linear_sampler, p.xz, sun_dir, false);
     let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
-                * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.72, 0.82), woods_s.b);
+                * grove_fill(shade);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.32, 1.13, 0.54) * (view_sss * 0.92 + tip_glow));
-    let spec_tint = vec3<f32>(0.88, 0.92, 0.64);
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.21, 1.10, 0.70) * (view_sss * 0.92 + tip_glow));
+    let spec_tint = vec3<f32>(0.84, 0.91, 0.75);
     let root_amb = mix(0.64, 1.0, smoothstep(0.0, 0.60, t));
-    let color = (in.base_col * ambient * root_amb + sun_col * csh * (1.0 - 0.78 * woods_s.r) * (direct_diffuse + spec_tint * spec)) * root_ao;
+    let color = (in.base_col * ambient * root_amb + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec)) * root_ao;
 
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(valley_air(color, view.world_position, -V, distance(p, view.world_position),
+        in.clip_position.xy, grass.lighting, grass.sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);
 }

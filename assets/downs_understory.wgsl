@@ -1,3 +1,5 @@
+#import "downs_grass.wgsl"::local_wind_gust
+#import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
 #import bevy_pbr::{forward_io::Vertex,mesh_functions,mesh_view_bindings::view,view_transformations::position_world_to_clip}
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> sun_kind: vec4<f32>;
@@ -29,11 +31,20 @@ fn vertex(v:Vertex)->Varyings{
     let seed=fract(dot(root.xz,vec2(0.271,0.522)));
     let height=max(p.y-root.y,0.);
     if !stone && v.uv.y>=-1. {
-        let wind=textureSampleLevel(wind_tex,samp,(root.xz-breeze.xy)/sky.w+0.5,0.).xy;
-        let flutter=sin(dot(p,vec3(7.,2.,3.))-breeze.z*3.7);
-        let bend=select(.053,.086,fern)*height*height;
-        let sway=wind*breeze.w*bend*(.78+.22*flutter);
-        p+=vec3(sway.x,0.,sway.y);
+        let field=textureSampleLevel(wind_tex,samp,(root.xz-breeze.xy)/sky.w+0.5,0.);
+        let gust=local_wind_gust(root.xz,breeze.z,field.xy*breeze.w,field.z);
+        let drive=gust*inverseSqrt(1.+.35*dot(gust,gust));
+        let side=vec2(-drive.y,drive.x);
+        let arm=p.xz-root.xz;
+        let phase=dot(arm,vec2(4.7,3.2))+seed*6.28;
+        let bend=drive*select(.064,.15,fern)*min(height*height,1.8);
+        let reach=saturate(length(arm)*1.6)*smoothstep(.02,.42,height);
+        let bob=sin(phase-breeze.z*3.3)*reach;
+        let tip=select(saturate(v.uv.x)*step(0.,v.uv.y),reach,fern);
+        let ripple=sin(phase*2.8+height*5.1-breeze.z*11.6)*tip;
+        let sway=bend+side*(.038*bob+.018*ripple);
+        let drop=(.024*bob+.012*ripple)*length(drive)-.18*length(bend);
+        p+=vec3(sway.x,drop,sway.y);
     }
     o.plant=vec3(seed,height,distance(root.xz,view.world_position.xz));
     o.p=p;
@@ -61,11 +72,11 @@ fn fragment(i:Varyings)->@location(0) vec4<f32>{
         if px<smoothstep(22.,29.,dist) {discard;}
     }
 
-    let canopy=textureSampleLevel(shade_tex,samp,fract(i.p.xz/1024.),0.);
-    let clouds=textureSampleLevel(cloud_tex,samp,fract(i.p.xz/520.-sky.xy),0.).r;
+    let shade=canopy_shadow(shade_tex,samp,i.p.xz,sun_kind.xyz,false);
+    let clouds=textureSampleLevel(cloud_tex,samp,fract(cloud_plane(i.p,sun_kind.xyz)-sky.xy),0.).r;
     let overcast=smoothstep(.56,.92,sky.z);
     let wet=smoothstep(.72,.96,sky.z);
-    let light=(1.-.72*canopy.r)*(1.-.34*day*smoothstep(.84-sky.z,1.12-sky.z,clouds))*(1.-.42*overcast);
+    let light=shade.x*(1.-.42*day*smoothstep(.84-sky.z,1.12-sky.z,clouds))*(1.-.42*overcast);
     let dusk=(1.-smoothstep(.09,.38,sun_kind.y))*day;
     let sun=mix(vec3(.14,.20,.36),mix(vec3(1.68,1.50,1.18),vec3(2.08,.95,.39),dusk),day);
     var N=normalize(i.N);
@@ -94,11 +105,13 @@ fn fragment(i:Varyings)->@location(0) vec4<f32>{
     let dusk_ir=vec3(.309567,.311636,.320766)+vec3(.064866,.052850,.036904)*N.x+vec3(.255104,.272551,.301435)*N.y+vec3(-.126480,-.096465,-.059008)*N.z;
     let night_ir=vec3(.020,.032,.056)+vec3(.012,.018,.034)*max(N.y,0.);
     let fill=mix(night_ir,max(mix(day_ir,dusk_ir,dusk),vec3(.08))*mix(vec3(1.),vec3(.78,.82,.87),overcast*.55),day);
-    let ambient=fill*mix(vec3(1.),vec3(.65,.76,.86),canopy.b);
+    let ambient=fill*grove_fill(shade);
     let irradiance=ambient+sun*light*(max(0.,dot(N,sun_kind.xyz))+trans);
     let H=normalize(sun_kind.xyz+V);
     let fres=pow(1.-clamp(dot(N,V),0.,1.),4.);
     let spec=pow(max(dot(N,H),0.),mix(18.,38.,wet))*(select(.06,.16,fern||leaf)+.24*wet)*light;
     let contact=.54+.46*smoothstep(.01,.53,height);
-    return vec4((albedo*irradiance+sun*spec+fill*fres*wet*.22)*contact,1.);
+    let col=(albedo*irradiance+sun*spec+fill*fres*wet*.22)*contact;
+    return vec4(valley_air(col,view.world_position,-V,distance(i.p,view.world_position),
+        i.clip.xy,vec4(sun_kind.xyz,day),sky.xyz,cloud_tex,samp,shade_tex,true),1.);
 }

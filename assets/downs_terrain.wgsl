@@ -5,6 +5,7 @@
 //     opening into chalk-streaked English/Bohemian rolling downs and subtle distant pasture patchwork!
 //   - EnglandRPG-inspired anti-tiling far patch offset blend (kills plastic smooth distant hills!).
 
+#import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
 #import bevy_pbr::{
     forward_io::{Vertex, VertexOutput},
     mesh_functions,
@@ -331,8 +332,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let big_field = snoise(p.xz * 0.0042 + vec2<f32>(-11.3, 6.8));
     let dry_patch = smoothstep(-0.24, 0.64, macro_n + 0.30 * upland_t + 0.24 * big_field);
 
-    let olive_turf = vec3<f32>(0.118, 0.168, 0.056);
-    let warm_pasture = vec3<f32>(0.185, 0.212, 0.075);
+    let olive_turf = vec3<f32>(0.100, 0.162, 0.063);
+    let warm_pasture = vec3<f32>(0.161, 0.200, 0.082);
     let golden_hay = vec3<f32>(0.265, 0.235, 0.102);
     var meadow_col = mix(olive_turf, warm_pasture, smoothstep(0.14, 0.78, turf_macro.g * 1.45 + 0.28 * macro_n));
     meadow_col = mix(meadow_col, golden_hay, dry_patch * 0.44);
@@ -397,7 +398,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let rain_wet = weather_info.x;
     let rain_i = weather_info.y;
     let overcast = weather_info.z;
-    let twilight = weather_info.w;
 
     // Rain puddles + damp soil rims in lower meadow basins (guarded to y < 3.5 m -> skips 2 snoise/px on 90% of hills!).
     var damp_rim = 0.0;
@@ -469,17 +469,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let micro_tuft_ao = 0.74 + 0.26 * (1.0 - clump_here.a * 0.65);
 
-    let cd = textureSampleLevel(clouds_tex, linear_sampler, p.xz / 520.0 - sky_state.xy, 0.0).r;
-    let csh = 1.0 - 0.34 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+    let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - sky_state.xy, 0.0).r;
+    let csh = 1.0 - 0.42 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
     let sun_col = mix(vec3<f32>(0.30, 0.40, 0.60), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
     let ndl = max(dot(N, sun_dir), 0.0);
-    let woods_s = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
+    let shade = canopy_shadow(woods, linear_sampler, p.xz, sun_dir, true);
     let night_amb = vec3<f32>(0.058, 0.084, 0.140) * (0.65 + 0.35 * max(N.y, 0.0));
     let ambient = mix(night_amb, sky_irradiance(N, dusk), day)
                 * mix(1.0, micro_tuft_ao, grass_zone)
-                * mix(vec3<f32>(1.0), vec3<f32>(0.58, 0.68, 0.78), woods_s.b);
+                * grove_fill(shade);
 
-    var color = albedo * (ambient + sun_col * csh * (1.0 - 0.78 * woods_s.r) * tuft_shadow * hedge_shadow * ndl);
+    var color = albedo * (ambient + sun_col * csh * shade.x * tuft_shadow * hedge_shadow * ndl);
 
     if wet_total > 0.02 {
         let R = reflect(-V, N);
@@ -490,7 +490,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let gloss = clamp(1.0 - roughness, 0.0, 1.0);
         let spec_pow = mix(28.0, 260.0, max(standing_all, gloss * 0.55));
         let spec_mul = (0.28 + 1.65 * standing_all + 0.32 * rain_wet) * (1.0 - 0.55 * overcast);
-        let spec = pow(max(dot(N, H), 0.0), spec_pow) * spec_mul * csh;
+        let spec = pow(max(dot(N, H), 0.0), spec_pow) * spec_mul * csh * shade.x;
         let film = mix(0.035 * rain_wet, 0.0, standing_all);
         let refl_weight = (film + fresnel * mix(0.26, 0.92, standing_all)) * wet_total;
         color = mix(color, sky_refl, refl_weight) + sun_col * spec * wet_total;
@@ -499,17 +499,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let fog_day = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.46, 0.50, 0.55), overcast);
-    var fog_night = mix(vec3<f32>(0.032, 0.052, 0.095), vec3<f32>(0.028, 0.042, 0.072), overcast);
-    fog_night = mix(fog_night, vec3<f32>(0.16, 0.11, 0.19), twilight * 0.55);
-    var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * (0.88 - 0.22 * overcast));
-    let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day * (1.0 - 0.72 * overcast);
-
-    let fog_d = max(dist - 78.0, 0.0);
-    let h_fall = exp(-max(p.y - 4.0, 0.0) * 0.025);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00125 + 0.00055 * overcast, 0.0024, 1.0 - day) * (0.55 + 0.65 * h_fall));
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(valley_air(color, view.world_position, -V, dist, in.position.xy,
+        lighting, sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);
 }
