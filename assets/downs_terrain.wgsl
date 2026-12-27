@@ -244,38 +244,37 @@ fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32, overcast: f
     return mix(night_col, day_col, day);
 }
 
-// Fast 2x2 jittered cell expanding raindrop ripple rings -> returns (slope_x, slope_z, crest_glint).
-fn rain_ripples_layer(xz: vec2<f32>, t: f32, scale: f32, speed: f32) -> vec3<f32> {
-    let uv = xz * scale;
+// A brief impact and one soft capillary crest. Each impact gets a new
+// center, lifetime and radius. Its whole support fits the 2x2 neighborhood.
+fn puddle_drops(xz: vec2<f32>, t: f32, rain: f32, pixel: f32) -> vec3<f32> {
+    let uv = mat2x2<f32>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.6, 0.8)) * xz * 2.35;
     let base = floor(uv - 0.5);
-    var acc_grad = vec2<f32>(0.0);
-    var acc_crest = 0.0;
-    for (var j: i32 = 0; j <= 1; j = j + 1) {
-        for (var i: i32 = 0; i <= 1; i = i + 1) {
+    var gradient = vec2<f32>(0.0);
+    var light = 0.0;
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
             let cell = base + vec2<f32>(f32(i), f32(j));
-            let h1 = hash21(cell + vec2<f32>(1.3, 7.1));
-            let h2 = hash21(cell + vec2<f32>(19.7, 3.9));
-            let h3 = hash21(cell + vec2<f32>(11.4, 27.3));
-            let cycle = t * (speed + 0.35 * h3) + h1 * 13.7;
-            let drop_id = floor(cycle);
-            let life = fract(cycle);
-            let jx = hash21(cell + vec2<f32>(drop_id * 3.7, 5.1));
-            let jz = hash21(cell + vec2<f32>(8.3, drop_id * 4.3));
-            let center = cell + vec2<f32>(0.20 + 0.60 * jx, 0.20 + 0.60 * jz);
-            let dvec = uv - center;
-            let d = length(dvec);
-            let r = life * 0.37;
-            let delta = d - r;
-            if abs(delta) < 0.11 {
-                let env = sin(life * 3.14159265) * (1.0 - life) * exp(-delta * delta * 340.0);
-                let wave = cos(delta * 46.0);
-                let dir = dvec / max(d, 0.001);
-                acc_grad += dir * (wave * env);
-                acc_crest += max(sin(delta * 46.0), 0.0) * env;
-            }
+            let cycle = t * (1.32 + 0.76 * hash21(cell + 7.2)) + hash21(cell + 2.3);
+            let event = cell + floor(cycle) * vec2<f32>(3.71, 6.29);
+            let strength = hash21(event + 16.2);
+            if strength > rain { continue; }
+            let jitter = vec2<f32>(hash21(event + 8.7), hash21(event + 4.5));
+            let offset = uv - (cell + 0.11 + 0.78 * jitter);
+            let d = length(offset);
+            let age = fract(cycle);
+            let size = hash21(event + 1.7);
+            let r = mix(0.19, 0.42, size) * age * (1.35 - 0.35 * age);
+            let width = 0.015 + age * 0.023 + min(pixel, 0.025) * 1.2;
+            let x = (d - r) / width;
+            let decay = (1.0 - age) * (1.0 - age) * smoothstep(0.0, 0.14, age);
+            let crest = exp(-x * x) * decay * (0.42 + 0.58 * size);
+            let core = exp(-d * d * 1250.0) * (1.0 - smoothstep(0.015, 0.16, age));
+            gradient += (offset / max(d, 0.001)) * (2.0 * x * crest - core);
+            light += 0.14 * crest + 0.37 * core;
         }
     }
-    return vec3<f32>(acc_grad, acc_crest);
+    let dir = vec2<f32>(dot(gradient, vec2<f32>(0.8, 0.6)), dot(gradient, vec2<f32>(-0.6, 0.8)));
+    return vec3<f32>(dir, light);
 }
 
 @vertex
@@ -403,11 +402,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Rain puddles + damp soil rims in lower meadow basins (guarded to y < 3.5 m -> skips 2 snoise/px on 90% of hills!).
     var damp_rim = 0.0;
     var standing = 0.0;
+    var puddle_d = 0.0;
     if p.y < 3.5 {
         let pt = puddle_table(p.xz);
-        let p_depth = (pt.x + 0.08 * rain_wet - p.y) * pt.y;
+        puddle_d = (pt.x + 0.08 * rain_wet - p.y) * pt.y;
         damp_rim = (1.0 - smoothstep(-0.02, 0.28 + 0.16 * rain_wet, p.y - pt.x)) * pt.y;
-        standing = smoothstep(0.01, 0.06, p_depth);
+        standing = smoothstep(0.006, 0.048, puddle_d);
+        damp_rim = max(damp_rim, standing);
     }
 
     // Dynamic rain-soaked surface response: porous darkening + glossy water film + rain-fed micro-puddles!
@@ -419,7 +420,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let wet_darken = mix(0.24, 0.44, porous) * rain_wet;
         albedo *= (1.0 - wet_darken) * mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.98, 1.02), rain_wet * 0.35);
 
-        let flat_mask = (1.0 - smoothstep(0.06, 0.20, slope)) * (1.0 - smoothstep(28.0, 82.0, dist));
+        // A thin film on low, flat mud can catch the sky, but does not
+        // qualify as standing water for impact rings.
+        let flat_mask = (1.0 - smoothstep(0.002, 0.012, slope))
+            * (1.0 - smoothstep(28.0, 82.0, dist)) * damp_rim;
         if flat_mask > 0.01 {
             let mp_noise = 0.5 + 0.5 * snoise(p.xz * 0.18 + vec2<f32>(14.2, -8.7));
             micro_puddle = smoothstep(0.58 - 0.16 * rain_wet, 0.84 - 0.10 * rain_wet, mp_noise) * flat_mask * rain_wet;
@@ -432,7 +436,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let standing_all = clamp(max(standing, micro_puddle * 0.85), 0.0, 1.0);
     albedo *= 1.0 - 0.38 * max(wet_river, damp_rim);
     roughness = min(roughness, mix(roughness, 0.12, max(wet_river, damp_rim)));
-    roughness = mix(roughness, 0.18, rain_wet * 0.65);
+    roughness = mix(roughness, 0.40, rain_wet * 0.65);
     roughness = mix(roughness, 0.03, standing_all);
 
     var rain_ring_crest = 0.0;
@@ -446,15 +450,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         N = normalize(mix(N, pn, standing_all));
     }
 
-    // Expanding raindrop ripple rings on puddles, micro-puddles & wet banks when raining!
-    if rain_i > 0.08 && dist < 40.0 {
-        let ripple_mask = max(standing_all, wet_river * 0.85) * (1.0 - smoothstep(24.0, 40.0, dist)) * smoothstep(0.08, 0.32, rain_i);
-        if ripple_mask > 0.02 {
-            let r1 = rain_ripples_layer(p.xz, focus.y, 2.25, 1.25);
-            let rg = r1.xy * (0.24 * ripple_mask);
-            N = normalize(N + vec3<f32>(rg.x, 0.0, rg.y));
-            rain_ring_crest = r1.z * ripple_mask;
-        }
+    let pixel = length(fwidth(p.xz));
+    if puddle_d > 0.006 && rain_i > 0.08 && dist < 23.0 && slope < 0.012 {
+        let mask = smoothstep(0.006, 0.026, puddle_d) * (1.0 - smoothstep(0.003, 0.012, slope))
+            * (1.0 - smoothstep(0.008, 0.038, pixel)) * smoothstep(0.08, 0.48, rain_i);
+        let drop = puddle_drops(p.xz, focus.y, rain_i, pixel) * mask;
+        N = normalize(N + vec3<f32>(drop.x, 0.0, drop.y) * 0.115);
+        rain_ring_crest = drop.z;
     }
 
     // === DIRECTIONAL GRASS-CLUMP CONTACT SHADOWS ON THE GROUND ===
@@ -489,7 +491,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let spec_pow = mix(28.0, 260.0, max(standing_all, gloss * 0.55));
         let spec_mul = (0.28 + 1.65 * standing_all + 0.32 * rain_wet) * (1.0 - 0.55 * overcast);
         let spec = pow(max(dot(N, H), 0.0), spec_pow) * spec_mul * csh;
-        let refl_weight = fresnel * mix(0.26, 0.92, standing_all) * wet_total;
+        let film = mix(0.035 * rain_wet, 0.0, standing_all);
+        let refl_weight = (film + fresnel * mix(0.26, 0.92, standing_all)) * wet_total;
         color = mix(color, sky_refl, refl_weight) + sun_col * spec * wet_total;
         if rain_ring_crest > 0.005 {
             color += (sky_refl * 0.42 + vec3<f32>(0.24, 0.28, 0.34) * (0.30 + 0.70 * day)) * rain_ring_crest;

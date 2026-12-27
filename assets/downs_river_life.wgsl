@@ -2,8 +2,10 @@
 //   kind 0 = mossy wet riverbank/riverbed boulders (darkened glossy wet waterline + mossy cap)
 //   kind 1 = swaying emergent bank reeds & cattails
 //   kind 2 = floating lily pads & creamy water-lily blossoms
-//   kind 3 = downstream-trailing submerged swaying water-weeds (refracted through opaque water)
-//   kind 4 = schooling river fish (tail-swish vertex wave + refracted underwater water-tint compositing)
+//   kind 3 = downstream-trailing submerged swaying water-weeds (submerged)
+//   kind 4 = schooling river fish, kind 5 = soft projected bed shadows
+
+#import "downs_water.wgsl"::{apparent_position, underwater}
 
 #import bevy_pbr::{
     forward_io::Vertex,
@@ -20,7 +22,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var shade_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var wind_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var cloud_tex: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(8) var sky_radiance: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8) var<uniform> daylight: f32;
 
 struct Varyings {
     @builtin(position) clip: vec4<f32>,
@@ -42,17 +44,6 @@ fn sky_irradiance(n: vec3<f32>, dusk: f32) -> vec3<f32> {
     return max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.06));
 }
 
-fn eval_sky(dir: vec3<f32>, dusk: f32) -> vec3<f32> {
-    let az = atan2(dir.z, dir.x);
-    let el = asin(clamp(dir.y, 0.0, 1.0));
-    let v_half = clamp((511.5 - el * 325.94932) / 1024.0, 0.001, 0.499);
-    let u_day = fract((az + 0.68) * 0.159154943 + 0.5949707);
-    let u_dusk = fract((az + 0.864) * 0.159154943 + 0.6130371);
-    let c_day = textureSampleLevel(sky_radiance, samp, vec2<f32>(u_day, v_half), 0.0).rgb;
-    let c_dusk = textureSampleLevel(sky_radiance, samp, vec2<f32>(u_dusk, v_half + 0.5), 0.0).rgb;
-    return mix(c_day, c_dusk, dusk);
-}
-
 @vertex
 fn vertex(v: Vertex) -> Varyings {
     var o: Varyings;
@@ -60,11 +51,13 @@ fn vertex(v: Vertex) -> Varyings {
     let root = m[3].xyz;
     let kind = sun_kind.w;
     let t = breeze.z;
-    let seed = fract(dot(root.xz, vec2<f32>(0.271, 0.522)));
+    // Motion should not cycle the fish's markings or reverse its tail beat.
+    let seed = select(fract(dot(root.xz, vec2<f32>(0.271, 0.522))),
+                      fract(length(m[0].xyz) * 4.17), kind > 3.5);
 
     var local_p = v.position;
     // Kind 4: Schooling river fish — smooth lateral S-wave tail swish in local X
-    if kind > 3.5 {
+    if kind > 3.5 && kind < 4.5 {
         let u = clamp(v.uv.x, 0.0, 1.0);
         let phase = seed * 6.283185 + t * 9.8;
         let amp = 0.012 + 0.048 * u * u;
@@ -102,28 +95,8 @@ fn vertex(v: Vertex) -> Varyings {
         p.y = min(p.y + wave_y, -0.06);
     }
 
-    var clip_world = p;
-    var sub_depth = max(-p.y, 0.0);
-
-    // Zero-copy underwater refraction projection for submerged weeds & fish (kinds 3 & 4):
-    // Move clip-space depth along the eye ray to sit just in front of the opaque water surface
-    // (ordered by actual underwater depth) while remaining occluded by emergent boulders, banks,
-    // reeds, grass, and floating lily pads — and add subtle water-ripple refraction shimmer!
-    if kind > 2.5 && p.y < 0.0 && view.world_position.y > 0.08 {
-        let near = 1.0 - smoothstep(18.0, 75.0, dist);
-        let surf_y = sin(p.x * 0.55 + p.z * 0.42 - t * 2.2) * 0.025 * near;
-        let eye_to_p = p - view.world_position;
-        let t_hit = clamp((surf_y - view.world_position.y) / min(eye_to_p.y, -0.001), 0.05, 0.999);
-        let p_surf = view.world_position + eye_to_p * t_hit;
-        let to_eye_dir = normalize(-eye_to_p);
-        // Shallow fish get slightly larger forward bias than deeper weeds so depth ordering stays exact
-        let ray_bias = max(0.055 - sub_depth * 0.014, 0.018);
-        let shimmer = vec2<f32>(
-            sin(p_surf.x * 3.8 + p_surf.z * 2.9 - t * 3.2),
-            cos(p_surf.z * 4.1 - p_surf.x * 2.4 - t * 2.7),
-        ) * (0.018 * min(sub_depth, 0.9));
-        clip_world = p_surf + to_eye_dir * ray_bias + vec3<f32>(shimmer.x, 0.0, shimmer.y);
-    }
+    let sub_depth = max(-p.y, 0.0);
+    let clip_world = apparent_position(p, view.world_position, t);
 
     o.world_pos = p;
     o.uv = v.uv;
@@ -147,6 +120,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let kind = sun_kind.w;
     let t = breeze.z;
 
+    if kind > 4.5 {
+        // A soft tapered silhouette on the bed. Depth testing keeps it
+        // behind weeds, fish and any stone between the camera and the bed.
+        let uv = (in.uv - 0.5) * 2.0;
+        let w = 0.63 - 0.21 * uv.y;
+        let radius = length(vec2<f32>(uv.x / w, uv.y * 1.13));
+        let shade = (1.0 - smoothstep(0.18, 1.0, radius)) * daylight
+            * (1.0 - smoothstep(13.0, 22.0, dist)) * smoothstep(0.05, 0.38, sub_depth);
+        return vec4<f32>(0.009, 0.022, 0.018, shade * 0.48);
+    }
     let sun_dir = normalize(sun_kind.xyz);
     let dusk = 1.0 - smoothstep(0.08, 0.36, sun_dir.y);
     let sun_col = mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk);
@@ -172,11 +155,17 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 
     if kind < 0.5 {
         // Kind 0: Mossy wet riverbank & riffle boulders
-        let tex = textureSample(diffuse_tex, samp, in.uv * 1.15).rgb;
+        // Project the rock in world metres so the highly stretched bank and
+        // riffle instances retain the same grain right down to the waterline.
+        let face = N * N;
+        let weight = face * face / max(dot(face, face), 0.001);
+        let tex = textureSample(diffuse_tex, samp, p.zy * 0.62).rgb * weight.x
+                + textureSample(diffuse_tex, samp, p.xz * 0.62).rgb * weight.y
+                + textureSample(diffuse_tex, samp, p.xy * 0.62).rgb * weight.z;
         // Bright natural limestone/chalk river rock with lush moss caps on dry upward faces
         let stone_tint = mix(vec3<f32>(0.88, 0.87, 0.82), vec3<f32>(1.02, 0.98, 0.88), seed);
-        let dry_moss = smoothstep(0.08, 0.34, p.y) * smoothstep(0.35, 0.80, N.y + seed * 0.22);
-        let moss_col = vec3<f32>(0.26, 0.40, 0.13) * (0.78 + 0.44 * tex.g);
+        let dry_moss = smoothstep(0.08, 0.34, p.y) * smoothstep(0.40, 0.88, N.y + seed * 0.18 + tex.g - 0.34);
+        let moss_col = vec3<f32>(0.16, 0.235, 0.075) * (0.52 + 1.05 * tex.g);
         albedo = mix(tex * stone_tint, moss_col, dry_moss * 0.80);
 
         // Darkened glossy wet lower waterline band (+0.28 m with organic noise)
@@ -239,11 +228,15 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
             let along = clamp(in.uv.x, 0.0, 1.0);
             let belly = vec3<f32>(0.52, 0.54, 0.46);
             let flank = mix(vec3<f32>(0.36, 0.33, 0.21), vec3<f32>(0.46, 0.38, 0.22), seed);
-            let back = vec3<f32>(0.095, 0.118, 0.072);
+            let back = vec3<f32>(0.118, 0.116, 0.058);
             albedo = mix(belly, flank, smoothstep(0.16, 0.52, dorsal));
             albedo = mix(albedo, back, smoothstep(0.54, 0.88, dorsal));
-            let spots = sin(along * 42.0 + seed * 19.0) * sin(dorsal * 24.0);
-            albedo *= 0.92 + 0.14 * smoothstep(0.25, 0.8, spots);
+            let spots = sin(along * 56.0 + dorsal * 5.0) * sin(dorsal * 31.0);
+            let speckle = smoothstep(0.64, 0.87, spots) * smoothstep(0.50, 0.76, dorsal);
+            let line = 1.0 - smoothstep(0.0, 0.055, abs(dorsal - 0.56));
+            albedo *= 1.0 - 0.54 * speckle + 0.23 * line;
+            let eye_r = length(vec2<f32>((along - 0.154) * 4.4, dorsal - 0.64));
+            albedo = mix(albedo, vec3<f32>(0.010, 0.013, 0.008), 1.0 - smoothstep(0.060, 0.093, eye_r));
             spec_boost = 0.85 * (1.0 - smoothstep(0.68, 0.95, dorsal));
             spec_pow = 38.0;
         }
@@ -261,41 +254,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         color = mix(color, fill * 1.45, wet_refl * f_wet);
     }
 
-    // For submerged water-weeds & fish (kinds 3 & 4), composite matching water Beer absorption,
-    // sunlit caustics, and water-surface Fresnel sky reflection so they sit naturally beneath the water!
-    if kind > 2.5 && sub_depth > 0.001 {
-        let caustic_p = p.xz * 2.4 - vec2<f32>(0.0, t * 1.15);
-        let c1 = sin(caustic_p.x * 2.2 + sin(caustic_p.y * 1.8 + t * 1.4));
-        let c2 = cos(caustic_p.y * 2.3 - sin(caustic_p.x * 1.7 - t * 1.1));
-        let caustic = pow(clamp(0.5 + 0.5 * c1 * c2, 0.0, 1.0), 3.0) * (1.0 - smoothstep(0.2, 1.6, sub_depth));
-        color += albedo * sun_col * csh * caustic * 1.15;
-
-        // Rippled water surface normal above the submerged object
-        let w_slope = vec2<f32>(
-            sin(p.x * 3.1 + p.z * 2.4 - t * 2.5),
-            cos(p.z * 3.4 - p.x * 2.1 - t * 2.1),
-        ) * 0.055;
-        let Nw = normalize(vec3<f32>(w_slope.x, 1.0, w_slope.y));
-        let Rw = reflect(-V, Nw);
-        let ndv_w = clamp(dot(V, Nw), 0.0, 1.0);
-        // Keep close fish & submerged weeds naturally readable beneath the water surface reflection
-        let fresnel_base = 0.02 + 0.98 * pow(1.0 - ndv_w, 5.0);
-        let fresnel_scale = select(
-            mix(0.48, 0.84, smoothstep(10.0, 42.0, dist)),
-            mix(0.36, 0.78, smoothstep(10.0, 40.0, dist)),
-            kind > 3.5,
-        );
-        let fresnel = fresnel_base * fresnel_scale;
-
-        let sub_path = min(sub_depth, 1.25) / max(ndv_w, 0.38);
-        let trans_rgb = exp(-vec3<f32>(0.68, 0.36, 0.48) * sub_path);
-        let deep_water = vec3<f32>(0.022, 0.036, 0.024) * csh;
-        let under_col = mix(deep_water, color, trans_rgb);
-
-        let refl_col = eval_sky(Rw, dusk) * vec3<f32>(0.86, 0.89, 0.85);
-        let align = max(dot(Rw, sun_dir), 0.0);
-        let glint = sun_col * (pow(align, 380.0) * 1.05 + pow(align, 36.0) * 0.07) * csh;
-        color = mix(under_col, refl_col, clamp(fresnel, 0.0, 0.85)) + glint;
+    color *= mix(vec3<f32>(0.105,0.15,0.24), vec3<f32>(1.0), daylight);
+    if sub_depth > 0.0 {
+        color = underwater(color, p, V, t, daylight, csh);
     }
 
     // Exact Downs distance fog
