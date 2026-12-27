@@ -7,6 +7,21 @@ mod downs;
 
 use bevy::prelude::*;
 
+fn resolve_asset_path() -> String {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && dir.join("assets").is_dir()
+    {
+        return "assets".into();
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && cwd.join("assets").is_dir()
+    {
+        return cwd.join("assets").to_string_lossy().into_owned();
+    }
+    "assets".into()
+}
+
 fn main() {
     let launch = downs::quality::LaunchConfig::from_env();
     App::new()
@@ -15,15 +30,15 @@ fn main() {
         .add_plugins((
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: "assets".into(),
+                    file_path: resolve_asset_path(),
                     ..default()
                 })
                 .set(bevy::render::RenderPlugin {
                     render_creation: bevy::render::settings::WgpuSettings {
-                        backends: Some(
-                            bevy::render::settings::Backends::from_env()
-                                .unwrap_or(bevy::render::settings::Backends::VULKAN),
-                        ),
+                        backends: Some(bevy::render::settings::Backends::from_env().unwrap_or(
+                            bevy::render::settings::Backends::VULKAN
+                                | bevy::render::settings::Backends::DX12,
+                        )),
                         ..default()
                     }
                     .into(),
@@ -32,7 +47,18 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Nēsos  /  Rolling Downs".into(),
-                        present_mode: bevy::window::PresentMode::AutoNoVsync,
+                        mode: if launch.fullscreen {
+                            bevy::window::WindowMode::BorderlessFullscreen(
+                                bevy::window::MonitorSelection::Current,
+                            )
+                        } else {
+                            bevy::window::WindowMode::Windowed
+                        },
+                        present_mode: if launch.vsync {
+                            bevy::window::PresentMode::AutoVsync
+                        } else {
+                            bevy::window::PresentMode::AutoNoVsync
+                        },
                         resolution: bevy::window::WindowResolution::new(launch.width, launch.height)
                             .with_scale_factor_override(1.0),
                         ..default()
@@ -75,6 +101,7 @@ fn main() {
             downs::audio::AudioPlugin,
             downs::fireflies::FirefliesPlugin,
             downs::quality::QualityHudPlugin,
+            downs::menu::MenuPlugin,
             downs::player::PlayerPlugin,
         ))
         .add_systems(

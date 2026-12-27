@@ -8,6 +8,8 @@ pub mod fauna;
 pub mod field;
 pub mod fireflies;
 pub mod grass;
+pub mod menu;
+pub mod menu_art;
 pub mod player;
 pub mod quality;
 pub mod river_life;
@@ -446,6 +448,8 @@ pub struct DownsCamera;
 pub struct FollowSky;
 #[derive(Component)]
 pub struct HudText;
+#[derive(Component)]
+pub struct HudStatusPill;
 
 #[derive(Resource)]
 pub struct SceneState {
@@ -622,7 +626,7 @@ pub fn wide_ridge_view() -> Transform {
     Transform::from_xyz(p.x, y, p.y).looking_at(Vec3::new(target.x, ty, target.y), Vec3::Y)
 }
 
-fn woodland_floor() -> Transform {
+pub fn woodland_floor() -> Transform {
     let p = Vec2::new(-56.1, 31.7);
     Transform::from_xyz(p.x, terrain_height(p) + 1.27, p.y).looking_at(
         Vec3::new(-58.0, terrain_height(Vec2::new(-59., 28.)) + 0.89, 27.5),
@@ -630,7 +634,7 @@ fn woodland_floor() -> Transform {
     )
 }
 
-fn grove_view() -> Transform {
+pub fn grove_view() -> Transform {
     let p = Vec2::new(-54., 34.);
     Transform::from_xyz(p.x, terrain_height(p) + 1.7, p.y).looking_at(
         Vec3::new(-59., terrain_height(Vec2::new(-59., 28.)) + 3.5, 28.),
@@ -835,6 +839,7 @@ pub fn setup(
     // Quiet top-right status pill (padded container + crisp text child, hidden on --clean)
     commands
         .spawn((
+            HudStatusPill,
             if launch.clean {
                 Visibility::Hidden
             } else {
@@ -889,16 +894,18 @@ pub fn setup(
 
 #[allow(clippy::too_many_arguments)]
 pub fn control(
-    time: Res<Time>,
-    real_time: Res<Time<Real>>,
+    (time, real_time): (Res<Time>, Res<Time<Real>>),
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<AccumulatedMouseMotion>),
     mut view: ResMut<player::View>,
     mut state: ResMut<SceneState>,
-    woods: Res<woods::Woods>,
+    menu: Res<menu::MenuState>,
+    (woods, weather, quality, tour): (
+        Res<woods::Woods>,
+        Res<weather::WeatherState>,
+        Res<quality::QualityState>,
+        Res<quality::ScenicTour>,
+    ),
     mut wind_field: ResMut<wind::WindField>,
-    weather: Res<weather::WeatherState>,
-    quality: Res<quality::QualityState>,
-    tour: Res<quality::ScenicTour>,
     mut cam: Single<&mut Transform, With<DownsCamera>>,
     mut sky_follow: Query<&mut Transform, (With<FollowSky>, Without<DownsCamera>)>,
     mut hud: Single<&mut Text, With<HudText>>,
@@ -906,45 +913,48 @@ pub fn control(
     mut exit: MessageWriter<AppExit>,
     mut win: Single<&mut Window>,
 ) {
-    let dt = time.delta_secs().min(0.05);
+    let paused = menu.is_open();
+    let dt = if paused {
+        0.0
+    } else {
+        time.delta_secs().min(0.05)
+    };
 
-    if keys.just_pressed(KeyCode::Escape) {
-        exit.write(AppExit::Success);
-        return;
-    }
-    view.begin(&keys, &mut cam, tour.active);
-    if keys.just_pressed(KeyCode::F2) {
-        win.present_mode = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
-            bevy::window::PresentMode::AutoVsync
-        } else {
-            bevy::window::PresentMode::AutoNoVsync
-        };
-    }
-    if keys.just_pressed(KeyCode::KeyG) {
-        wind_field.cycle_manual();
-    }
-    if keys.just_pressed(KeyCode::KeyT) {
-        state.skip_time_phase();
-    }
-    state.advance_time(dt);
-    if keys.just_pressed(KeyCode::F1) {
-        state.hud_expanded = !state.hud_expanded;
-    }
-    if keys.just_pressed(KeyCode::Digit5) {
-        **cam = woodland_floor();
-    } else if keys.just_pressed(KeyCode::Digit4) {
-        **cam = grove_view();
-    } else if keys.just_pressed(KeyCode::Digit1) {
-        **cam = overlook_view();
-    } else if keys.just_pressed(KeyCode::Digit2) {
-        **cam = river_bank_view();
-    } else if keys.just_pressed(KeyCode::Digit3) {
-        **cam = wide_ridge_view();
+    if !paused {
+        view.begin(&keys, &mut cam, tour.active);
+        if keys.just_pressed(KeyCode::F2) {
+            win.present_mode = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
+                bevy::window::PresentMode::AutoVsync
+            } else {
+                bevy::window::PresentMode::AutoNoVsync
+            };
+        }
+        if keys.just_pressed(KeyCode::KeyG) {
+            wind_field.cycle_manual();
+        }
+        if keys.just_pressed(KeyCode::KeyT) {
+            state.skip_time_phase();
+        }
+        state.advance_time(dt);
+        if keys.just_pressed(KeyCode::F1) {
+            state.hud_expanded = !state.hud_expanded;
+        }
+        if keys.just_pressed(KeyCode::Digit5) {
+            **cam = woodland_floor();
+        } else if keys.just_pressed(KeyCode::Digit4) {
+            **cam = grove_view();
+        } else if keys.just_pressed(KeyCode::Digit1) {
+            **cam = overlook_view();
+        } else if keys.just_pressed(KeyCode::Digit2) {
+            **cam = river_bank_view();
+        } else if keys.just_pressed(KeyCode::Digit3) {
+            **cam = wide_ridge_view();
+        }
     }
 
-    if !state.smoke && !tour.active && win.focused {
+    if !paused && !state.smoke && !tour.active && win.focused {
         let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
-        let delta = mouse.delta * 0.0024;
+        let delta = mouse.delta * menu.mouse_sensitivity();
         let yaw = yaw - delta.x;
         let pitch = (pitch - delta.y).clamp(-1.45, 1.45);
         cam.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);

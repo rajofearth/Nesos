@@ -146,6 +146,23 @@ impl WeatherState {
         }
     }
 
+    pub fn set_auto_cycle(&mut self) {
+        self.auto_cycle = true;
+        self.manual_cooldown = 0.0;
+    }
+
+    pub fn set_fixed_preset(&mut self, preset: WeatherPreset) {
+        self.preset = preset;
+        self.auto_cycle = false;
+        self.manual_cooldown = 0.0;
+        let (r, o, w) = preset.targets();
+        self.rain_intensity = r;
+        self.overcast = o;
+        self.wetness = w;
+        self.mist_boost = 0.0;
+        self.cycle_time = Self::phase_for_preset(preset) * AUTO_WEATHER_PERIOD_SECS;
+    }
+
     pub fn label(&self) -> &'static str {
         if self.auto_cycle && self.manual_cooldown <= 0.0 {
             if self.rain_intensity > 0.22 {
@@ -443,15 +460,18 @@ fn update_weather(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<SceneState>,
+    menu: Res<super::menu::MenuState>,
     wind_field: Res<WindField>,
     mut weather: ResMut<WeatherState>,
     mut mats: ResMut<Assets<WeatherMat>>,
 ) {
-    if keys.just_pressed(KeyCode::KeyR) {
-        weather.cycle();
+    if !menu.is_open() {
+        if keys.just_pressed(KeyCode::KeyR) {
+            weather.cycle();
+        }
+        let dt = time.delta_secs().min(0.05);
+        weather.step(dt);
     }
-    let dt = time.delta_secs().min(0.05);
-    weather.step(dt);
 
     let tod = state.time_of_day();
     let lighting = tod.light_dir.extend((tod.day * weather.day_factor()).clamp(0.0, 1.0));

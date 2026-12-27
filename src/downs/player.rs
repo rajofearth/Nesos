@@ -23,11 +23,16 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         beam::install(app);
+        let smoke = std::env::args().any(|a| a == "--smoke");
+        let saved_third = if smoke {
+            false
+        } else {
+            super::menu::SavedSettings::load_from_disk().third_person
+        };
         app.add_plugins(MaterialPlugin::<Wool>::default())
             .insert_resource(View {
-                third: std::env::args().any(|a| a == "--third"),
-                stride: std::env::args().any(|a| a == "--smoke")
-                    && std::env::args().any(|a| a == "--stride"),
+                third: std::env::args().any(|a| a == "--third") || saved_third,
+                stride: smoke && std::env::args().any(|a| a == "--stride"),
                 ..default()
             })
             .add_systems(PostStartup, spawn)
@@ -157,6 +162,40 @@ impl View {
         let at = if self.arm > 0.001 { self.base.xz() } else { p };
         Vec4::new(at.x, at.y, self.velocity.x, self.velocity.z)
     }
+
+    pub fn set_third_person(&mut self, third: bool, cam: &Transform) {
+        if self.third != third {
+            self.third = third;
+            if third {
+                self.facing = Quat::from_rotation_y(cam.rotation.to_euler(EulerRot::YXZ).0 + PI);
+            }
+        }
+    }
+
+    pub fn set_torch_mode(&mut self, mode: TorchMode) {
+        self.torch.mode = mode;
+        match mode {
+            TorchMode::On => self.torch.on = true,
+            TorchMode::Off => self.torch.on = false,
+            TorchMode::Auto => self.torch.on = self.torch.dark,
+        }
+    }
+
+    pub fn reset_after_teleport(&mut self, cam: &Transform) {
+        self.eye = Some(*cam);
+        self.velocity = Vec3::ZERO;
+        let p = cam.translation.xz();
+        self.base = Vec3::new(p.x, terrain_height(p), p.y);
+        self.facing = Quat::from_rotation_y(cam.rotation.to_euler(EulerRot::YXZ).0 + PI);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TorchMode {
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 fn clear_boom(origin: Vec3, end: Vec3) -> Vec3 {
@@ -173,6 +212,7 @@ fn clear_boom(origin: Vec3, end: Vec3) -> Vec3 {
 
 #[derive(Default)]
 struct Torch {
+    mode: TorchMode,
     dark: bool,
     on: bool,
     amount: f32,
@@ -181,11 +221,17 @@ impl Torch {
     fn update(&mut self, day: f32, toggle: bool, dt: f32) {
         let dark = day < if self.dark { 0.57 } else { 0.42 };
         if self.dark != dark {
-            self.on = dark;
             self.dark = dark;
+            if self.mode == TorchMode::Auto {
+                self.on = dark;
+            }
         }
         if toggle {
             self.on = !self.on;
+        } else if self.mode == TorchMode::On {
+            self.on = true;
+        } else if self.mode == TorchMode::Off {
+            self.on = false;
         }
         self.amount += (self.on as u8 as f32 - self.amount) * (1. - (-11. * dt).exp());
     }
@@ -351,6 +397,7 @@ fn locomotion(
 fn lighting(
     state: Res<SceneState>,
     weather: Res<WeatherState>,
+    menu: Res<super::menu::MenuState>,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
@@ -360,7 +407,7 @@ fn lighting(
     let tod = state.time_of_day();
     view.torch.update(
         tod.day,
-        keys.just_pressed(KeyCode::KeyF),
+        !menu.is_open() && keys.just_pressed(KeyCode::KeyF),
         time.delta_secs().min(0.05),
     );
     let Ok((mut light, mut tr)) = sun.single_mut() else {
