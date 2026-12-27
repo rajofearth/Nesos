@@ -8,7 +8,11 @@ struct Pool {
     beam: vec4<f32>,
 }
 @group(0) @binding(0) var scene: texture_2d<f32>;
+#ifdef MULTISAMPLED
+@group(0) @binding(1) var depth: texture_depth_multisampled_2d;
+#else
 @group(0) @binding(1) var depth: texture_depth_2d;
+#endif
 @group(0) @binding(2) var<uniform> pool: Pool;
 
 @fragment

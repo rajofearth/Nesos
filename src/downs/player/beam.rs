@@ -17,7 +17,9 @@ use bevy::{
             NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
         },
         render_resource::{
-            binding_types::{texture_2d, texture_depth_2d, uniform_buffer},
+            binding_types::{
+                texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
+            },
             *,
         },
         renderer::{RenderContext, RenderDevice},
@@ -57,8 +59,10 @@ struct LampPass;
 
 #[derive(Resource)]
 struct Pipeline {
-    layout: BindGroupLayout,
-    id: CachedRenderPipelineId,
+    layout_1x: BindGroupLayout,
+    id_1x: CachedRenderPipelineId,
+    layout_msaa: BindGroupLayout,
+    id_msaa: CachedRenderPipelineId,
 }
 
 fn prepare(
@@ -68,8 +72,9 @@ fn prepare(
     triangle: Res<FullscreenShader>,
     cache: Res<PipelineCache>,
 ) {
-    let layout = device.create_bind_group_layout(
-        "lamp",
+    let shader = assets.load("downs_lamp.wgsl");
+    let layout_1x = device.create_bind_group_layout(
+        "lamp_1x",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
@@ -79,12 +84,12 @@ fn prepare(
             ),
         ),
     );
-    let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("Lamp pool".into()),
-        layout: vec![layout.clone()],
+    let id_1x = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("Lamp pool (1x)".into()),
+        layout: vec![layout_1x.clone()],
         vertex: triangle.to_vertex_state(),
         fragment: Some(FragmentState {
-            shader: assets.load("downs_lamp.wgsl"),
+            shader: shader.clone(),
             targets: vec![Some(ColorTargetState {
                 format: ViewTarget::TEXTURE_FORMAT_HDR,
                 blend: None,
@@ -94,7 +99,40 @@ fn prepare(
         }),
         ..default()
     });
-    commands.insert_resource(Pipeline { layout, id });
+
+    let layout_msaa = device.create_bind_group_layout(
+        "lamp_msaa",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_depth_2d_multisampled(),
+                uniform_buffer::<Pool>(true),
+            ),
+        ),
+    );
+    let id_msaa = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("Lamp pool (MSAA)".into()),
+        layout: vec![layout_msaa.clone()],
+        vertex: triangle.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader,
+            shader_defs: vec!["MULTISAMPLED".into()],
+            targets: vec![Some(ColorTargetState {
+                format: ViewTarget::TEXTURE_FORMAT_HDR,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            ..default()
+        }),
+        ..default()
+    });
+    commands.insert_resource(Pipeline {
+        layout_1x,
+        id_1x,
+        layout_msaa,
+        id_msaa,
+    });
 }
 
 #[derive(Default)]
@@ -119,9 +157,15 @@ impl ViewNode for Illuminate {
             return Ok(());
         }
         let pass = world.resource::<Pipeline>();
+        let multisampled = depth.texture.sample_count() > 1;
+        let (layout, pipeline_id) = if multisampled {
+            (&pass.layout_msaa, pass.id_msaa)
+        } else {
+            (&pass.layout_1x, pass.id_1x)
+        };
         let Some(pipeline) = world
             .resource::<PipelineCache>()
-            .get_render_pipeline(pass.id)
+            .get_render_pipeline(pipeline_id)
         else {
             return Ok(());
         };
@@ -134,8 +178,8 @@ impl ViewNode for Illuminate {
         };
         let surface = target.post_process_write();
         let group = context.render_device().create_bind_group(
-            "lamp",
-            &pass.layout,
+            if multisampled { "lamp_msaa" } else { "lamp_1x" },
+            layout,
             &BindGroupEntries::sequential((surface.source, depth.view(), uniform)),
         );
         let mut render = context.begin_tracked_render_pass(RenderPassDescriptor {
