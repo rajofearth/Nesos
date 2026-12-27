@@ -11,32 +11,28 @@
 
 ## 2. Water, light and atmosphere
 
-- [x] Render true transparent (`AlphaMode::Blend`) refractive river water over 3D submerged boulders, swaying weeds, and schooling fish with Snell apparent depth, Beer absorption, caustics, and cast riverbed fish shadows.
+- [x] Render true transparent (`AlphaMode::Blend`) refractive river water over 3D submerged boulders, swaying weeds, and schooling fish with Snell apparent depth, Beer absorption, caustics, cast riverbed fish shadows, 6-step terrain/mountain/canopy environment reflections, and softened boulder foam.
 - [x] Add 320×320 obstacle flow-map deflection, upstream stagnation foam, downstream eddies, and 32×32 interactive shallow-water wave wakes.
 - [x] Autonomous hands-free living cycles: continuous 240 s day/sunset/starry-moonlit-night arc, 94 s organic weather drift (`Clear -> Overcast -> Rain -> Mist -> Clear`), and breathing wind swells (with `[T]`/`[R]`/`[G]` optional manual skips).
-- [x] Bake matched 2K Poly Haven HDRI skies (day + sunset) and first-order SH diffuse probes across all shaders, with starry moonlit night sky, wet glossy ground/bark sheen, and puddle-only standing-water raindrop ripples.
-- [ ] Optional: investigate motion-vector prepass + TAA if higher-budget GPUs want temporal foliage AA beyond FXAA + projected blade widths (4× MSAA verified crash-free on Adreno at 41–46 FPS).
+- [x] Bake matched 2K Poly Haven HDRI skies (day + sunset) and first-order SH diffuse probes across all shaders, with starry moonlit night sky, wet glossy ground/bark sheen, puddle-only standing-water raindrop ripples, height-layered volumetric fog with cloud/canopy sun-shaft god-rays, sun-aligned canopy shadows, 3-tier hierarchical tree/fern wind motion, and unified filmic color calibration.
+- [x] Investigated motion-vector prepass + TAA and wired `--aa fxaa|msaa4|taa` (with alpha-to-coverage on MSAA4); FXAA + projected blade widths stays default because moving wind foliage smears under TAA without per-vertex motion prepasses.
 
 ## 3. Performance and testing
 
 - [x] Reuse overlapping terrain samples on movement (1,024 cells per 4 m step) and compact visible grass cells with cross-cell non-grid scatter (`VisibleCells`).
-- [x] Add `NoIndirectDrawing` on `DownsCamera` for Adreno X1-45 Vulkan stability (`50–62 FPS` at 1280×800 High across all 7 views; `--traverse`: `16.1 ms` median / `19.5 ms` p95 across 644 frames; `60/60` release tests passing).
+- [x] Add `NoIndirectDrawing` on `DownsCamera` for Adreno X1-45 Vulkan stability.
 - [x] Profile `1920×1129` on Adreno Vulkan and add `High` / `Balanced` / `Performance` quality presets with auto internal render scaling (`52–70 FPS` at 1920×1129 Balanced), optional hands-free Scenic Walk (`--tour` / `[P]`), and quiet auto-fading HUD (`[H]`).
 
 ## 4. Life and gameplay
 
 - [x] Add real-life diurnal & weather-driven creature lifecycle AI (`0.026 ms` CPU): canopy-roosting/foraging/soaring/river-skimming/startling birds, flower-seeking/feeding/sheltering butterflies, patrolling/hovering/intercepting/perching dragonflies, synchronized twilight/night courtship fireflies, and boulder-avoiding/fleeing river fish.
 - [x] Add spatial nature soundscape (`brook.ogg`, `breeze.ogg`, `canopy.ogg`, `surf.ogg`) anchored to river/canopy/wind/rain with automatic `--smoke` mute and `[M]` toggle.
-- [ ] Terrestrial wildlife (rabbits/deer) once realistic licensed 3D models are sourced (no procedural block animals).
-- [x] Play as the [Microsoft Rocketbox](Rocketbox-LICENSE.md) traveler. Press V for the shoulder camera, Shift to sprint, F to override the automatic dusk flashlight and F2 for VSync. First person remains the default.
+- [x] Terrestrial wildlife: six red deer (grazing, drinking at dawn/dusk, alerting/fleeing to cover, bedding under trees at night/rain), three foxes, seven rabbits, and five paddling river ducks using rigged PBR SurvivalProps models (`assets/wildlife/*.glb`). Run `downs --smoke --fauna` (or add `--night`).
+- [x] Playable character: [Microsoft Rocketbox](Rocketbox-LICENSE.md) traveler with Verlet-simulated woven teal Celtic-trimmed wool cloak, mantle, hood, scarf, and wind-reactive hair ribbons, terrain-aware foot placement, `[V]` first/third-person shoulder camera (`--third`), and automatic dusk/night grass-lighting handheld torch (`[F]`).
 
 ### Playable character
 
-The traveler uses the idle, walk and run clips in `Male_Adult_05.glb`. Foot placement samples the terrain and the planted foot bends grass. The right arm reaches for the flashlight after the animation blend. The torch lights PBR surfaces directly and a depth pass carries the beam onto the meadow. The depth pass approximates reflected light and contact shadows. It cannot see occluders outside the camera view.
-
-Run `blender -b -P tools/tailor_character.py` from the project root to regenerate `assets/downs_tailoring.bin`. The bake fits the cloak, mantle, folded hood, scarf and hair ribbons to the idle rig. The runtime projects Verlet particles against animated capsules at 90 Hz. The wool shader generates its twill and braid from panel coordinates. The solver approximates body contact and has no full cloth self-collision.
-
-Use `--smoke --third` for the shoulder view. Add `--stride` to sprint during capture, `--sunset` for low sun or `--night` for the automatic torch.
+The traveler uses the idle, walk and run clips in `Male_Adult_05.glb`. Foot placement samples the terrain and the planted foot bends grass. The right arm reaches for the flashlight after the animation blend. The torch lights PBR surfaces directly and a depth pass carries the beam onto the meadow. Run `blender -b -P tools/tailor_character.py` from the project root to regenerate `assets/downs_tailoring.bin`. Use `--smoke --third` for the shoulder view (add `--stride`, `--sunset`, or `--night`).
 
 ## Character references
 
