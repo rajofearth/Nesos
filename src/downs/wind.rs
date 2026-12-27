@@ -14,6 +14,7 @@ use super::{f32_to_f16_bits, terrain_height};
 
 pub const WIND_GRID: usize = 96;
 pub const WIND_SPAN: f32 = 256.0;
+pub const MANUAL_WIND_COOLDOWN_SECS: f32 = 45.0;
 
 #[derive(Resource)]
 pub struct WindField {
@@ -25,16 +26,39 @@ pub struct WindField {
     pub preset: usize, // 0 = Breezy, 1 = Gale / Storm gusts, 2 = Gentle
     pub main_dir: Vec2,
     pub strength: f32,
+    pub manual_cooldown: f32,
+    pub auto_activity: f32,
 }
 
 impl WindField {
+    pub fn cycle_manual(&mut self) {
+        self.preset = (self.preset + 1) % 3;
+        self.manual_cooldown = MANUAL_WIND_COOLDOWN_SECS;
+    }
+
     pub fn preset_name(&self) -> &'static str {
-        match self.preset {
-            0 => "Breezy swells",
-            1 => "Strong valley gusts",
-            _ => "Gentle drift",
+        if self.manual_cooldown > 0.0 || self.auto_activity < 0.0 {
+            match self.preset {
+                1 => "Strong valley gusts",
+                2 => "Gentle drift",
+                _ => "Breezy swells",
+            }
+        } else if self.auto_activity > 0.68 {
+            "Storm gusts"
+        } else if self.auto_activity < 0.28 {
+            "Gentle drift"
+        } else {
+            "Breezy swells"
         }
     }
+}
+
+/// Organic wind modulation blending slow meadow breath with incoming overcast/rain fronts.
+pub fn compute_organic_wind_activity(t: f32, overcast: f32, rain_intensity: f32) -> f32 {
+    let breath = 0.5 + 0.5 * (t * 0.052).sin() * (t * 0.029 + 0.7).cos();
+    let calm_swell = 0.22 + 0.34 * breath;
+    let storm_drive = 0.30 * overcast + 0.42 * rain_intensity;
+    (calm_swell + storm_drive).clamp(0.0, 1.0)
 }
 
 pub fn init(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -67,6 +91,8 @@ pub fn init(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         preset: 0,
         main_dir: Vec2::new(0.84, 0.54).normalize(),
         strength: 1.0,
+        manual_cooldown: 0.0,
+        auto_activity: -1.0,
     });
 }
 
@@ -117,6 +143,8 @@ fn smooth_noise(p: Vec2) -> f32 {
 pub fn simulate(
     time: Res<Time>,
     mut wind: ResMut<WindField>,
+    weather: Res<super::weather::WeatherState>,
+    state: Res<super::SceneState>,
     mut images: ResMut<Assets<Image>>,
     cam: Single<&Transform, With<Camera3d>>,
 ) {
@@ -131,10 +159,27 @@ pub fn simulate(
     let perp1 = Vec2::new(-dir1.y, dir1.x);
     wind.main_dir = dir1;
 
-    let (base_gain, gust_gain, eddy_gain, speed_mul) = match wind.preset {
-        1 => (0.82, 1.38, 0.58, 1.45),
-        2 => (0.28, 0.52, 0.26, 0.68),
-        _ => (0.48, 0.98, 0.42, 1.0),
+    if wind.manual_cooldown > 0.0 {
+        wind.manual_cooldown = (wind.manual_cooldown - dt).max(0.0);
+    }
+
+    let (base_gain, gust_gain, eddy_gain, speed_mul) = if !state.smoke && wind.manual_cooldown <= 0.0
+    {
+        let act = compute_organic_wind_activity(t, weather.overcast, weather.rain_intensity);
+        wind.auto_activity = act;
+        (
+            0.28 + 0.58 * act,
+            0.54 + 0.90 * act,
+            0.26 + 0.36 * act,
+            0.72 + 0.72 * act,
+        )
+    } else {
+        wind.auto_activity = -1.0;
+        match wind.preset {
+            1 => (0.82, 1.38, 0.58, 1.45),
+            2 => (0.28, 0.52, 0.26, 0.68),
+            _ => (0.48, 0.98, 0.42, 1.0),
+        }
     };
     wind.strength = base_gain + 0.55 * gust_gain;
 
@@ -224,5 +269,33 @@ pub fn simulate(
                 data[idx + k * 2 + 1] = bytes[1];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn organic_wind_swells_with_weather_and_breathes() {
+        let mut calm_min = 1.0f32;
+        let mut calm_max = 0.0f32;
+        for step in 0..120 {
+            let v = compute_organic_wind_activity(step as f32, 0.0, 0.0);
+            assert!((0.0..=1.0).contains(&v));
+            calm_min = calm_min.min(v);
+            calm_max = calm_max.max(v);
+        }
+        let calm_a = compute_organic_wind_activity(0.0, 0.0, 0.0);
+        let overcast = compute_organic_wind_activity(0.0, 0.8, 0.0);
+        let storm = compute_organic_wind_activity(0.0, 1.0, 1.0);
+
+        assert!(
+            calm_max - calm_min > 0.15,
+            "calm wind should breathe over time (min={calm_min}, max={calm_max})"
+        );
+        assert!(overcast > calm_a + 0.15);
+        assert!(storm > overcast + 0.25);
+        assert!(storm > 0.90);
     }
 }

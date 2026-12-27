@@ -1,6 +1,6 @@
 //! Nēsos — Mega-Scale Rolling Downs, Highland Mountains & Multi-Species GPU-Instanced Flora.
 //! Run with: cargo run --release --target aarch64-pc-windows-msvc --bin downs
-//! Flags: --smoke [--river | --wide | --grove | --lookdown] [--open] [--sunset] [--rain | --overcast] [--out <path.png>]
+//! Flags: --smoke [--river | --wide | --grove | --lookdown] [--res WxH] [--quality high|balanced|perf] [--tour] [--open] [--sunset] [--rain | --overcast] [--out <path.png>]
 
 #[path = "../downs/mod.rs"]
 mod downs;
@@ -8,7 +8,9 @@ mod downs;
 use bevy::prelude::*;
 
 fn main() {
+    let launch = downs::quality::LaunchConfig::from_env();
     App::new()
+        .insert_resource(launch)
         .insert_resource(ClearColor(Color::srgb(0.52, 0.68, 0.85)))
         .add_plugins((
             DefaultPlugins
@@ -31,7 +33,7 @@ fn main() {
                     primary_window: Some(Window {
                         title: "Nēsos  /  Rolling Downs".into(),
                         present_mode: bevy::window::PresentMode::AutoNoVsync,
-                        resolution: bevy::window::WindowResolution::new(1280, 800)
+                        resolution: bevy::window::WindowResolution::new(launch.width, launch.height)
                             .with_scale_factor_override(1.0),
                         ..default()
                     }),
@@ -67,6 +69,9 @@ fn main() {
             downs::river_life::RiverLifePlugin,
             downs::weather::WeatherPlugin,
             downs::wildlife::WildlifePlugin,
+            downs::audio::AudioPlugin,
+            downs::fireflies::FirefliesPlugin,
+            downs::quality::QualityHudPlugin,
         ))
         .add_systems(
             Startup,
