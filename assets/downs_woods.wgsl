@@ -116,6 +116,7 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     if (smoothstep(16.,21.,dist)>px)==close || px<smoothstep(365.,435.,dist) {discard;}
     var tone=i.data.x;
     var leaf=i.data.y;
+    var coverage=1.;
     var N=normalize(i.axis+vec3(.001));
     let V=normalize(view.world_position-i.p);
     let kind=i.next_view.w;
@@ -128,8 +129,13 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let a=textureSampleLevel(atlas,samp,i.uv,0.);
         let b=textureSampleLevel(atlas,samp,i.next_view.xy,0.);
         let tex=mix(a,b,i.next_view.z);
-        // Tighter alpha threshold with subtle dither trims grainy stippled halos around distant crowns.
+#ifdef MULTISAMPLED
+        // Keep the old cutoff midpoint, spreading partial atlas edges across samples.
+        coverage=smoothstep(.12,.62,tex.a);
+        if coverage<=0. {discard;}
+#else
         if tex.a<.28+.18*px {discard;}
+#endif
         tone=tex.r/tex.a;
         leaf=tex.g/tex.a;
         let lateral=normalize(vec3(V.z,0.,-V.x));
@@ -159,7 +165,13 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let shape_mul=select(select(select(1.72,1.42,is_birch),1.62,is_alder),1.54,is_maple);
         let shape=min(u,.85*(1.-u))*shape_mul;
         let stem=select(select(.022,.018,is_birch),.020,is_alder);
+#ifdef MULTISAMPLED
+        let edge=max(stem-span,min(blade*shape+.025-span,.988-u));
+        coverage=clamp(.5+edge/max(fwidth(edge),.001),0.,1.);
+        if coverage<=0. {discard;}
+#else
         if span>stem && (span>blade*shape+.025 || u>.988) {discard;}
+#endif
         leaf_vein=1.-smoothstep(.0,.08,abs(side-.5));
         leaf_edge=clamp(span/max(blade*shape+.025,.02),0.,1.);
         // Tilt leaf normal gently across each leaflet blade for crisp specular glints (kills flat painted look).
@@ -265,5 +277,5 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let col=albedo*light*ao_depth+direct*spec+sky_glint;
     let contact = mix(0.53, 1.0, smoothstep(0.02, 0.52, i.local_y));
     return vec4(valley_air(col * contact, view.world_position, -V, distance(i.p, view.world_position),
-        i.clip.xy, sun, sky.xyz, clouds, samp, clouds, false), 1.);
+        i.clip.xy, sun, sky.xyz, clouds, samp, clouds, false), coverage);
 }

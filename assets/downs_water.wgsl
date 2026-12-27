@@ -5,6 +5,7 @@
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 }
+#import "downs_mountains.wgsl"::mountain_height
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> lighting: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var<uniform> sky_state: vec4<f32>;
@@ -208,6 +209,47 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(underwater(bed, p, V, focus.y, day, sun), 1.0);
 }
 #else
+// Front-to-back coverage along a reflected ray. The first samples follow the
+// bank as the river bends. The two longest steps use the mountain mesh's field.
+fn reflected_land(p: vec2<f32>, ray: vec3<f32>, bend: f32, day: f32, sun: vec3<f32>) -> vec4<f32> {
+    let across = ray.x - bend * ray.z;
+    let width = river_half_width(p.y) - sign(across) * (p.x - river_center(p.y));
+    let bank = clamp(width / max(abs(across), 0.1), 0.0, 64.0);
+    let steps = vec4<f32>(3.0, 9.0, 18.0, 116.0) + bank;
+    let rise = max(ray.y, 0.0);
+    let lit = clamp(0.45 + 0.65 * sun.y - 0.32 * dot(ray.xz, sun.xz), 0.0, 1.0);
+    let ambient = vec3<f32>(0.014, 0.024, 0.041);
+    var hit = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let s = steps[i];
+        let y = rise * s;
+        if y > 62.0 || hit.a > 0.99 { break; }
+        let pos = p + ray.xz * s;
+        let trees = textureSampleLevel(woods, linear_sampler, fract(pos / 1024.0), 0.0).rgb;
+        let ground = terrain_height(pos);
+        let crown = trees.g * 20.0;
+        let feather = 0.42 + s * 0.021;
+        let land = smoothstep(-feather, feather, ground - y);
+        let leaves = smoothstep(-feather, feather, ground + crown - y)
+            * smoothstep(0.04, 0.48, trees.b) * smoothstep(0.0, 0.32, (y - ground) / max(crown, 0.1));
+        let light = lit * (1.0 - trees.r * 0.84);
+        let grass = mix(vec3<f32>(0.049, 0.073, 0.035), vec3<f32>(0.20, 0.235, 0.091), light);
+        let canopy = mix(vec3<f32>(0.017, 0.038, 0.024), vec3<f32>(0.104, 0.157, 0.059), light);
+        let haze = 0.36 * smoothstep(24.0, 185.0, s);
+        let col = mix(ambient, mix(mix(grass, canopy, leaves), vec3<f32>(0.39, 0.49, 0.58), haze), day);
+        hit += vec4<f32>(col, 1.0) * ((1.0 - hit.a) * max(land, leaves));
+    }
+    if rise < 0.28 && hit.a < 0.99 {
+        let near = mountain_height(p + ray.xz * 2650.0) / 2650.0;
+        let far = mountain_height(p + ray.xz * 4650.0) / 4650.0;
+        let ridge = smoothstep(-0.012, 0.012, max(near, far) - rise);
+        let haze = smoothstep(-0.015, 0.035, far - near);
+        let rock = mix(vec3<f32>(0.12, 0.16, 0.18), vec3<f32>(0.27, 0.32, 0.39), haze);
+        hit += vec4<f32>(mix(ambient, rock * (0.75 + 0.40 * lit), day), 1.0) * ((1.0 - hit.a) * ridge);
+    }
+    return hit;
+}
+
 fn sample_current(p: vec2<f32>) -> vec4<f32> {
     let uv = (p - current_center) / 64.0;
     let fade = 1.0 - smoothstep(0.355, 0.49, max(abs(uv.x), abs(uv.y)));
@@ -292,22 +334,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     slope += (flow_perp * cos(phase) * lee * 0.085 - flow_dir * collar * 0.10) * rip_fade;
     var boulder_foam = 0.0;
     if boulder_wake > 0.01 && rip_fade > 0.01 {
-        // Stretch small bubbles along the deflected streamlines. Warp the
-        // filaments across the wake so they break apart as each eddy rolls.
-        let cross_flow = vec2<f32>(-current.y, current.x) / max(length(current), 0.35);
-        let roll = 0.13 * sin(phase + big.x * 3.0) + 0.16 * (rip_h - 0.5);
-        let warp = cross_flow * roll + flow_perp * (0.045 * sin(q.y * 7.8 - t * 6.6 + 2.0 * roll));
-        let a = adv_a + warp;
-        let b = adv_b + warp;
-        let streak_a = vec2<f32>(dot(a, flow_perp) * 15.0, dot(a, flow_dir) * 7.2);
-        let streak_b = vec2<f32>(dot(b, flow_perp) * 15.0, dot(b, flow_dir) * 7.2);
-        let streak = swell(streak_a).x * wa + swell(streak_b).x * wb;
-        let grain = swell(a * 39.0).x * wa + swell(b * 39.0).x * wb;
-        let flecks = mix(streak, grain, 0.44 * (1.0 - smoothstep(0.01, 0.05, footprint)));
-        let froth = smoothstep(0.47, 0.72, flecks + 0.5 * (rip_h - 0.5));
-        let threads = smoothstep(0.58, 0.84, streak + 0.13 * cos(phase+big.x * 5.0));
-        boulder_foam = (collar * (0.035 + froth * 0.78)
-            + lee * threads * (0.065 + froth * 0.40)) * rip_fade;
+        // Rotate the noise gradient into a curl. Shorter advection near the
+        // rocks keeps steep velocity changes from pulling bubbles into lines.
+        // A uniform translation avoids accumulating shear along river bends.
+        let eddy = swell(turn * (p - vec2<f32>(0.21, 0.43) * t) * 2.7);
+        let curl = transpose(turn) * vec2<f32>(-eddy.z, eddy.y);
+        let warped = p + curl * (0.061 + 0.043 * lee) + flow_perp * (0.045 * sin(phase));
+        let drift = mix(flow_dir, current, 0.38) * 0.92;
+        let a = warped - drift * (pa - 0.5);
+        let b = warped - drift * (pb - 0.5) + vec2<f32>(1.9, 3.3);
+        let clusters = swell(turn * a * 9.5).x * wa + swell(transpose(turn) * b * 9.5).x * wb;
+        let grain = swell(a * 34.0).x * wa + swell(b * 34.0).x * wb;
+        let detail = 1.0 - smoothstep(0.006, 0.033, footprint);
+        let bubbles = mix(clusters, grain, 0.46 * detail);
+        let froth = smoothstep(0.42, 0.75, bubbles + 0.20 * (rip_h - 0.5));
+        // Feather the flow-map margins separately from the small bubble detail.
+        let rim = smoothstep(0.015, 0.91, collar);
+        let wake = smoothstep(0.02, 0.94, lee) * smoothstep(0.24, 0.81, eddy.x);
+        boulder_foam = (rim * (0.025 + 0.76 * froth) + wake * froth * 0.32) * rip_fade;
     }
 
     // 32x32 moving shallow-water PDE wake/ripple patch (wading, boulder current hits, fish rings)
@@ -361,24 +405,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
     let sun_col = mix(vec3<f32>(0.32, 0.44, 0.68), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
-    // Trace the reflected ray through the bank canopy height field
     let bank_occ = 0.52 + 0.48 * smoothstep(0.15, 1.35, clean_depth);
-    var cover = 0.0;
-    if dist < 100.0 && R.y < 0.72 {
-        for (var i = 0; i < 15; i = i + 1) {
-            let s = f32(i) * 2.9 + 1.0;
-            let h = textureSampleLevel(woods, linear_sampler, fract((p + R.xz * s) / 1024.0), 0.0).g * 20.0;
-            cover = max(cover, smoothstep(0.2, 2.6, h - max(0.0, R.y) * s) * smoothstep(0.18, 0.48, s * R.y / max(h, 0.1)));
-        }
+    var land = vec4<f32>(0.0);
+    // A rough surface filters high-frequency distortion of distant silhouettes.
+    // Keep the full wave normal for the small, bright sun and moon highlights.
+    let ray = normalize(mix(vec3<f32>(-V.x, V.y, -V.z), R, 0.56));
+    if ray.y < 0.38 && dist < 340.0 {
+        land = reflected_land(p, ray, slope_x, day, sun_dir)
+            * (1.0 - smoothstep(0.24, 0.38, ray.y)) * (1.0 - smoothstep(230.0, 340.0, dist));
     }
-    var refl_col = eval_sky(R, sun_dir, day, dusk, overcast) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
-    let canopy_refl = mix(vec3<f32>(0.014, 0.022, 0.036), vec3<f32>(0.052, 0.089, 0.056), day);
-    refl_col = mix(refl_col, canopy_refl * csh, cover * 0.84 * (1.0 - smoothstep(64.0, 100.0, dist)));
+    let sky = eval_sky(R, sun_dir, day, dusk, overcast) * mix(vec3<f32>(0.55, 0.60, 0.50), vec3<f32>(1.0), bank_occ);
+    let refl_col = sky * (1.0 - land.a) + land.rgb * csh;
 
     let alignment = max(dot(R, sun_dir), 0.0);
     let wake_glint = 1.0 + clamp(abs(patch_h) * 8.0 + boulder_wake * 0.35 + rain_ring_crest * 1.4, 0.0, 1.5);
-    let glint_vis = mix(0.85, 1.0, day) * (1.0 - 0.65 * overcast);
-    let glint = sun_col * (pow(alignment, mix(180.0, 460.0, day)) * 0.85 + pow(alignment, 48.0) * 0.055) * wake_glint * csh * glint_vis;
+    let glint_vis = mix(0.85, 1.0, day) * (1.0 - 0.65 * overcast) * (1.0 - land.a);
+    let glint = sun_col * (pow(alignment, mix(440.0, 820.0, day)) * 1.45 + pow(alignment, 64.0) * 0.055) * wake_glint * csh * glint_vis;
 
     // Compose in premultiplied radiance. The hardware Blend pass takes
     // straight alpha, leaving the actual underwater depth buffer intact.

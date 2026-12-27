@@ -717,7 +717,7 @@ pub fn setup(
         overlook_view()
     };
 
-    commands.spawn((
+    let mut camera = commands.spawn((
         DownsCamera,
         Camera3d {
             depth_texture_usages: (bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT
@@ -728,13 +728,11 @@ pub fn setup(
         bevy::render::view::Hdr,
         bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         grading,
-        bevy::anti_alias::fxaa::Fxaa::default(),
         bevy::post_process::bloom::Bloom {
             intensity: 0.042,
             ..bevy::post_process::bloom::Bloom::NATURAL
         },
         bevy::render::view::NoIndirectDrawing,
-        Msaa::Off,
         Projection::Perspective(PerspectiveProjection {
             fov: 62.0f32.to_radians(),
             near: 0.15,
@@ -743,6 +741,7 @@ pub fn setup(
         }),
         initial_cam,
     ));
+    launch.aa.apply(&mut camera);
 
     // Sky dome (1 draw call, large enough to enclose the 6.8 km mountain ring)
     commands.spawn((

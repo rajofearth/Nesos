@@ -39,6 +39,7 @@ impl Material for Canopy {
         _: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        desc.multisample.alpha_to_coverage_enabled = desc.multisample.count > 1;
         Ok(())
     }
 }
