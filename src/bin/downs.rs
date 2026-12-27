@@ -64,6 +64,8 @@ fn main() {
                 shadows_enabled: false,
                 ..default()
             },
+        ))
+        .add_plugins((
             downs::grass::DownsGrassPlugin,
             downs::understory::UnderstoryPlugin,
             downs::river_life::RiverLifePlugin,
