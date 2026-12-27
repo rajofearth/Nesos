@@ -208,24 +208,24 @@ fn build_ribbon_tuft(blades: &[(usize, f32, f32)]) -> Mesh {
     finish_mesh(pos, extra, idx)
 }
 
-/// Species 1 (Close): 5-blade tight root-crown tuft with smooth Cubic Bezier foreground tessellation —
-/// 1 low arching understory blade (3-seg = 5 tris) + 4 tall graceful curved strands (4-seg = 7 tris ea) = 33 tris.
+/// Species 1 (Close): 5-blade tight root-crown tuft with silky 6-segment Cubic Bezier foreground curves —
+/// 1 low arching understory blade (4-seg = 7 tris) + 4 tall graceful curved strands (6-seg = 11 tris ea) = 51 tris.
 fn build_fescue_close_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (3, 0.0, 1.0), // low arched understory blade
-        (4, 1.0, 0.0), // tall curved strand 1
-        (4, 2.0, 0.0), // tall curved strand 2
-        (4, 3.0, 0.0), // tall curved strand 3
-        (4, 4.0, 2.0), // tall emergent strand with built-in tawny KCD2 seed tip!
+        (4, 0.0, 1.0), // low arched understory blade
+        (6, 1.0, 0.0), // tall curved strand 1
+        (6, 2.0, 0.0), // tall curved strand 2
+        (6, 3.0, 0.0), // tall curved strand 3
+        (6, 4.0, 2.0), // tall emergent strand with delicate tawny seed tip
     ])
 }
 
-/// Species 1 (Near): 3-blade curved root-crown tuft (3 x 2-seg = 9 tris -> 2x faster with smooth curve!).
+/// Species 1 (Near): 3-blade curved root-crown tuft (3 x 3-seg = 15 tris -> smooth handoff with zero kinks).
 fn build_fescue_near_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (2, 0.0, 1.0),
-        (2, 1.0, 0.0),
-        (2, 2.0, 2.0),
+        (3, 0.0, 1.0),
+        (3, 1.0, 0.0),
+        (3, 2.0, 2.0),
     ])
 }
 

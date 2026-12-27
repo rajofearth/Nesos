@@ -370,38 +370,38 @@ fn vertex(v: Vertex) -> VertexOutput {
             H *= 1.22;
         }
 
-        // Convert the coverage floor from pixels to metres at this plant's view depth.
-        let root_w = (0.0072 + 0.0036 * strand_hash.y) * grass.style.x * select(1.0, 1.35, is_low);
+        // Fine natural meadow blades with graceful full-length taper (eliminates chunky foreground ribbons).
+        let root_w = (0.0054 + 0.0026 * strand_hash.y) * grass.style.x * select(1.0, 1.28, is_low);
         let depth = dot(vec3<f32>(rel.x, ground_y - view.world_position.y, rel.y), cam_fwd);
         let metres_per_px = 2.0 * max(depth, 0.0) / (view.viewport.w * view.clip_from_view[1][1]);
-        let base_width = max(root_w, 1.20 * metres_per_px);
-        var width = base_width * (1.0 - pow(t, 1.52));
+        let base_width = max(root_w, 1.08 * metres_per_px);
+        var width = base_width * (1.0 - pow(t, 1.18));
 
-        // Built-in KCD2 feathery tawny seed-head tip expansion on emergent strands
-        let in_head = is_seed_strand && t > 0.65 && (strand_r3 > 0.30);
+        // Delicate feathery seed-head tip expansion on emergent strands
+        let in_head = is_seed_strand && t > 0.68 && (strand_r3 > 0.42);
         if in_head {
-            let head_bulge = sin(clamp((t - 0.65) / 0.35, 0.0, 1.0) * 3.14159);
-            width = max(width, base_width * (1.0 + 1.35 * head_bulge));
+            let head_bulge = sin(clamp((t - 0.68) / 0.32, 0.0, 1.0) * 3.14159);
+            width = max(width, base_width * (0.95 + 0.55 * head_bulge));
         }
 
-        // Natural botanical blade twist + resting gravity droop proportional to height & flexibility
-        let twist = (0.18 * TAU) * (strand_r3 * 2.0 - 1.0);
-        let fold = select(0.30, 0.16, is_low);
-        width *= (1.0 - 0.24 * fold);
+        // Natural botanical blade twist + supple resting gravity arc proportional to height & flexibility
+        let twist = (0.16 * TAU) * (strand_r3 * 2.0 - 1.0);
+        let fold = select(0.28, 0.16, is_low);
+        width *= (1.0 - 0.22 * fold);
 
-        let h_weight = clamp(H / 0.50, 0.48, 1.48);
-        let flex = mix(0.58, 1.38, strand_hash.y);
-        let moist_weight = 0.88 + 0.34 * clamp(bank_moisture, 0.0, 1.0);
-        let seed_weight = select(1.0, 1.14, is_seed_strand);
-        let droop_rad = select(0.76, 1.08, is_low) * h_weight * flex * moist_weight * seed_weight;
-        let root_tilt = blade_dir * (select(0.055, 0.20, is_low) + select(0.085, 0.15, is_low) * strand_hash.x);
+        let h_weight = clamp(H / 0.50, 0.48, 1.42);
+        let flex = mix(0.62, 1.28, strand_hash.y);
+        let moist_weight = 0.88 + 0.28 * clamp(bank_moisture, 0.0, 1.0);
+        let seed_weight = select(1.0, 1.08, is_seed_strand);
+        let droop_rad = select(0.56, 0.84, is_low) * h_weight * flex * moist_weight * seed_weight;
+        let root_tilt = blade_dir * (select(0.05, 0.18, is_low) + select(0.075, 0.13, is_low) * strand_hash.x);
 
         // Coherent slow wind waves + subtle individual stiffness phase offset
         let local_gust = local_wind_gust(root_xz, time + 0.18 * (strand_r3 - 0.5), wind_vec, gust);
-        let stiffness = mix(0.56, 1.34, strand_hash.y * strand_hash.y) * mix(0.84, 1.16, strand_r3);
-        let wind_ang = local_gust * (select(0.86, 0.44, is_low) * stiffness * h_weight);
-        let wake_ang = wake * select(1.05, 0.85, is_low);
-        let max_theta = mix(1.88, 1.44, smoothstep(0.15, 0.95, wake_mag));
+        let stiffness = mix(0.56, 1.28, strand_hash.y * strand_hash.y) * mix(0.86, 1.14, strand_r3);
+        let wind_ang = local_gust * (select(0.78, 0.40, is_low) * stiffness * h_weight);
+        let wake_ang = wake * select(1.02, 0.82, is_low);
+        let max_theta = mix(1.62, 1.38, smoothstep(0.15, 0.95, wake_mag));
 
         let arc = eval_blade_arc(H, t, root_tilt, blade_dir * droop_rad, wind_ang, wake_ang, max_theta);
         var spine = arc[0];
@@ -443,37 +443,37 @@ fn vertex(v: Vertex) -> VertexOutput {
         let cup_round = mix(0.44, 0.30, fold);
         world_n = normalize(blade_n + side3 * (across * cup_round));
 
-        // === FRESH SUNLIT KCD2 / BEVY-GRASS (`wildflower_meadow.grass.ron`) NATURAL PALETTE ===
-        let lush_root = vec3<f32>(0.046, 0.109, 0.035);
-        let lush_tip  = vec3<f32>(0.186, 0.316, 0.099);
-        let dry_root  = vec3<f32>(0.088, 0.115, 0.036);
-        let dry_tip   = vec3<f32>(0.296, 0.290, 0.119);
-        let bank_tip  = vec3<f32>(0.131, 0.269, 0.089);
+        // === LUSH HARMONIOUS SUNLIT MEADOW PALETTE (soft emerald-olive, no harsh straw contrast) ===
+        let lush_root = vec3<f32>(0.044, 0.112, 0.036);
+        let lush_tip  = vec3<f32>(0.175, 0.328, 0.092);
+        let dry_root  = vec3<f32>(0.068, 0.118, 0.038);
+        let dry_tip   = vec3<f32>(0.242, 0.295, 0.102);
+        let bank_tip  = vec3<f32>(0.125, 0.278, 0.086);
 
         let r_col = mix(lush_root, dry_root, macro_dry);
         var t_col = mix(lush_tip, dry_tip, macro_dry);
         t_col = mix(t_col, bank_tip, clamp(bank_moisture * 0.65, 0.0, 0.65));
 
-        let shade = mix(0.84, 1.14, clump_hash) * (0.92 + 0.16 * strand_hash.x);
-        var col = mix(r_col, t_col, pow(t, 0.70)) * shade;
+        let shade = mix(0.88, 1.12, clump_hash) * (0.94 + 0.12 * strand_hash.x);
+        var col = mix(r_col, t_col, pow(t, 0.72)) * shade;
 
-        // 18% of clumps drift warmly toward dry hay/straw (KCD2 sunlit meadow warmth)
-        let is_straw_clump = step(0.82, fract(clump_hash * 5.3));
-        col = mix(col, straw_of(col), 0.34 * is_straw_clump);
+        // Subtle warm olive-hay patches without breaking visual smoothness
+        let is_straw_clump = step(0.84, fract(clump_hash * 5.3));
+        col = mix(col, straw_of(col), 0.16 * is_straw_clump);
 
-        // Gentle sun-bleached tips on upper blades
-        let dry_tip_amt = 0.16 * smoothstep(0.52, 1.0, t) * (0.35 + 1.05 * strand_r3);
-        col = mix(col, straw_of(col) * 1.05, min(dry_tip_amt, 0.72));
+        // Soft sun-warmed tips on upper blades (kept cohesive with the emerald canopy)
+        let dry_tip_amt = 0.075 * smoothstep(0.58, 1.0, t) * (0.35 + 0.85 * strand_r3);
+        col = mix(col, straw_of(col) * 0.98, min(dry_tip_amt, 0.28));
 
-        // 4% fully dry straw blades scattered through the turf
-        if strand_r3 > 0.96 {
-            col = straw_of(col) * 0.92;
+        // Rare natural dry straw blades (~1.5%)
+        if strand_r3 > 0.985 {
+            col = mix(col, straw_of(col) * 0.88, 0.65);
         }
 
-        // KCD2 warm russet-tawny seed plumes at the top of emergent strands!
+        // Delicate warm russet-tawny seed tips on emergent strands
         if in_head {
-            let head_col = mix(vec3<f32>(0.50, 0.31, 0.09), vec3<f32>(0.64, 0.40, 0.13), strand_hash.x) * shade;
-            col = mix(col, head_col, smoothstep(0.62, 0.76, t));
+            let head_col = mix(vec3<f32>(0.36, 0.28, 0.10), vec3<f32>(0.48, 0.36, 0.13), strand_hash.x) * shade;
+            col = mix(col, head_col, smoothstep(0.66, 0.82, t) * 0.72);
         }
 
         col *= 0.92 + 0.14 * (1.0 - abs(across));
@@ -635,20 +635,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
                 * grove_fill(shade);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.24, 1.15, 0.66) * (view_sss * 0.96 + tip_glow * 1.12));
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.14, 1.16, 0.68) * (view_sss * 0.88 + tip_glow * 0.84));
     let spec_tint = vec3<f32>(0.84, 0.91, 0.75);
     let amb_ao = mix(0.28, 1.0, smoothstep(0.0, 0.66, t)) * mix(0.72, 1.0, tuft_shadow);
     let direct_ao = root_ao * tuft_shadow;
     var color = in.base_col * ambient * amb_ao + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec) * direct_ao;
 
-    // Thin edges flicker between the sunlit blade and its darker neighbours.
-    // Estimate the fraction of each pixel inside the ribbon, then filter
-    // that contrast toward shaded foliage under the same sky and canopy.
+    // Soft pixel-footprint edge feathering toward shaded neighbor foliage for silky anti-aliased grass.
     let footprint = max(fwidth(in.edge), vec2<f32>(0.0001));
-    let coverage = smoothstep(vec2<f32>(0.0), footprint * 0.85, in.edge);
-    let turf = vec3<f32>(0.088, 0.140, 0.055)
-        * (ambient * amb_ao + sun_col * csh * shade.x * 0.55 * mix(0.45, 1.0, direct_ao));
-    color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.54);
+    let coverage = smoothstep(vec2<f32>(0.0), footprint * 1.35, in.edge);
+    let turf = vec3<f32>(0.088, 0.148, 0.054)
+        * (ambient * amb_ao + sun_col * csh * shade.x * 0.56 * mix(0.45, 1.0, direct_ao));
+    color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.62);
     return vec4<f32>(valley_air(color, view.world_position, -V, distance(p, view.world_position),
         in.clip_position.xy, grass.lighting, grass.sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);
 }
