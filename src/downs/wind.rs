@@ -36,6 +36,15 @@ impl WindField {
         self.manual_cooldown = MANUAL_WIND_COOLDOWN_SECS;
     }
 
+    pub fn set_auto(&mut self) {
+        self.manual_cooldown = 0.0;
+    }
+
+    pub fn set_fixed_preset(&mut self, preset: usize) {
+        self.preset = preset % 3;
+        self.manual_cooldown = 1.0e9;
+    }
+
     pub fn preset_name(&self) -> &'static str {
         if self.manual_cooldown > 0.0 || self.auto_activity < 0.0 {
             match self.preset {

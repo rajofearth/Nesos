@@ -225,6 +225,7 @@ fn update_soundscape(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<SceneState>,
+    menu: Res<super::menu::MenuState>,
     wind: Res<WindField>,
     weather: Res<WeatherState>,
     woods: Res<Woods>,
@@ -238,7 +239,7 @@ fn update_soundscape(
 ) {
     if state.smoke {
         audio_state.smoke_muted = true;
-    } else if keys.just_pressed(KeyCode::KeyM) {
+    } else if !menu.is_open() && keys.just_pressed(KeyCode::KeyM) {
         audio_state.toggle_mute();
     }
 

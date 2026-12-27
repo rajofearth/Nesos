@@ -8,10 +8,14 @@ use bevy::{
     },
     asset::RenderAssetUsages,
     camera::{ClearColorConfig, RenderTarget},
+    core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
     image::{ImageSampler, ImageSamplerDescriptor},
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+    render::{
+        camera::TemporalJitter,
+        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+    },
     window::WindowRef,
 };
 
@@ -32,14 +36,16 @@ pub enum AntiAliasing {
     Fxaa,
     Msaa4,
     Taa,
+    Off,
 }
 
 impl AntiAliasing {
-    fn parse(spec: &str) -> Option<Self> {
+    pub fn parse(spec: &str) -> Option<Self> {
         match spec.trim().to_ascii_lowercase().as_str() {
             "fxaa" => Some(Self::Fxaa),
             "msaa4" => Some(Self::Msaa4),
             "taa" => Some(Self::Taa),
+            "off" | "none" => Some(Self::Off),
             _ => None,
         }
     }
@@ -67,7 +73,22 @@ impl AntiAliasing {
                 );
                 camera.insert((Msaa::Off, TemporalAntiAliasing::default()));
             }
+            Self::Off => {
+                camera.insert(Msaa::Off);
+            }
         }
+    }
+
+    /// Safely switches AA live on an existing camera entity, removing stale AA/prepass components first.
+    pub fn apply_live(self, camera: &mut EntityCommands) {
+        camera.remove::<(
+            Fxaa,
+            TemporalAntiAliasing,
+            DepthPrepass,
+            MotionVectorPrepass,
+            TemporalJitter,
+        )>();
+        self.apply(camera);
     }
 }
 
@@ -207,16 +228,39 @@ pub fn parse_resolution(spec: &str) -> Option<(u32, u32)> {
 pub struct LaunchConfig {
     pub width: u32,
     pub height: u32,
+    pub fullscreen: bool,
+    pub vsync: bool,
     pub quality: QualityPreset,
     pub aa: AntiAliasing,
+    pub res_overridden: bool,
     pub quality_overridden: bool,
+    pub aa_overridden: bool,
     pub tour: bool,
     pub clean: bool,
 }
 
 impl LaunchConfig {
     pub fn from_env() -> Self {
-        Self::from_args(std::env::args().skip(1))
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let smoke = args.iter().any(|a| a == "--smoke");
+        let mut cfg = Self::from_args(args.iter());
+        if !smoke {
+            let saved = super::menu::SavedSettings::load_from_disk();
+            if !cfg.res_overridden {
+                let (w, h) = saved.resolution();
+                cfg.width = w;
+                cfg.height = h;
+                cfg.fullscreen = saved.fullscreen;
+            }
+            if !cfg.quality_overridden {
+                cfg.quality = saved.quality;
+            }
+            if !cfg.aa_overridden {
+                cfg.aa = saved.aa;
+            }
+            cfg.vsync = saved.vsync;
+        }
+        cfg
     }
 
     pub fn from_args<I, S>(args: I) -> Self
@@ -226,8 +270,9 @@ impl LaunchConfig {
     {
         let mut width = DEFAULT_WIDTH;
         let mut height = DEFAULT_HEIGHT;
+        let mut res_overridden = false;
         let mut explicit_quality: Option<QualityPreset> = None;
-        let mut aa = AntiAliasing::default();
+        let mut explicit_aa: Option<AntiAliasing> = None;
         let mut tour = false;
         let mut clean = false;
 
@@ -241,12 +286,14 @@ impl LaunchConfig {
                 {
                     width = w;
                     height = h;
+                    res_overridden = true;
                     i += 1;
                 }
             } else if let Some(val) = arg.strip_prefix("--res=") {
                 if let Some((w, h)) = parse_resolution(val) {
                     width = w;
                     height = h;
+                    res_overridden = true;
                 }
             } else if arg == "--quality" {
                 if let Some(val) = list.get(i + 1)
@@ -263,12 +310,12 @@ impl LaunchConfig {
                 if let Some(val) = list.get(i + 1)
                     && let Some(mode) = AntiAliasing::parse(val)
                 {
-                    aa = mode;
+                    explicit_aa = Some(mode);
                     i += 1;
                 }
             } else if let Some(val) = arg.strip_prefix("--aa=") {
                 if let Some(mode) = AntiAliasing::parse(val) {
-                    aa = mode;
+                    explicit_aa = Some(mode);
                 }
             } else if arg == "--tour" {
                 tour = true;
@@ -280,12 +327,17 @@ impl LaunchConfig {
 
         let quality =
             explicit_quality.unwrap_or_else(|| QualityPreset::auto_for_resolution(width, height));
+        let aa = explicit_aa.unwrap_or_default();
         Self {
             width,
             height,
+            fullscreen: false,
+            vsync: false,
             quality,
             aa,
+            res_overridden,
             quality_overridden: explicit_quality.is_some(),
+            aa_overridden: explicit_aa.is_some(),
             tour,
             clean,
         }
@@ -617,7 +669,7 @@ fn init_hud_and_quality(
     launch: Res<LaunchConfig>,
     state: Res<SceneState>,
     mut images: ResMut<Assets<Image>>,
-    mut cam3d: Single<&mut Camera, With<DownsCamera>>,
+    mut cam3d: Single<(Entity, &mut Camera), With<DownsCamera>>,
 ) {
     commands.insert_resource(QualityState::new(launch.quality));
     commands.insert_resource(ScenicTour::new(launch.tour));
@@ -626,7 +678,8 @@ fn init_hud_and_quality(
     let (rw, rh, scale) = scaled_render_dims(launch.quality, launch.width, launch.height);
     let (target_image, blit_camera) = if scale < 0.999 {
         let handle = make_scaled_target_image(&mut images, rw, rh);
-        cam3d.target = RenderTarget::Image(handle.clone().into());
+        cam3d.1.target = RenderTarget::Image(handle.clone().into());
+        commands.entity(cam3d.0).remove::<IsDefaultUiCamera>();
         let cam2d = commands
             .spawn((
                 ScaleBlitCamera,
@@ -636,10 +689,13 @@ fn init_hud_and_quality(
                     clear_color: ClearColorConfig::None,
                     ..default()
                 },
+                IsDefaultUiCamera,
+                Msaa::Off,
             ))
             .id();
         (Some(handle), Some(cam2d))
     } else {
+        commands.entity(cam3d.0).insert(IsDefaultUiCamera);
         (None, None)
     };
 
@@ -704,24 +760,29 @@ fn init_hud_and_quality(
 
 fn hint_copy(tour_active: bool) -> &'static str {
     if tour_active {
-        "Scenic walk  |  move or look to take control  |  P stop  |  Q quality  |  H help"
+        "Scenic walk  |  move or look to take control  |  Esc menu  |  P stop  |  H help"
     } else {
-        "WASD move  |  Mouse look  |  P scenic walk  |  Q quality  |  R weather  |  T sun  |  H help"
+        "Esc menu  |  WASD move  |  V camera  |  P scenic walk  |  F11 fullscreen  |  H help"
     }
 }
 
 /// Checks `[Q]` (cycle quality), `[P]` (toggle scenic walk), `[H]` (toggle help),
 /// and immediately cancels Scenic Walk whenever the user presses WASD/arrows/1-5 or moves the mouse.
+#[allow(clippy::too_many_arguments)]
 fn handle_quality_and_tour_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
     win: Single<&Window>,
     state: Res<SceneState>,
+    menu: Res<super::menu::MenuState>,
     cam: Single<&Transform, With<DownsCamera>>,
     mut quality: ResMut<QualityState>,
     mut tour: ResMut<ScenicTour>,
     mut hint: ResMut<HudHintState>,
 ) {
+    if menu.is_open() {
+        return;
+    }
     if keys.just_pressed(KeyCode::KeyQ) {
         quality.cycle();
         hint.hud_dirty = true;
@@ -785,7 +846,7 @@ fn sync_render_scale(
     win: Single<&Window>,
     mut images: ResMut<Assets<Image>>,
     mut scale_state: ResMut<RenderScaleState>,
-    mut cam3d: Single<&mut Camera, (With<DownsCamera>, Without<ScaleBlitCamera>)>,
+    mut cam3d: Single<(Entity, &mut Camera), (With<DownsCamera>, Without<ScaleBlitCamera>)>,
     mut blit_node: Single<(&mut Visibility, &mut ImageNode), With<ScaleBlitNode>>,
 ) {
     let win_w = win.physical_width().max(320);
@@ -815,7 +876,8 @@ fn sync_render_scale(
                 h
             }
         };
-        cam3d.target = RenderTarget::Image(handle.clone().into());
+        cam3d.1.target = RenderTarget::Image(handle.clone().into());
+        commands.entity(cam3d.0).remove::<IsDefaultUiCamera>();
         if scale_state.blit_camera.is_none() {
             let cam2d = commands
                 .spawn((
@@ -826,6 +888,8 @@ fn sync_render_scale(
                         clear_color: ClearColorConfig::None,
                         ..default()
                     },
+                    IsDefaultUiCamera,
+                    Msaa::Off,
                 ))
                 .id();
             scale_state.blit_camera = Some(cam2d);
@@ -833,7 +897,8 @@ fn sync_render_scale(
         *blit_node.0 = Visibility::Inherited;
         blit_node.1.image = handle;
     } else {
-        cam3d.target = RenderTarget::Window(WindowRef::Primary);
+        cam3d.1.target = RenderTarget::Window(WindowRef::Primary);
+        commands.entity(cam3d.0).insert(IsDefaultUiCamera);
         if let Some(cam2d) = scale_state.blit_camera.take() {
             commands.entity(cam2d).despawn();
         }
@@ -846,10 +911,11 @@ fn sync_render_scale(
 fn step_scenic_tour(
     time: Res<Time>,
     woods: Res<Woods>,
+    menu: Res<super::menu::MenuState>,
     mut tour: ResMut<ScenicTour>,
     mut cam: Single<&mut Transform, With<DownsCamera>>,
 ) {
-    if !tour.active {
+    if !tour.active || menu.is_open() {
         return;
     }
     let dt = time.delta_secs().min(0.05);
@@ -886,9 +952,11 @@ fn step_scenic_tour(
     cam.rotation = cam.rotation.slerp(desired_rot, rot_blend);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_hud_hint(
     real_time: Res<Time<Real>>,
     state: Res<SceneState>,
+    menu: Res<super::menu::MenuState>,
     quality: Res<QualityState>,
     tour: Res<ScenicTour>,
     wind_field: Res<WindField>,
@@ -901,7 +969,7 @@ fn update_hud_hint(
     mut hud_text: Single<&mut Text, With<HudText>>,
 ) {
     hint.elapsed += real_time.delta_secs().min(0.1);
-    let alpha = hint.alpha();
+    let alpha = if menu.is_open() { 0.0 } else { hint.alpha() };
 
     for (mut vis, mut bg) in &mut pill_q {
         if alpha <= 0.01 {
@@ -1036,6 +1104,27 @@ mod tests {
         for mode in [AntiAliasing::Fxaa, AntiAliasing::Msaa4, AntiAliasing::Taa] {
             let id = world.spawn_empty().id();
             mode.apply(&mut world.commands().entity(id));
+            world.flush();
+            let camera = world.entity(id);
+            let taa = mode == AntiAliasing::Taa;
+            assert_eq!(camera.contains::<Fxaa>(), mode == AntiAliasing::Fxaa);
+            assert_eq!(camera.contains::<TemporalAntiAliasing>(), taa);
+            assert_eq!(camera.contains::<DepthPrepass>(), taa);
+            assert_eq!(camera.contains::<MotionVectorPrepass>(), taa);
+            let samples = if mode == AntiAliasing::Msaa4 { 4 } else { 1 };
+            assert_eq!(camera.get::<Msaa>().unwrap().samples(), samples);
+        }
+
+        // Verify live switching cleanly removes previous AA/prepass components.
+        let id = world.spawn_empty().id();
+        for mode in [
+            AntiAliasing::Fxaa,
+            AntiAliasing::Taa,
+            AntiAliasing::Msaa4,
+            AntiAliasing::Off,
+            AntiAliasing::Fxaa,
+        ] {
+            mode.apply_live(&mut world.commands().entity(id));
             world.flush();
             let camera = world.entity(id);
             let taa = mode == AntiAliasing::Taa;
