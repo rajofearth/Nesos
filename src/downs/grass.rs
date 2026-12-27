@@ -166,7 +166,7 @@ fn finish_mesh(pos: Vec<[f32; 3]>, extra: Vec<[f32; 4]>, idx: Vec<u32>) -> Mesh 
     .with_inserted_indices(Indices::U32(idx))
 }
 
-/// Ribbon tuft mesh where the vertex shader computes the Bezier curve / leaf arch.
+/// Ribbon tuft mesh where the vertex shader evaluates the inextensible Cubic Bezier spine.
 /// `blades`: list of `(segments, strand_id, part_id)` (part_id: 0=upright/arch blade, 1=wide sprawling thatch).
 fn build_ribbon_tuft(blades: &[(usize, f32, f32)]) -> Mesh {
     let mut pos = Vec::new();
@@ -176,7 +176,15 @@ fn build_ribbon_tuft(blades: &[(usize, f32, f32)]) -> Mesh {
     for &(segments, strand_id, part_id) in blades {
         let base = pos.len() as u32;
         for s in 0..segments {
-            let t = s as f32 / segments as f32;
+            let u = s as f32 / segments as f32;
+            // Mildly pack knots into the curving upper half for smoother Cubic Bezier silhouettes.
+            let t = if segments >= 3 {
+                u * (0.86 + 0.14 * u)
+            } else if segments == 2 {
+                u * (0.94 + 0.06 * u)
+            } else {
+                u
+            };
             pos.push([-1.0, t, strand_id]);
             extra.push([-1.0, t, strand_id, part_id]);
             pos.push([1.0, t, strand_id]);
@@ -200,15 +208,15 @@ fn build_ribbon_tuft(blades: &[(usize, f32, f32)]) -> Mesh {
     finish_mesh(pos, extra, idx)
 }
 
-/// Species 1 (Close): 5-blade tight root-crown tuft (KCD2 + GEMI/bevy-grass arched strands) —
-/// 1 low arching understory blade (2-seg = 3 tris) + 4 tall graceful curved strands (3-seg = 5 tris ea) = 23 tris!
+/// Species 1 (Close): 5-blade tight root-crown tuft with smooth Cubic Bezier foreground tessellation —
+/// 1 low arching understory blade (3-seg = 5 tris) + 4 tall graceful curved strands (4-seg = 7 tris ea) = 33 tris.
 fn build_fescue_close_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (2, 0.0, 1.0), // low arched understory blade
-        (3, 1.0, 0.0), // tall curved strand 1
-        (3, 2.0, 0.0), // tall curved strand 2
-        (3, 3.0, 0.0), // tall curved strand 3
-        (3, 4.0, 2.0), // tall emergent strand with built-in tawny KCD2 seed tip!
+        (3, 0.0, 1.0), // low arched understory blade
+        (4, 1.0, 0.0), // tall curved strand 1
+        (4, 2.0, 0.0), // tall curved strand 2
+        (4, 3.0, 0.0), // tall curved strand 3
+        (4, 4.0, 2.0), // tall emergent strand with built-in tawny KCD2 seed tip!
     ])
 }
 
@@ -257,27 +265,27 @@ fn build_herb_rosette_mesh() -> Mesh {
 }
 
 /// Species 6: Short Dense Ground-Hugging Under-Grass Carpet —
-/// 5 wide splayed 1-segment blades (5 tris, 15 verts): 3 low sprawling turf shoots (part_id=1)
+/// 5 gently arching 2-segment blades (15 tris): 3 low sprawling turf shoots (part_id=1)
 /// + 2 short fine young shoots (part_id=0) filling bare soil gaps underneath tall fescue.
 fn build_undergrass_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (1, 0.0, 1.0),
-        (1, 1.0, 1.0),
-        (1, 2.0, 1.0),
-        (1, 3.0, 0.0),
-        (1, 4.0, 0.0),
+        (2, 0.0, 1.0),
+        (2, 1.0, 1.0),
+        (2, 2.0, 1.0),
+        (2, 3.0, 0.0),
+        (2, 4.0, 0.0),
     ])
 }
 
 /// Species 8: Damp-Ground Broad Sedge & Reddish Meadow Sorrel Tuft —
-/// 4 wide arching 1-segment sedge blades (part_id=0) + 1 emergent 2-segment sorrel plume (part_id=2) = 7 tris.
+/// 4 wide arching 2-segment sedge blades (part_id=0) + 1 emergent 3-segment sorrel plume (part_id=2) = 17 tris.
 fn build_sedge_tuft_mesh() -> Mesh {
     build_ribbon_tuft(&[
-        (1, 0.0, 0.0),
-        (1, 1.0, 0.0),
-        (1, 2.0, 0.0),
-        (1, 3.0, 0.0),
-        (2, 4.0, 2.0),
+        (2, 0.0, 0.0),
+        (2, 1.0, 0.0),
+        (2, 2.0, 0.0),
+        (2, 3.0, 0.0),
+        (3, 4.0, 2.0),
     ])
 }
 

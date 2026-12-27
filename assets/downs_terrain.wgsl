@@ -6,6 +6,7 @@
 //   - EnglandRPG-inspired anti-tiling far patch offset blend (kills plastic smooth distant hills!).
 
 #import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
+#import "downs_mountains.wgsl"::mountain_height
 #import bevy_pbr::{
     forward_io::{Vertex, VertexOutput},
     mesh_functions,
@@ -54,31 +55,15 @@ fn river_half_width(z: f32) -> f32 {
 }
 
 fn terrain_height(p: vec2<f32>) -> f32 {
-    let warp = vec2<f32>(
-        snoise(p * 0.0028 + vec2<f32>(3.1, 7.4)),
-        snoise(p * 0.0028 + vec2<f32>(19.7, 11.2)),
-    ) * 62.0;
-    let q = p + warp;
-    var h = 21.0 * snoise(q * 0.0036)
-          + 8.5 * snoise(q * 0.0082 + vec2<f32>(7.3, -5.1))
-          + 2.4 * snoise(q * 0.0165 + vec2<f32>(-4.1, 9.2));
-    h = h + 13.5;
+    return mountain_height(p);
+}
 
-    let rx = river_center(p.y);
-    let rw = river_half_width(p.y);
-    let dx = abs(p.x - rx);
-    let valley = smoothstep(rw * 1.15, rw + 88.0, dx);
-    let channel = smoothstep(rw * 0.58, rw * 1.22, dx);
-    let bed_depth = -2.2 - 0.65 * (1.0 - smoothstep(0.0, rw * 0.65, dx));
-    let floodplain = 1.05 + 0.45 * snoise(p * 0.016 + vec2<f32>(2.4, -3.1));
-    let upland = mix(floodplain, max(h, 2.2), valley * valley);
-    var y = mix(bed_depth, upland, channel);
-
-    let bench = smoothstep(rw * 1.35, rw * 2.0, dx) * (1.0 - smoothstep(1.6, 5.8, y));
-    let puddle_n = snoise(p * 0.042 + vec2<f32>(31.4, -14.8));
-    let puddle_dip = smoothstep(0.24, 0.72, puddle_n) * bench;
-    y -= puddle_dip * 0.72;
-    return y;
+fn square_to_disk(s: vec2<f32>) -> vec2<f32> {
+    let s2 = s * s;
+    return vec2<f32>(
+        s.x * sqrt(max(1.0 - 0.5 * s2.y, 0.0)),
+        s.y * sqrt(max(1.0 - 0.5 * s2.x, 0.0)),
+    );
 }
 
 fn puddle_table(p: vec2<f32>) -> vec2<f32> {
@@ -204,7 +189,7 @@ fn eval_countryside_patchwork(xz: vec2<f32>, sun_xz: vec2<f32>, arable: f32) -> 
     // Subtle cast shadow on the lee side of the hedgerow away from the sun.
     let lee = clamp(dot(edge_world, sun_xz), 0.0, 1.0);
     let shadow_strip = (1.0 - smoothstep(hedge_w * 0.65, hedge_w * 2.25, edge_d)) * (1.0 - hedge_t) * hedge_gate * arable;
-    let hedge_shadow = 1.0 - 0.42 * shadow_strip * lee;
+    let hedge_shadow = 1.0 - 0.52 * shadow_strip * lee;
 
     var res: FieldPatch;
     res.albedo = col;
@@ -281,15 +266,19 @@ fn puddle_drops(xz: vec2<f32>, t: f32, rain: f32, pixel: f32) -> vec3<f32> {
 @vertex
 fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
-    let raw = v.position.xz;
-    let r = length(raw);
-    let shaped = raw * (24.0 + 760.0 * r * r);
+    let disk = square_to_disk(v.position.xz);
+    let r = length(disk);
+    let shaped = disk * (24.0 + 736.0 * r * r);
+    let radius_m = length(shaped);
     let world_xz = focus.xz + shaped;
-    let y = terrain_height(world_xz);
-    let world_pos = vec3<f32>(world_xz.x, y, world_xz.y);
+    let base_y = terrain_height(world_xz);
+    // Watertight circular handoff into Highland Mountains across 700..760 m.
+    let outer_skirt = smoothstep(700.0, 760.0, radius_m) * 14.0;
+    let world_pos = vec3<f32>(world_xz.x, base_y - outer_skirt, world_xz.y);
     out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
-    out.world_normal = terrain_normal(world_xz, 0.65);
+    let norm_eps = max(0.65, radius_m * 0.006);
+    out.world_normal = terrain_normal(world_xz, norm_eps);
     return out;
 }
 
@@ -343,8 +332,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let far_grain = textureSample(litter_tex, linear_sampler, rot_xz * 0.017).rgb;
     var hedge_shadow = 1.0;
     if far_t > 0.01 {
-        // Keep riverbanks and steep bluffs natural meadow/bank; place patchwork closes on rolling upland slopes.
-        let arable = smoothstep(2.2, 5.2, p.y) * (1.0 - smoothstep(0.14, 0.25, slope));
+        // Keep riverbanks, steep bluffs, and high alpine ridges natural; place patchwork closes on rolling upland slopes.
+        let arable = smoothstep(2.2, 5.2, p.y)
+            * (1.0 - smoothstep(105.0, 195.0, p.y))
+            * (1.0 - smoothstep(0.14, 0.25, slope));
         let sun_xz = normalize(sun_dir.xz + vec2<f32>(0.0001));
         let fp = eval_countryside_patchwork(p.xz, sun_xz, arable);
         let patch_blend = far_t * (0.34 + 0.58 * arable);
@@ -361,6 +352,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dry_earth = vec3<f32>(0.215, 0.185, 0.128);
     let chalk_col = mix(dry_earth, vec3<f32>(0.34, 0.31, 0.24), smoothstep(0.28, 0.78, bank_strata)) * (0.76 + 0.44 * far_grain.r);
     meadow_col = mix(meadow_col, chalk_col, chalk_scar * 0.68);
+
+    // Highland moor -> granite rock strata -> alpine snow when walking/flying far up into the mountains (p.y > 42 m).
+    if p.y > 42.0 {
+        let high_t = smoothstep(42.0, 140.0, p.y);
+        let m_det = snoise(p.xz * 0.0085 + vec2<f32>(p.y * 0.004, -p.y * 0.003));
+        let m_strata = sin(p.y * 0.065 + m_det * 4.2) * 0.5 + 0.5;
+        let r0 = 1.0 - abs(snoise(p.xz * 0.0042));
+        let moor = mix(vec3<f32>(0.044, 0.082, 0.029), vec3<f32>(0.105, 0.088, 0.046), smoothstep(-0.3, 0.5, m_det));
+        let rock = mix(vec3<f32>(0.068, 0.080, 0.104), vec3<f32>(0.215, 0.215, 0.225), m_strata) * (0.65 + 0.55 * r0);
+        var alpine_col = mix(moor, rock, smoothstep(0.15, 0.37, slope + m_det * 0.14));
+        let snow_alt = smoothstep(235.0, 420.0, p.y + m_det * 95.0 - slope * 155.0);
+        alpine_col = mix(alpine_col, vec3<f32>(0.84, 0.87, 0.92), snow_alt * 0.90);
+        meadow_col = mix(meadow_col, alpine_col, high_t * 0.92);
+    }
 
     // Scattered darker scrub/clump speckles across distant hills (breaks up smooth green plastic completely!)
     let clump_here = textureSample(clump_tex, linear_sampler, p.xz / 14.0);
@@ -387,13 +392,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let glancing = 1.0 - clamp(V.y, 0.0, 1.0);
     meadow_col *= 1.0 + 0.26 * gust_vis * glancing * glancing * smoothstep(18.0, 65.0, dist);
 
-    // Organic shoreline transition (EnglandRPG #2 pond bank): damp dark silty earth & pebbles hugging the water!
-    let bank_silt = mix(vec3<f32>(0.085, 0.082, 0.052), pebbles * vec3<f32>(0.58, 0.56, 0.50), smoothstep(0.35, -0.06, p.y));
-    let bank_blend = 1.0 - smoothstep(-0.04, 0.52, p.y - 0.14 * turf_fine.r);
-    let wet_river = 1.0 - smoothstep(0.0, 0.34, p.y);
-    var albedo = mix(meadow_col, bank_silt, bank_blend);
-    albedo = mix(albedo, albedo * vec3<f32>(0.72, 0.78, 0.66), bank_moist * 0.35);
-    var roughness = mix(0.92, 0.42, bank_blend);
+    // Smooth multi-stage shoreline & riverbed transition (meadow -> mossy bank loam -> damp silt -> submerged river gravel)
+    // with organic noise breakup so there are zero harsh elevation step bands.
+    let shore_n = 0.16 * snoise(p.xz * 0.26 + vec2<f32>(4.1, -6.3)) + 0.09 * (turf_fine.r - 0.5);
+    let y_shore = p.y - shore_n;
+    let mossy_bank = soil_raw * vec3<f32>(0.42, 0.45, 0.28) * (0.82 + 0.34 * turf_fine.g);
+    let damp_silt = mix(mossy_bank, vec3<f32>(0.105, 0.098, 0.068) * (0.78 + 0.42 * soil_raw.r), smoothstep(0.55, 0.05, y_shore));
+    let shore_gravel = pebbles * vec3<f32>(0.64, 0.61, 0.52);
+    let bed_gravel = pebbles * vec3<f32>(0.56, 0.54, 0.46);
+    let silt_to_gravel = smoothstep(0.36, -0.14, y_shore);
+    let bed_blend = smoothstep(0.04, -0.58, y_shore);
+    let river_substrate = mix(mix(damp_silt, shore_gravel, silt_to_gravel), bed_gravel, bed_blend);
+    let bank_blend = 1.0 - smoothstep(-0.08, 0.72, y_shore);
+    let wet_river = 1.0 - smoothstep(-0.04, 0.44, p.y - shore_n * 0.60);
+    var albedo = mix(meadow_col, river_substrate, bank_blend);
+    albedo = mix(albedo, albedo * vec3<f32>(0.76, 0.82, 0.70), bank_moist * (1.0 - bank_blend) * 0.32);
+    var roughness = mix(0.92, 0.38, bank_blend);
 
     let rain_wet = weather_info.x;
     let rain_i = weather_info.y;
@@ -459,15 +473,26 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         rain_ring_crest = drop.z;
     }
 
-    // === DIRECTIONAL GRASS-CLUMP CONTACT SHADOWS ON THE GROUND ===
-    let grass_zone = smoothstep(0.18, 0.45, p.y) * (1.0 - standing) * (1.0 - smoothstep(42.0, 95.0, dist));
+    // === DIRECTIONAL GRASS-CLUMP & TREE-TRUNK GROUND CONTACT SHADOWS ===
+    let grass_zone = smoothstep(0.18, 0.48, p.y) * (1.0 - standing) * (1.0 - smoothstep(42.0, 98.0, dist));
+    let sun_slope = sun_dir.xz / max(sun_dir.y, 0.28);
     var tuft_shadow = 1.0;
     if grass_zone > 0.01 {
-        let shadow_shift = sun_dir.xz / max(sun_dir.y, 0.28) * 0.42;
-        let clump_sun = textureSample(clump_tex, linear_sampler, (p.xz + shadow_shift) / 14.0).a;
-        tuft_shadow = 1.0 - 0.38 * clump_sun * grass_zone;
+        let clump_near = textureSample(clump_tex, linear_sampler, (p.xz + sun_slope * 0.28) / 14.0).a;
+        let clump_far = textureSample(clump_tex, linear_sampler, (p.xz + sun_slope * 0.68) / 14.0).a;
+        let clump_cast = max(clump_near, clump_far * 0.72);
+        tuft_shadow = 1.0 - 0.56 * smoothstep(0.18, 0.85, clump_cast) * grass_zone;
     }
-    let micro_tuft_ao = 0.74 + 0.26 * (1.0 - clump_here.a * 0.65);
+    let micro_crevice = 0.86 + 0.14 * smoothstep(0.15, 0.65, turf_fine.g);
+    let micro_tuft_ao = mix(1.0, (0.58 + 0.42 * (1.0 - clump_here.a * 0.82)) * micro_crevice, grass_zone);
+
+    // Crisp root-flare ambient pocket + directional trunk-base contact shadow from the woodland canopy map.
+    let woods_local = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0);
+    let trunk_core = smoothstep(0.70, 0.97, woods_local.b) * smoothstep(0.18, 0.52, woods_local.g);
+    let woods_shift = textureSampleLevel(woods, linear_sampler, fract((p.xz + sun_slope * 1.15) / 1024.0), 0.0);
+    let trunk_cast = smoothstep(0.68, 0.96, woods_shift.b) * smoothstep(0.18, 0.52, woods_shift.g);
+    let trunk_ao = 1.0 - 0.42 * trunk_core;
+    let trunk_shadow = 1.0 - 0.58 * trunk_cast;
 
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.42 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
@@ -476,10 +501,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let shade = canopy_shadow(woods, linear_sampler, p.xz, sun_dir, true);
     let night_amb = vec3<f32>(0.058, 0.084, 0.140) * (0.65 + 0.35 * max(N.y, 0.0));
     let ambient = mix(night_amb, sky_irradiance(N, dusk), day)
-                * mix(1.0, micro_tuft_ao, grass_zone)
+                * micro_tuft_ao
+                * trunk_ao
                 * grove_fill(shade);
 
-    var color = albedo * (ambient + sun_col * csh * shade.x * tuft_shadow * hedge_shadow * ndl);
+    var color = albedo * (ambient + sun_col * csh * shade.x * tuft_shadow * trunk_shadow * hedge_shadow * ndl);
 
     if wet_total > 0.02 {
         let R = reflect(-V, N);

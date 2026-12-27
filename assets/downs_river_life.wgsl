@@ -65,7 +65,15 @@ fn vertex(v: Vertex) -> Varyings {
     }
 
     var p = mesh_functions::mesh_position_local_to_world(m, vec4<f32>(local_p, 1.0)).xyz;
-    let n = normalize((m * vec4<f32>(v.normal, 0.0)).xyz);
+    // Exact inverse-transpose normal transform for non-uniformly scaled TRS instances.
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    let n = normalize(
+        c0 * (v.normal.x / max(dot(c0, c0), 1e-6))
+      + c1 * (v.normal.y / max(dot(c1, c1), 1e-6))
+      + c2 * (v.normal.z / max(dot(c2, c2), 1e-6))
+    );
     let dist = distance(root.xz, view.world_position.xz);
 
     // Kind 1: Emergent bank reeds — wind-driven sway
@@ -126,7 +134,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let uv = (in.uv - 0.5) * 2.0;
         let w = 0.63 - 0.21 * uv.y;
         let radius = length(vec2<f32>(uv.x / w, uv.y * 1.13));
-        let shade = (1.0 - smoothstep(0.18, 1.0, radius)) * daylight
+        let uw_fade = select(1.0, exp(-length(view.world_position - p) * 0.14), view.world_position.y <= 0.0);
+        let shade = (1.0 - smoothstep(0.18, 1.0, radius)) * daylight * uw_fade
             * (1.0 - smoothstep(13.0, 22.0, dist)) * smoothstep(0.05, 0.38, sub_depth);
         return vec4<f32>(0.009, 0.022, 0.018, shade * 0.48);
     }
@@ -143,7 +152,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let csh = (1.0 - 0.70 * canopy.r) * (1.0 - 0.34 * smoothstep(0.84 - sky.z, 1.12 - sky.z, clouds));
 
     var N = normalize(in.normal);
-    if dot(N, V) < 0.0 {
+    // Keep solid closed river boulders' outward normals intact (no inverted/hollow dark caps);
+    // only flip double-sided thin blades/leaves/fins.
+    if kind >= 0.5 && dot(N, V) < 0.0 {
         N = -N;
     }
 
@@ -154,29 +165,44 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var wet_refl = 0.0;
 
     if kind < 0.5 {
-        // Kind 0: Mossy wet riverbank & riffle boulders
-        // Project the rock in world metres so the highly stretched bank and
-        // riffle instances retain the same grain right down to the waterline.
-        let face = N * N;
-        let weight = face * face / max(dot(face, face), 0.001);
-        let tex = textureSample(diffuse_tex, samp, p.zy * 0.62).rgb * weight.x
-                + textureSample(diffuse_tex, samp, p.xz * 0.62).rgb * weight.y
-                + textureSample(diffuse_tex, samp, p.xy * 0.62).rgb * weight.z;
-        // Bright natural limestone/chalk river rock with lush moss caps on dry upward faces
-        let stone_tint = mix(vec3<f32>(0.88, 0.87, 0.82), vec3<f32>(1.02, 0.98, 0.88), seed);
-        let dry_moss = smoothstep(0.08, 0.34, p.y) * smoothstep(0.40, 0.88, N.y + seed * 0.18 + tex.g - 0.34);
-        let moss_col = vec3<f32>(0.16, 0.235, 0.075) * (0.52 + 1.05 * tex.g);
-        albedo = mix(tex * stone_tint, moss_col, dry_moss * 0.80);
+        // Kind 0: Solid mossy wet riverbank & riffle boulders
+        // Project rock grain in world metres so stretched boulders retain uniform texture scale.
+        let abs_n = abs(N);
+        let face = abs_n * abs_n;
+        let weight = face / max(face.x + face.y + face.z, 0.001);
+        let tex = textureSample(diffuse_tex, samp, p.zy * 0.58).rgb * weight.x
+                + textureSample(diffuse_tex, samp, p.xz * 0.58).rgb * weight.y
+                + textureSample(diffuse_tex, samp, p.xy * 0.58).rgb * weight.z;
+        // Subtle camera-invariant Mikkelsen micro-relief for tactile carved rock without faceted shards
+        let stone_luma = dot(tex, vec3<f32>(0.30, 0.55, 0.15));
+        let micro_fade = (1.0 - smoothstep(10.0, 32.0, eye_dist)) * 0.20;
+        let dpdx_p = dpdx(p);
+        let dpdy_p = dpdy(p);
+        let r1 = cross(dpdy_p, N);
+        let r2 = cross(N, dpdx_p);
+        let det = dot(dpdx_p, r1);
+        let surf_grad = (r1 * dpdx(stone_luma) + r2 * dpdy(stone_luma)) / (abs(det) + 1e-4) * sign(det);
+        N = normalize(N - clamp(surf_grad, vec3<f32>(-1.5), vec3<f32>(1.5)) * micro_fade);
 
-        // Darkened glossy wet lower waterline band (+0.28 m with organic noise)
-        let wet_line = 0.26 + 0.07 * sin(p.x * 3.1 + p.z * 2.7 + seed * 6.28);
-        let wetness = 1.0 - smoothstep(wet_line - 0.16, wet_line + 0.08, p.y);
-        albedo *= mix(1.0, 0.52, wetness);
-        let algae = smoothstep(-0.32, -0.02, p.y) * (1.0 - smoothstep(0.02, 0.18, p.y));
-        albedo = mix(albedo, albedo * vec3<f32>(0.74, 0.90, 0.54), algae * 0.48);
-        spec_boost = 0.65 * wetness * smoothstep(-0.08, 0.04, p.y);
-        spec_pow = 76.0;
-        wet_refl = 0.24 * wetness * smoothstep(-0.04, 0.05, p.y);
+        // Natural limestone/chalk river rock with solid lush moss caps on dry upward faces
+        let stone_tint = mix(vec3<f32>(0.84, 0.83, 0.78), vec3<f32>(0.98, 0.94, 0.85), seed);
+        let cap_up = smoothstep(0.32, 0.84, N.y + seed * 0.14 + (tex.g - 0.34) * 0.75);
+        let dry_moss = smoothstep(0.06, 0.32, p.y) * cap_up;
+        let moss_col = vec3<f32>(0.155, 0.230, 0.072) * (0.56 + 0.95 * tex.g);
+        albedo = mix(tex * stone_tint, moss_col, dry_moss * 0.82);
+
+        // Darkened glossy wet lower waterline band (+0.28 m with organic wave margin)
+        let wet_line = 0.28 + 0.06 * sin(p.x * 3.1 + p.z * 2.7 + seed * 6.28);
+        let wetness = 1.0 - smoothstep(wet_line - 0.18, wet_line + 0.09, p.y);
+        albedo *= mix(1.0, 0.54, wetness);
+        let algae = smoothstep(-0.38, -0.02, p.y) * (1.0 - smoothstep(0.02, 0.20, p.y));
+        albedo = mix(albedo, albedo * vec3<f32>(0.72, 0.88, 0.52), algae * 0.48);
+
+        // Smooth wet-stone sheen (broad, non-faceted specular highlight + soft Fresnel sky gloss)
+        let above_water = smoothstep(-0.06, 0.05, p.y);
+        spec_boost = 0.34 * wetness * above_water * (1.0 - dry_moss * 0.65);
+        spec_pow = 42.0;
+        wet_refl = 0.22 * wetness * above_water * (1.0 - dry_moss * 0.55);
     } else if kind < 1.5 {
         // Kind 1: Emergent bank reeds & velvety brown cattails
         if in.uv.x < 0.0 {
@@ -245,28 +271,33 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let fill = sky_irradiance(N, dusk) * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.74, 0.84), canopy.b);
     let ndl = max(dot(N, sun_dir), 0.0);
     let H = normalize(sun_dir + V);
-    let spec = pow(max(dot(N, H), 0.0), spec_pow) * spec_boost * csh;
+    let ndh = max(dot(N, H), 0.0);
+    let spec = pow(ndh, spec_pow) * spec_boost * csh * smoothstep(0.0, 0.18, ndl);
     var color = albedo * (fill + sun_col * csh * (ndl + trans)) + sun_col * spec;
 
     if wet_refl > 0.01 {
         let ndv_w = clamp(dot(V, N), 0.0, 1.0);
         let f_wet = 0.04 + 0.96 * pow(1.0 - ndv_w, 4.0);
-        color = mix(color, fill * 1.45, wet_refl * f_wet);
+        color = mix(color, fill * 1.40, wet_refl * f_wet);
     }
 
-    color *= mix(vec3<f32>(0.105,0.15,0.24), vec3<f32>(1.0), daylight);
-    if sub_depth > 0.0 {
-        color = underwater(color, p, V, t, daylight, csh);
+    color *= mix(vec3<f32>(0.105, 0.15, 0.24), vec3<f32>(1.0), daylight);
+    let is_submerged = sub_depth > 0.0;
+    if is_submerged {
+        color = underwater(color, p, view.world_position, V, t, daylight, csh);
     }
 
-    // Exact Downs distance fog
-    let fog_day = vec3<f32>(0.54, 0.61, 0.70);
-    var fog_col = mix(fog_day, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
-    let sun_dot = max(dot(-V, sun_dir), 0.0);
-    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk);
-    let fog_d = max(eye_dist - 78.0, 0.0);
-    let fog_t = 1.0 - exp(-fog_d * 0.00125 * 1.12);
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
+    // Above-water Downs distance fog (skip when viewing submerged objects from underwater
+    // so Beer-Lambert underwater depth absorption controls visibility cleanly).
+    if !(view.world_position.y <= 0.0 && is_submerged) {
+        let fog_day = vec3<f32>(0.54, 0.61, 0.70);
+        var fog_col = mix(fog_day, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
+        let sun_dot = max(dot(-V, sun_dir), 0.0);
+        fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk);
+        let fog_d = max(eye_dist - 78.0, 0.0);
+        let fog_t = 1.0 - exp(-fog_d * 0.00125 * 1.12);
+        color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
+    }
 
     return vec4<f32>(color, 1.0);
 }

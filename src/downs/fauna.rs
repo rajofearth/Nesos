@@ -2,13 +2,18 @@
 use super::*;
 use std::time::Duration;
 
+pub const WATER_Y: f32 = 0.0;
+const DUCK_MAX_BOB: f32 = 0.012;
+
 pub struct FaunaPlugin;
 
 impl Plugin for FaunaPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn.after(setup)).add_systems(
             Update,
-            (lighting, (simulate, animate).chain()).after(woods::update),
+            (lighting, (simulate, animate).chain())
+                .after(woods::update)
+                .after(river_life::update),
         );
     }
 }
@@ -212,12 +217,12 @@ impl Habitat {
             Deer => 0.46,
             Fox => 0.29,
             Rabbit => 0.17,
-            Duck => 0.32,
+            Duck => 0.48,
         };
         let dx = (p.x - river_center(p.y)).abs();
         let width = river_half_width(p.y);
         if species == Duck {
-            if dx > width * 0.82 {
+            if dx > width * 0.78 || terrain_height(p) > -0.22 {
                 return false;
             }
         } else if dx < width * 0.86 || terrain_height(p) < 0.07 {
@@ -235,12 +240,25 @@ impl Habitat {
         if self.clear(p, species) {
             return p;
         }
-        for i in 1..=20 {
+        for i in 1..=32 {
             for j in 0..16 {
                 let q =
                     p + Vec2::from_angle(j as f32 * std::f32::consts::TAU / 16.) * (0.2 * i as f32);
                 if self.clear(q, species) {
                     return q;
+                }
+            }
+        }
+        if species == Duck {
+            // Guaranteed open-channel fallback so ducks never perch on boulders or banks
+            for dz in [0., -2., 2., -4., 4., -7., 7.] {
+                let z = p.y + dz;
+                let rx = river_center(z);
+                for frac in [0.0, -0.22, 0.22, -0.45, 0.45] {
+                    let q = Vec2::new(rx + frac * river_half_width(z), z);
+                    if self.clear(q, Duck) {
+                        return q;
+                    }
                 }
             }
         }
@@ -326,7 +344,8 @@ impl Animal {
 
     fn channel_goal(&mut self, direction: f32) {
         let z = self.pos.y + 6. * direction;
-        let lane = (self.home.x - river_center(self.home.y)) / river_half_width(self.home.y);
+        let lane = ((self.home.x - river_center(self.home.y)) / river_half_width(self.home.y))
+            .clamp(-0.62, 0.62);
         self.goal = Vec2::new(
             river_center(z) + river_half_width(z) * lane + self.phase.sin(),
             z,
@@ -345,10 +364,12 @@ impl Animal {
                 let sign = if away.y >= 0. { 1. } else { -1. };
                 self.channel_goal(sign);
                 self.goal.x += away.x.clamp(-3., 3.);
-            } else if self.timer <= 0. || arrived {
+                self.goal = env.resolve(self.goal, Duck);
+            } else if self.timer <= 0. || arrived || !env.clear(self.goal, Duck) {
                 self.state = Paddling;
                 self.timer = 11.;
                 self.channel_goal(if self.pos.y < self.home.y { 1. } else { -1. });
+                self.goal = env.resolve(self.goal, Duck);
             }
             return;
         }
@@ -452,15 +473,37 @@ impl Animal {
         if speed == 0. {
             return;
         }
-        let wanted = (self.goal - self.pos).normalize_or_zero();
+        let mut wanted = (self.goal - self.pos).normalize_or_zero();
         let swim = self.species == Duck;
-        let steer = if swim { 2.6 } else { 8. };
+        if swim {
+            // Proactive smooth tangential steering around river boulders so ducks arc cleanly around rocks
+            let mut avoid = Vec2::ZERO;
+            for &(bp, rad) in &env.rocks {
+                let d = self.pos - bp;
+                let dist = d.length();
+                let feel = rad + 1.45;
+                if dist < feel && dist > 1e-4 {
+                    let n = d / dist;
+                    let tang = if self.phase.sin() >= 0.0 {
+                        Vec2::new(-n.y, n.x)
+                    } else {
+                        Vec2::new(n.y, -n.x)
+                    };
+                    let w = (feel - dist) / feel;
+                    avoid += (n * 0.85 + tang * 0.65) * (1.8 * w);
+                }
+            }
+            if avoid.length_squared() > 1e-4 {
+                wanted = (wanted + avoid).normalize_or_zero();
+            }
+        }
+        let steer = if swim { 3.2 } else { 8. };
         let turn = self.facing.angle_to(wanted).clamp(-steer * dt, steer * dt);
         let heading = Vec2::from_angle(turn).rotate(self.facing);
         let stride = speed * dt * heading.dot(wanted).clamp(0.0, 1.);
         // Probe a body length ahead and slide around solids. Even a 50 ms
         // sprint step is shorter than the smallest inflated trunk diameter.
-        let ahead: f32 = if swim { 0.55 } else { 0.35 };
+        let ahead: f32 = if swim { 0.65 } else { 0.35 };
         for angle in [0., 0.55, -0.55, 1.1, -1.1, 1.57, -1.57, 2.2, -2.2, 3.14] {
             let dir = Vec2::from_angle(angle).rotate(heading);
             let q = self.pos + dir * stride;
@@ -482,8 +525,9 @@ impl Animal {
         let p = self.pos;
         let (y, up) = if self.species == Duck {
             let wave = time * 2.4 + self.phase;
+            let bob = (0.011 * wave.sin()).clamp(-DUCK_MAX_BOB, DUCK_MAX_BOB);
             (
-                0.011 * wave.sin(),
+                WATER_Y + bob,
                 Vec3::new(0.035 * wave.cos(), 1., 0.019 * wave.sin()).normalize(),
             )
         } else {
@@ -511,6 +555,7 @@ impl Animal {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn simulate(
     time: Res<Time>,
     state: Res<SceneState>,
@@ -519,6 +564,7 @@ fn simulate(
     rigs: Res<Rigs>,
     camera: Single<&Transform, With<DownsCamera>>,
     meshes: Query<(&Mesh3d, &Transform), Without<Animal>>,
+    river_stones: Query<(&river_life::RiverStone, &Transform), Without<Animal>>,
     mut animals: Query<(&mut Animal, &mut Transform), Without<DownsCamera>>,
     mut env: Local<Habitat>,
 ) {
@@ -535,13 +581,16 @@ fn simulate(
                 .map(|(base, size, breadth)| (base.xz(), 0.09 * size * breadth)),
         );
     }
-    // Both streamed river and woodland rocks instance the same mesh.
+    // Collect both woodland stones (`stone.gltf`) and procedural river boulders (`RiverStone`).
     env.rocks.clear();
     for (mesh, tr) in &meshes {
         if mesh.0 == rigs.stone {
             env.rocks
                 .push((tr.translation.xz(), tr.scale.x.max(tr.scale.z) * 0.64));
         }
+    }
+    for (stone, tr) in &river_stones {
+        env.rocks.push((tr.translation.xz(), stone.radius + 0.14));
     }
     let tod = state.time_of_day();
     let conditions = Conditions {
@@ -825,6 +874,49 @@ mod tests {
                 farthest = farthest.max(a.pos.distance(c.player));
             }
             assert!(farthest > 5.5, "duck stuck at {:?}", a.pos);
+        }
+    }
+
+    #[test]
+    fn ducks_stay_at_water_surface_and_clear_dense_boulders() {
+        let z = -26.0;
+        let rx = river_center(z);
+        let rocks = vec![
+            (Vec2::new(rx - 2.0, z), 1.25),
+            (Vec2::new(rx + 1.8, z - 2.5), 1.4),
+            (Vec2::new(rx - 0.8, z - 5.2), 1.15),
+        ];
+        let env = Habitat {
+            rocks: rocks.clone(),
+            ..default()
+        };
+        // Even if initialized directly on top of a boulder, resolve moves the duck to open water
+        let mut duck = Animal::new(Duck, rocks[0].0, -1.6);
+        duck.pos = env.resolve(duck.pos, Duck);
+        assert!(env.clear(duck.pos, Duck));
+
+        let c = calm();
+        for step in 0..400 {
+            duck.pos = env.resolve(duck.pos, Duck);
+            duck.step(&env, &c, 0.05);
+            let tr = duck.transform(step as f32 * 0.05);
+            assert!(
+                (tr.translation.y - WATER_Y).abs() <= DUCK_MAX_BOB + 1e-5,
+                "duck floated/perched off water surface: y={}",
+                tr.translation.y
+            );
+            assert!(
+                terrain_height(duck.pos) < -0.20,
+                "duck entered shallow/dry ground: bed={}",
+                terrain_height(duck.pos)
+            );
+            for &(bp, rad) in &rocks {
+                assert!(
+                    duck.pos.distance(bp) >= rad + 0.47,
+                    "duck clipped boulder at {bp:?}: dist={}, rad={rad}",
+                    duck.pos.distance(bp)
+                );
+            }
         }
     }
 

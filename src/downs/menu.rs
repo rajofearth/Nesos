@@ -252,6 +252,7 @@ pub enum RowId {
     Hud,
     // World
     Camera,
+    FreeFly,
     ScenicWalk,
     Torch,
     TimeOfDay,
@@ -276,6 +277,7 @@ impl RowId {
             ],
             MenuTab::World => &[
                 Self::Camera,
+                Self::FreeFly,
                 Self::ScenicWalk,
                 Self::Torch,
                 Self::TimeOfDay,
@@ -300,6 +302,7 @@ impl RowId {
             Self::MouseSpeed => "Look turn speed while exploring.",
             Self::Hud => "Minimal shows a quiet FPS pill; Off hides everything.",
             Self::Camera => "Switch between first-person and over-the-shoulder view (V).",
+            Self::FreeFly => "Fly anywhere across the island and mountains (F3 / N, Space up, Ctrl down).",
             Self::ScenicWalk => "Gentle hands-free valley loop; move or look to take over.",
             Self::Torch => "Auto lights the handheld torch at dusk and night (F).",
             Self::TimeOfDay => "Auto cycles morning to starry night; pick a phase to hold it.",
@@ -323,11 +326,13 @@ pub struct MenuState {
     pub viewpoint_idx: usize,
     pub torch_idx: usize,
     pub tour_on: bool,
+    pub fly_on: bool,
     pub pending_teleport: Option<usize>,
     pub pending_time_apply: bool,
     pub pending_weather_apply: bool,
     pub pending_wind_apply: bool,
     pub pending_tour_toggle: Option<bool>,
+    pub pending_fly_toggle: Option<bool>,
     pub pending_view_toggle: Option<bool>,
     pub pending_torch_mode: Option<TorchMode>,
     pub smoke: bool,
@@ -387,11 +392,13 @@ impl MenuState {
             viewpoint_idx: 0,
             torch_idx: 0,
             tour_on: launch.tour,
+            fly_on: false,
             pending_teleport: None,
             pending_time_apply: false,
             pending_weather_apply: false,
             pending_wind_apply: false,
             pending_tour_toggle: None,
+            pending_fly_toggle: None,
             pending_view_toggle: None,
             pending_torch_mode: None,
             smoke,
@@ -443,6 +450,7 @@ impl MenuState {
             RowId::MouseSpeed => self.settings.sens_idx,
             RowId::Hud => self.settings.hud_idx,
             RowId::Camera => self.settings.third_person as usize,
+            RowId::FreeFly => self.fly_on as usize,
             RowId::ScenicWalk => self.tour_on as usize,
             RowId::Torch => self.torch_idx,
             RowId::TimeOfDay => self.time_idx,
@@ -488,7 +496,7 @@ impl MenuState {
 
     fn row_choice_count(row: RowId) -> usize {
         match row {
-            RowId::Fullscreen | RowId::VSync | RowId::Camera | RowId::ScenicWalk => 2,
+            RowId::Fullscreen | RowId::VSync | RowId::Camera | RowId::FreeFly | RowId::ScenicWalk => 2,
             RowId::Quality | RowId::MouseSpeed | RowId::Hud | RowId::Torch => 3,
             RowId::Resolution | RowId::AntiAliasing | RowId::Weather | RowId::Wind => 4,
             RowId::TimeOfDay | RowId::Sound => 5,
@@ -551,6 +559,10 @@ impl MenuState {
                 self.settings.third_person = third;
                 self.pending_view_toggle = Some(third);
                 self.dirty_save = true;
+            }
+            RowId::FreeFly => {
+                self.fly_on = val == 1;
+                self.pending_fly_toggle = Some(self.fly_on);
             }
             RowId::ScenicWalk => {
                 self.tour_on = val == 1;
@@ -1287,11 +1299,12 @@ fn setup_ui(
                             "Camera",
                             &["1st person", "3rd person"],
                         );
+                        spawn_toggle_row(w, &art, MenuTab::World, 1, RowId::FreeFly, "Free-fly");
                         spawn_toggle_row(
                             w,
                             &art,
                             MenuTab::World,
-                            1,
+                            2,
                             RowId::ScenicWalk,
                             "Scenic walk",
                         );
@@ -1299,7 +1312,7 @@ fn setup_ui(
                             w,
                             &art,
                             MenuTab::World,
-                            2,
+                            3,
                             RowId::Torch,
                             "Torch",
                             &["Auto", "On", "Off"],
@@ -1308,13 +1321,13 @@ fn setup_ui(
                             w,
                             &art,
                             MenuTab::World,
-                            3,
+                            4,
                             RowId::TimeOfDay,
                             "Time of day",
                         );
-                        spawn_stepper_row(w, &art, MenuTab::World, 4, RowId::Weather, "Weather");
-                        spawn_stepper_row(w, &art, MenuTab::World, 5, RowId::Wind, "Wind");
-                        spawn_stepper_row(w, &art, MenuTab::World, 6, RowId::JumpTo, "Jump to");
+                        spawn_stepper_row(w, &art, MenuTab::World, 5, RowId::Weather, "Weather");
+                        spawn_stepper_row(w, &art, MenuTab::World, 6, RowId::Wind, "Wind");
+                        spawn_stepper_row(w, &art, MenuTab::World, 7, RowId::JumpTo, "Jump to");
                     });
 
                 // CONTROLS TAB
@@ -1331,13 +1344,13 @@ fn setup_ui(
                     ))
                     .with_children(|c| {
                         control_row(c, &art, "Move", "W A S D");
-                        control_row(c, &art, "Sprint", "Shift");
-                        control_row(c, &art, "Look around", "Mouse");
+                        control_row(c, &art, "Sprint / Walk", "Shift / Alt");
+                        control_row(c, &art, "Jump / Crouch", "Space / C");
+                        control_row(c, &art, "Free-fly (up / down)", "F3  (Space / Ctrl)");
                         control_row(c, &art, "Toggle camera view", "V");
                         control_row(c, &art, "Toggle torch", "F");
                         control_row(c, &art, "Scenic walk", "P");
                         control_row(c, &art, "Fullscreen", "F11");
-                        control_row(c, &art, "Mute sound", "M");
                         control_row(c, &art, "Settings", "Esc");
                     });
 
@@ -1620,6 +1633,7 @@ fn apply_menu_changes(
             menu.dirty_save = true;
         }
         menu.tour_on = tour.active;
+        menu.fly_on = player_view.is_flying();
         if menu.settings.third_person != player_view.third {
             menu.settings.third_person = player_view.third;
             menu.dirty_save = true;
@@ -1712,6 +1726,14 @@ fn apply_menu_changes(
             tour.active = false;
             menu.tour_on = false;
         }
+    }
+    if let Some(fly) = menu.pending_fly_toggle.take() {
+        player_view.set_flying(fly, &mut cam.1);
+        if fly && tour.active {
+            tour.active = false;
+            menu.tour_on = false;
+        }
+        hint.hud_dirty = true;
     }
     if let Some(active) = menu.pending_tour_toggle.take() {
         tour.active = active;

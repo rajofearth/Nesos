@@ -100,6 +100,7 @@ fn main() {
             downs::fauna::FaunaPlugin,
             downs::audio::AudioPlugin,
             downs::fireflies::FirefliesPlugin,
+            downs::lens_flare::LensFlarePlugin,
             downs::quality::QualityHudPlugin,
             downs::menu::MenuPlugin,
             downs::player::PlayerPlugin,

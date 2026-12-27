@@ -1,7 +1,7 @@
 // Short grass, rosettes, flower colonies and damp-ground sedges.
 // CPU compaction supplies the same stable world-space roots for both passes.
 
-#import "downs_grass.wgsl"::local_wind_gust
+#import "downs_grass.wgsl"::{local_wind_gust, eval_blade_arc}
 #import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::view_transformations::position_world_to_clip
@@ -101,20 +101,33 @@ fn compute_wake(tuft_xz: vec2<f32>, dist: f32) -> vec2<f32> {
     if dist < 10.0 {
         let to_p = tuft_xz - grass.contact.xy;
         let p_d2 = dot(to_p, to_p);
-        if p_d2 < 1.15 {
-            let p_d = sqrt(max(p_d2, 0.001));
-            wake += (to_p / p_d) * (1.0 - smoothstep(0.10, 1.08, p_d)) * 0.85;
+        if p_d2 < 1.35 {
+            let p_d = sqrt(max(p_d2, 1e-5));
+            let radial = to_p / p_d;
+            let vel_len = length(grass.contact.zw);
+            let push_dir = select(
+                radial,
+                normalize(mix(grass.contact.zw / max(vel_len, 1e-4), radial, smoothstep(0.02, 0.22, p_d)) + vec2<f32>(1e-5, 0.0)),
+                vel_len > 0.05,
+            );
+            let falloff = 1.0 - smoothstep(0.06, 1.16, p_d);
+            wake += push_dir * (falloff * falloff * 1.45);
         }
         for (var ti: i32 = 0; ti < 4; ti = ti + 1) {
             let m = grass.trail[ti];
             if m.z > 0.01 {
                 let td = tuft_xz - m.xy;
                 let td2 = dot(td, td);
-                if td2 < 0.81 {
-                    let len = sqrt(max(td2, 0.002));
-                    wake += (td / len) * (1.0 - smoothstep(0.08, 0.90, len)) * m.z * 0.72;
+                if td2 < 0.96 {
+                    let len = sqrt(max(td2, 1e-5));
+                    let falloff = 1.0 - smoothstep(0.05, 0.98, len);
+                    wake += (td / len) * (falloff * falloff * m.z * 1.05);
                 }
             }
+        }
+        let w_mag = length(wake);
+        if w_mag > 1e-4 {
+            wake *= (1.65 * tanh(min(w_mag / 1.65, 5.0))) / w_mag;
         }
     }
     return wake;
@@ -193,26 +206,39 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
 
     let to_eye_xz = normalize(cam_xz - root_xz + vec2<f32>(1e-5, 0.0));
     let facing = dot(bdir, to_eye_xz);
-    let face = normalize(mix(bdir, to_eye_xz * select(-1.0, 1.0, facing >= 0.0), (1.0 - abs(facing)) * 0.38));
-    let side3 = vec3<f32>(face.y, 0.0, -face.x);
+    let edge_on = 1.0 - abs(facing);
+    let face = normalize(mix(bdir, to_eye_xz * select(-1.0, 1.0, facing >= 0.0), edge_on * edge_on * 0.42));
 
-    // Low shoots follow the same gust fronts as the taller canopy, with
-    // less travel and a small phase lag determined by each strand.
+    // Low shoots follow the same calm rolling gust fronts using the inextensible Cubic Bezier arc.
     let time = grass.focus.y;
-    let wind_uv = (tuft_xz - grass.focus.xz) / grass.field_focus.w + 0.5;
+    let wind_uv = clamp((tuft_xz - grass.focus.xz) / grass.field_focus.w + 0.5, vec2<f32>(0.01), vec2<f32>(0.99));
     let wind = textureSampleLevel(wind_tex, linear_sampler, wind_uv, 0.0);
-    let breeze = local_wind_gust(root_xz, time - 0.18 * strand_r3, wind.xy * grass.sky_state.w, wind.z) * 0.55;
-    let stiff = mix(0.35, 1.55, strand_hash.y * strand_hash.y);
-    let splay = select(0.38 + 0.34 * strand_hash.y, 0.88 + 0.46 * strand_hash.y, is_sprawl);
-    let flutter = sin(time * 4.8 + dot(root_xz, vec2<f32>(1.7, 2.3)) + strand_hash.x * TAU) * 0.010;
-    let sway_xz = (bdir * (H * splay) + breeze * (H * select(0.32, 0.15, is_sprawl) * stiff) + wake * (H * 0.95)) * t;
-    let total_off = root_off + sway_xz;
-    let slope_dy = -(hill_n.x * total_off.x + hill_n.z * total_off.y) * inv_ny;
-    let y_off = H * t * select(0.95, 0.70, is_sprawl) - min(length(sway_xz), H * 0.85) * 0.18 * t;
+    let wind_scale = 0.52 + 0.48 * grass.sky_state.w;
+    let breeze = local_wind_gust(root_xz, time - 0.14 * strand_r3, wind.xy * wind_scale, wind.z);
+    let stiff = mix(0.55, 1.30, strand_hash.y * strand_hash.y);
+    let root_tilt = bdir * select(0.14 + 0.16 * strand_hash.y, 0.44 + 0.24 * strand_hash.y, is_sprawl);
+    let droop_ang = bdir * select(0.56 + 0.34 * strand_hash.x, 0.96 + 0.36 * strand_hash.x, is_sprawl);
+    let wind_ang = breeze * (select(0.46, 0.24, is_sprawl) * stiff);
+    let arc = eval_blade_arc(H, t, root_tilt, droop_ang, wind_ang, wake * 0.92, 1.48);
+    let spine = arc[0];
+    let tangent = arc[1];
 
-    let world_pos = vec3<f32>(tuft_xz.x + total_off.x, ground_y - 0.010 + slope_dy + y_off, tuft_xz.y + total_off.y)
-                  + side3 * (across * width + flutter * t);
-    let world_n = normalize(mix(hill_n, normalize(vec3<f32>(bdir.x * 0.28, 0.92, bdir.y * 0.28) + side3 * (across * 0.35)), 0.38));
+    let side0 = vec3<f32>(face.y, 0.0, -face.x);
+    var side_perp = side0 - tangent * dot(side0, tangent);
+    if dot(side_perp, side_perp) < 1e-4 {
+        let alt = vec3<f32>(-face.x, 0.0, -face.y);
+        side_perp = alt - tangent * dot(alt, tangent);
+    }
+    let side3 = normalize(side_perp + vec3<f32>(1e-5, 0.0, 0.0));
+    let blade_n = normalize(cross(side3, tangent));
+
+    let flutter = sin(time * 2.4 + dot(root_xz, vec2<f32>(1.1, 1.6)) + strand_hash.x * TAU) * 0.004 * t * t;
+    let total_off = root_off + spine.xz;
+    let slope_dy = -(hill_n.x * total_off.x + hill_n.z * total_off.y) * inv_ny;
+
+    let world_pos = vec3<f32>(tuft_xz.x + total_off.x, ground_y - 0.010 + slope_dy + spine.y, tuft_xz.y + total_off.y)
+                  + side3 * (across * width + flutter);
+    let world_n = normalize(blade_n + side3 * (across * 0.34));
 
     let macro_dry = clamp(smoothstep(0.22, 0.84, macro_n * 0.58 + upland_t * 0.36), 0.0, 1.0);
     let turf_match = mix(
@@ -232,12 +258,18 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     col *= 0.94 + 0.12 * (1.0 - abs(across));
     col = mix(col, turf_match, 0.32 * (1.0 - smoothstep(0.0, 0.38, t)));
 
+    // Cast dappled shadow from taller neighboring fescue tufts onto the low ground carpet
+    let sun_xz = normalize(grass.lighting.xz + vec2<f32>(1e-4, 0.0));
+    let sun_reach = clamp(0.36 / max(grass.lighting.y, 0.25), 0.24, 1.05);
+    let sun_clump = textureSampleLevel(clump_tex, linear_sampler, (root_xz + sun_xz * sun_reach) / 14.0, 0.0).a;
+    let tuft_shadow = clamp(1.0 - (0.44 * sun_clump + select(0.08, 0.16, is_sprawl)) * (1.0 - 0.35 * t), 0.34, 1.0);
+
     var out: VertexOutput;
     out.clip_position = position_world_to_clip(world_pos);
     out.world_pos = world_pos;
     out.world_normal = world_n;
     out.base_col = col;
-    out.look_a = vec4<f32>(mix(0.18, 1.0, smoothstep(0.0, 0.68, t)), 0.12 * t, 0.68, dist);
+    out.look_a = vec4<f32>(mix(0.14, 1.0, smoothstep(0.0, 0.72, t)), 0.14 * t, 0.72, tuft_shadow);
     out.t_val = t;
     return out;
 }
@@ -319,9 +351,13 @@ fn vs_flora(v: Vertex) -> VertexOutput {
 
     let wind_uv = clamp((tuft_xz - grass.focus.xz) / grass.field_focus.w + 0.5, vec2<f32>(0.01), vec2<f32>(0.99));
     let wsample = textureSampleLevel(wind_tex, linear_sampler, wind_uv, 0.0);
-    let wind_vec = local_wind_gust(tuft_xz, grass.focus.y, wsample.xy * grass.sky_state.w, wsample.z);
+    let wind_scale = 0.52 + 0.48 * grass.sky_state.w;
+    let wind_vec = local_wind_gust(tuft_xz, grass.focus.y, wsample.xy * wind_scale, wsample.z);
     let gust = wsample.z;
     let wake = compute_wake(tuft_xz, dist);
+    let sun_xz = normalize(grass.lighting.xz + vec2<f32>(1e-4, 0.0));
+    let sun_reach = clamp(0.36 / max(grass.lighting.y, 0.25), 0.24, 1.05);
+    let sun_clump = textureSampleLevel(clump_tex, linear_sampler, (tuft_xz + sun_xz * sun_reach) / 14.0, 0.0).a;
 
     // Fast analytical ecological species patch (0 texture fetches, uniform [0..1] spread across ~6 m patches!)
     let drift_species = smoothstep(0.22, 0.78, vnoise(tuft_xz * 0.14 + vec2<f32>(11.4, -7.8)));
@@ -348,6 +384,7 @@ fn vs_flora(v: Vertex) -> VertexOutput {
     var root_ao = 1.0;
     var sheen = 0.08;
     var translucency = 0.52;
+    var tuft_shadow = clamp(1.0 - 0.36 * sun_clump * (1.0 - smoothstep(0.25, 0.85, t)), 0.40, 1.0);
 
     if mode < 3.0 {
         // === MODE 2: CLUSTERED CLOVER MATS & COMPACT BROADLEAF GROUND ROSETTES ===
@@ -424,11 +461,12 @@ fn vs_flora(v: Vertex) -> VertexOutput {
 
         let base_h = select(select(0.42, 0.37, is_buttercup), 0.53, is_umbel);
         let H = (base_h + 0.24 * rand2.y) * mix(0.86, 1.32, colony_core) * scale_fade * grass.style.y;
-        let wind_sway = wind_vec * (H * mix(0.32, 0.64, rand2.x)) + wake * H * 0.85;
+        let stem_dir = vec2<f32>(cos(base_yaw), sin(base_yaw));
+        let arc = eval_blade_arc(H, t, stem_dir * 0.06, stem_dir * (0.20 + 0.14 * rand2.y), wind_vec * mix(0.55, 0.92, rand2.x), wake * 0.95, 1.48);
         let bob = vec2<f32>(
-            sin(time * 4.8 + dot(tuft_xz, vec2<f32>(1.8, 1.3)) + rand2.x * TAU),
-            cos(time * 4.2 + dot(tuft_xz, vec2<f32>(1.1, 2.1))),
-        ) * (0.020 + 0.032 * gust);
+            sin(time * 2.1 + dot(tuft_xz, vec2<f32>(1.2, 0.9)) + rand2.x * TAU),
+            cos(time * 1.85 + dot(tuft_xz, vec2<f32>(0.8, 1.4))),
+        ) * ((0.008 + 0.014 * gust) * t * t);
 
         let rot_c = cos(base_yaw);
         let rot_s = sin(base_yaw);
@@ -440,11 +478,9 @@ fn vs_flora(v: Vertex) -> VertexOutput {
         let rx = lp.x * rot_c - lp.z * rot_s;
         let rz = lp.x * rot_s + lp.z * rot_c;
         let slope_dy = -(hill_n.x * rx + hill_n.z * rz) * inv_ny;
-        let bend = t * t;
-        let disp = (wind_sway + bob) * bend;
-        let drop = min(length(disp), H * 0.60) * 0.26 * bend;
-        world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.022 + slope_dy + lp.y - drop, tuft_xz.y + rz + disp.y);
-        world_n = normalize(mix(hill_n, vec3<f32>(0.0, 1.0, 0.0), 0.58));
+        let local_dy = lp.y - H * t;
+        world_pos = vec3<f32>(tuft_xz.x + rx + arc[0].x + bob.x, ground_y - 0.022 + slope_dy + arc[0].y + local_dy, tuft_xz.y + rz + arc[0].z + bob.y);
+        world_n = normalize(mix(hill_n, vec3<f32>(arc[1].x * 0.35, max(arc[1].y, 0.55), arc[1].z * 0.35), 0.58));
 
         if part_id > 2.5 {
             if is_daisy {
@@ -482,11 +518,12 @@ fn vs_flora(v: Vertex) -> VertexOutput {
     } else if mode < 7.5 {
         // === MODE 7: LOW GROUND-HUGGING MEADOW BLOOMS ===
         let H = (0.11 + 0.09 * rand2.y) * mix(0.72, 1.15, colony_core) * scale_fade * grass.style.y;
-        let wind_sway = wind_vec * (H * 0.28) + wake * H * 0.85;
+        let stem_dir = vec2<f32>(cos(base_yaw), sin(base_yaw));
+        let arc = eval_blade_arc(H, t, stem_dir * 0.08, stem_dir * 0.18, wind_vec * 0.42, wake * 0.90, 1.42);
         let bob = vec2<f32>(
-            sin(time * 5.2 + dot(tuft_xz, vec2<f32>(2.1, 1.5)) + rand2.x * TAU),
-            cos(time * 4.6 + dot(tuft_xz, vec2<f32>(1.4, 2.3))),
-        ) * (0.008 + 0.014 * gust);
+            sin(time * 2.3 + dot(tuft_xz, vec2<f32>(1.4, 1.1)) + rand2.x * TAU),
+            cos(time * 2.0 + dot(tuft_xz, vec2<f32>(1.0, 1.6))),
+        ) * ((0.003 + 0.006 * gust) * t * t);
 
         let rot_c = cos(base_yaw);
         let rot_s = sin(base_yaw);
@@ -494,11 +531,9 @@ fn vs_flora(v: Vertex) -> VertexOutput {
         let rx = lp.x * rot_c - lp.z * rot_s;
         let rz = lp.x * rot_s + lp.z * rot_c;
         let slope_dy = -(hill_n.x * rx + hill_n.z * rz) * inv_ny;
-        let bend = t * t;
-        let disp = (wind_sway + bob) * bend;
-        let drop = min(length(disp), H * 0.50) * 0.25 * bend;
-        world_pos = vec3<f32>(tuft_xz.x + rx + disp.x, ground_y - 0.014 + slope_dy + lp.y - drop, tuft_xz.y + rz + disp.y);
-        world_n = normalize(mix(hill_n, vec3<f32>(0.0, 1.0, 0.0), 0.62));
+        let local_dy = lp.y - H * t;
+        world_pos = vec3<f32>(tuft_xz.x + rx + arc[0].x + bob.x, ground_y - 0.014 + slope_dy + arc[0].y + local_dy, tuft_xz.y + rz + arc[0].z + bob.y);
+        world_n = normalize(mix(hill_n, vec3<f32>(arc[1].x * 0.30, max(arc[1].y, 0.60), arc[1].z * 0.30), 0.62));
 
         let is_lawn_daisy = drift_species < 0.36;
         let is_low_buttercup = drift_species >= 0.36 && drift_species < 0.64;
@@ -551,16 +586,25 @@ fn vs_flora(v: Vertex) -> VertexOutput {
             width = max(width, base_w * (1.0 + 1.35 * bulge));
         }
 
-        let splay = select(0.60 + 0.24 * strand_hash.y, 0.24 + 0.12 * strand_hash.y, is_plume);
-        let flutter = sin(time * 4.0 + dot(tuft_xz, vec2<f32>(1.2, 1.7)) + strand_id) * (0.012 + 0.025 * gust);
-        let sway_xz = (bdir * (H * splay) + wind_vec * (H * select(0.32, 0.46, is_plume)) + wake * (H * 0.85)) * (t * t);
-        let total_off = root_off + sway_xz;
+        let root_tilt = bdir * select(0.16 + 0.10 * strand_hash.y, 0.06 + 0.06 * strand_hash.y, is_plume);
+        let droop_ang = bdir * select(0.95 + 0.35 * strand_hash.y, 0.42 + 0.18 * strand_hash.y, is_plume);
+        let arc = eval_blade_arc(H, t, root_tilt, droop_ang, wind_vec * select(0.62, 0.84, is_plume), wake * 0.90, 1.78);
+        let spine = arc[0];
+        let tangent = arc[1];
+        var side_perp = side3 - tangent * dot(side3, tangent);
+        if dot(side_perp, side_perp) < 1e-4 {
+            let alt = vec3<f32>(-bdir.x, 0.0, -bdir.y);
+            side_perp = alt - tangent * dot(alt, tangent);
+        }
+        let side_o = normalize(side_perp + vec3<f32>(1e-5, 0.0, 0.0));
+        let blade_n = normalize(cross(side_o, tangent));
+        let flutter = sin(time * 2.1 + dot(tuft_xz, vec2<f32>(0.9, 1.3)) + strand_id) * (0.005 + 0.012 * gust) * t * t;
+        let total_off = root_off + spine.xz;
         let slope_dy = -(hill_n.x * total_off.x + hill_n.z * total_off.y) * inv_ny;
-        let y_off = H * t - min(length(sway_xz), H * 0.72) * 0.30 * t;
 
-        world_pos = vec3<f32>(tuft_xz.x + total_off.x, ground_y - 0.026 + slope_dy + y_off, tuft_xz.y + total_off.y)
-                  + side3 * (across * width + flutter * t * t);
-        world_n = normalize(mix(hill_n, normalize(vec3<f32>(bdir.x * 0.35, 0.90, bdir.y * 0.35) + side3 * (across * 0.38)), 0.50));
+        world_pos = vec3<f32>(tuft_xz.x + total_off.x, ground_y - 0.026 + slope_dy + spine.y, tuft_xz.y + total_off.y)
+                  + side_o * (across * width + flutter);
+        world_n = normalize(blade_n + side_o * (across * 0.36));
 
         var col = mix(vec3<f32>(0.030, 0.075, 0.028), vec3<f32>(0.112, 0.238, 0.072), pow(t, 0.75)) * (0.88 + 0.24 * strand_hash.x);
         if in_sorrel_head {
@@ -569,9 +613,9 @@ fn vs_flora(v: Vertex) -> VertexOutput {
         }
         col = mix(col, turf_match, 0.24 * (1.0 - smoothstep(0.0, 0.30, t)));
         base_col = col;
-        root_ao = mix(0.36, 1.0, smoothstep(0.0, 0.55, t));
-        sheen = 0.20 * t;
-        translucency = select(0.56, 0.42, in_sorrel_head);
+        root_ao = mix(0.22, 1.0, smoothstep(0.0, 0.62, t));
+        sheen = 0.22 * t;
+        translucency = select(0.62, 0.44, in_sorrel_head);
     }
 
     var out: VertexOutput;
@@ -579,7 +623,7 @@ fn vs_flora(v: Vertex) -> VertexOutput {
     out.world_pos = world_pos;
     out.world_normal = world_n;
     out.base_col = base_col;
-    out.look_a = vec4<f32>(root_ao, sheen, translucency, dist);
+    out.look_a = vec4<f32>(root_ao, sheen, translucency, tuft_shadow);
     out.t_val = t;
     return out;
 }
@@ -593,11 +637,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let root_ao = in.look_a.x;
     let sheen = in.look_a.y;
     let translucency = in.look_a.z;
+    let tuft_shadow = in.look_a.w;
     let t = in.t_val;
 
     let V = normalize(view.world_position - p);
     let raw_n = normalize(in.world_normal);
-    let N = raw_n * select(-1.0, 1.0, is_front);
+    let face_n = raw_n * select(-1.0, 1.0, is_front);
+    let up_blend = mix(0.62, 0.28, smoothstep(0.0, 0.55, t));
+    let N = normalize(mix(face_n, vec3<f32>(face_n.x * 0.35, 1.0, face_n.z * 0.35), up_blend));
 
     let sun_dir = normalize(grass.lighting.xyz);
     let day = clamp(grass.lighting.w, 0.0, 1.0);
@@ -636,10 +683,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
                 * grove_fill(shade);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.21, 1.10, 0.70) * (view_sss * 0.92 + tip_glow));
+    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.24, 1.15, 0.66) * (view_sss * 0.96 + tip_glow * 1.12));
     let spec_tint = vec3<f32>(0.84, 0.91, 0.75);
-    let root_amb = mix(0.64, 1.0, smoothstep(0.0, 0.60, t));
-    let color = (in.base_col * ambient * root_amb + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec)) * root_ao;
+    let amb_ao = mix(0.30, 1.0, smoothstep(0.0, 0.64, t)) * mix(0.74, 1.0, tuft_shadow);
+    let direct_ao = root_ao * tuft_shadow;
+    let color = in.base_col * ambient * amb_ao + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec) * direct_ao;
 
     return vec4<f32>(valley_air(color, view.world_position, -V, distance(p, view.world_position),
         in.clip_position.xy, grass.lighting, grass.sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);

@@ -18,6 +18,15 @@ pub const RIPPLE_N: usize = 32;
 pub const RIPPLE_CELL: f32 = 0.45;
 pub const RIPPLE_DT: f32 = 1.0 / 60.0;
 pub const MAX_WATER_BOULDERS: usize = 8;
+pub const FISH_MAX_Y: f32 = -0.18;
+pub const FISH_MIN_BED_CLEARANCE: f32 = 0.12;
+
+/// Marker + world-space horizontal collider radius attached to every procedural river boulder
+/// so `fauna` (ducks, deer, etc.) steer cleanly around every stone in the channel.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct RiverStone {
+    pub radius: f32,
+}
 
 const STRIP_LEN: f32 = 12.0;
 const STRIP_RADIUS: i32 = 5;
@@ -48,7 +57,7 @@ impl Plugin for RiverLifePlugin {
 type RiverSurface = ExtendedMaterial<DownsWaterMat, CurrentMap>;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
-struct CurrentMap {
+pub(super) struct CurrentMap {
     #[texture(100)]
     field: Handle<Image>,
     #[uniform(101)]
@@ -66,6 +75,7 @@ impl MaterialExtension for CurrentMap {
         _: &bevy::mesh::MeshVertexBufferLayoutRef,
         _: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        desc.primitive.cull_mode = None;
         desc.vertex.shader_defs.push("RIVER_SURFACE".into());
         if let Some(frag) = &mut desc.fragment {
             frag.shader_defs.push("RIVER_SURFACE".into());
@@ -337,9 +347,9 @@ impl RipplePatch {
                     flux += c.depth.min(n.depth) * (n.height - c.height);
                 }
                 let edge = x.min(y).min(RIPPLE_N - 1 - x).min(RIPPLE_N - 1 - y);
-                let damp = if edge < 4 { 0.78 } else { 0.974 };
-                c.velocity = ((c.velocity + coeff * flux) * damp).clamp(-3.5, 3.5);
-                c.height = ((c.height + c.velocity * RIPPLE_DT) * damp).clamp(-0.32, 0.32);
+                let damp = if edge < 4 { 0.78 } else { 0.978 };
+                c.velocity = ((c.velocity + coeff * flux) * damp).clamp(-5.0, 5.0);
+                c.height = ((c.height + c.velocity * RIPPLE_DT) * damp).clamp(-0.48, 0.48);
             }
         }
         for row in &mut self.cells {
@@ -354,6 +364,17 @@ impl RipplePatch {
                 c.velocity = 0.0;
             }
         }
+    }
+
+    /// Total wave energy across wet cells (used to verify wading/wake injection).
+    #[cfg(test)]
+    pub fn wake_energy(&self) -> f32 {
+        self.cells
+            .iter()
+            .flatten()
+            .filter(|c| c.depth > 0.0)
+            .map(|c| c.height * c.height + 0.08 * c.velocity * c.velocity)
+            .sum()
     }
 
     /// Advance simulation time and upload `(slope_x, slope_z, height, foam)` into the 32x32 Rgba16Float buffer.
@@ -412,7 +433,7 @@ impl RipplePatch {
                     (0.0, 0.0)
                 };
                 let c = self.cells[y][x];
-                let foam = (c.height.abs() * 5.2 + c.obstacle * 0.55).clamp(0.0, 1.0);
+                let foam = (c.height.abs() * 6.8 + c.obstacle * 0.55).clamp(0.0, 1.0);
                 let idx = (y * RIPPLE_N + x) * 8;
                 let vals = [
                     f32_to_f16_bits(sx),
@@ -459,13 +480,13 @@ pub struct FishAgent {
 }
 
 #[derive(Component)]
-struct FishSlot(usize);
+pub(super) struct FishSlot(usize);
 
 #[derive(Component)]
-struct BedShadow;
+pub(super) struct BedShadow;
 
 #[derive(Resource)]
-struct RiverEcosystem {
+pub(super) struct RiverEcosystem {
     boulder_mesh: Handle<Mesh>,
     reeds_mesh: Handle<Mesh>,
     lily_mesh: Handle<Mesh>,
@@ -474,6 +495,8 @@ struct RiverEcosystem {
     ripple_tex: Handle<Image>,
     patch: RipplePatch,
     last_wade_pos: Option<Vec2>,
+    wade_energy: f32,
+    wade_pulse_clock: f32,
     ambient_clock: f32,
     upload_elapsed: f32,
     last_ripple_info: Vec4,
@@ -506,6 +529,75 @@ impl Rng {
 #[inline]
 fn wrap_angle(a: f32) -> f32 {
     (a + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI
+}
+
+/// Pure wading wake emitter: converts traveler position + velocity into shallow-water PDE
+/// bow/V-wake impulses plus analytic shader parameters `(wade_contact, wade_state)`.
+pub fn emit_wading_wake(
+    wader_xz: Vec2,
+    vel_xz: Vec2,
+    last_wade_pos: &mut Option<Vec2>,
+    wade_energy: &mut f32,
+    wade_pulse_clock: &mut f32,
+    dt: f32,
+    impulses: &mut Vec<(Vec2, f32, f32)>,
+) -> (bool, Vec4, Vec4) {
+    let wade_h = terrain_height(wader_xz);
+    let wade_pud = puddle_depth(wader_xz, wade_h);
+    let wade_depth = (-wade_h).max(wade_pud).max(0.0);
+    let wading = wade_h < 0.15 || wade_pud > 0.01;
+
+    if !wading {
+        *last_wade_pos = None;
+        *wade_energy = (*wade_energy - dt * 1.4).max(0.0);
+        *wade_pulse_clock = 0.0;
+        return (false, Vec4::ZERO, Vec4::ZERO);
+    }
+
+    let step_delta = last_wade_pos.map_or(Vec2::ZERO, |prev| wader_xz - prev);
+    let step_dist = step_delta.length();
+    let eff_vel = if vel_xz.length_squared() > 0.04 {
+        vel_xz
+    } else if step_dist > 0.01 && dt > 1e-4 {
+        step_delta / dt
+    } else {
+        Vec2::ZERO
+    };
+    let speed = eff_vel.length().min(10.0);
+    let depth_scale = (wade_depth / 0.35).clamp(0.35, 1.25);
+
+    let moved = last_wade_pos.is_none() || step_dist > 0.10 || speed > 0.35;
+    *wade_pulse_clock += dt;
+
+    if moved {
+        *last_wade_pos = Some(wader_xz);
+        let dir = eff_vel.normalize_or_zero();
+        let boost = (1.0 + speed * 0.32).min(3.2) * depth_scale;
+        // Central body displacement / bow wave
+        let bow_pos = wader_xz + dir * 0.24;
+        impulses.push((bow_pos, 2.35 * boost, 2.65));
+        // Trailing Kelvin V-wake arm impulses flanking the legs/hips
+        if dir.length_squared() > 0.5 && speed > 0.25 {
+            let perp = Vec2::new(-dir.y, dir.x);
+            let stern = wader_xz - dir * 0.36;
+            impulses.push((stern + perp * 0.42, 1.55 * boost, 2.15));
+            impulses.push((stern - perp * 0.42, 1.55 * boost, 2.15));
+        }
+        *wade_energy = (*wade_energy + (0.28 + speed * 0.22) * dt * 6.0).clamp(0.35, 1.25);
+        *wade_pulse_clock = 0.0;
+    } else if *wade_pulse_clock >= 0.42 {
+        // Gentle concentric ankle rings while standing in the current
+        *wade_pulse_clock -= 0.42;
+        impulses.push((wader_xz, 0.85 * depth_scale, 2.1));
+        *wade_energy = (*wade_energy).lerp(0.28, 0.35);
+    } else {
+        *wade_energy = (*wade_energy - dt * 0.45).max(0.20);
+    }
+
+    let wade_amt = smoothstep(0.0, 0.12, wade_depth).max(0.55);
+    let wade_contact = Vec4::new(wader_xz.x, wader_xz.y, eff_vel.x, eff_vel.y);
+    let wade_state = Vec4::new(wade_amt, wade_depth.clamp(0.0, 2.5), speed, *wade_energy);
+    (true, wade_contact, wade_state)
 }
 
 /// Pure river-fish boids + current alignment + channel/boulder obstacle avoidance + player fleeing.
@@ -609,25 +701,25 @@ pub fn step_fish_school(
         let hz =
             terrain_height(p + Vec2::new(0.0, probe)) - terrain_height(p - Vec2::new(0.0, probe));
         let deeper = Vec2::new(-hx, -hz).normalize_or_zero();
-        if bed_now > -0.52 {
-            let urgency = ((bed_now + 0.52) / 0.34).clamp(0.0, 2.0);
+        if bed_now > -0.68 {
+            let urgency = ((bed_now + 0.68) / 0.36).clamp(0.0, 2.2);
             let center_pull = Vec2::new(river_center(p.y) - p.x, 0.0).normalize_or_zero();
-            let bank_avoid = (deeper * 0.7 + center_pull * 0.3).normalize_or_zero();
-            steer += bank_avoid * (1.2 + 2.8 * urgency);
+            let bank_avoid = (deeper * 0.65 + center_pull * 0.35).normalize_or_zero();
+            steer += bank_avoid * (1.35 + 3.0 * urgency);
         }
 
         // 5. Smooth tangential obstacle avoidance around submerged/emergent boulders
         for &(bp, rad) in obstacles {
             let d = p - bp;
             let dist2 = d.length_squared();
-            let avoid = rad + 0.85;
+            let avoid = rad + 0.95;
             if dist2 < avoid * avoid && dist2 > 1e-5 {
                 let dist = dist2.sqrt();
                 let n = d / dist;
                 let sign = if f.phase.sin() >= 0.0 { 1.0 } else { -1.0 };
                 let tang = Vec2::new(-n.y, n.x) * sign;
                 let w = ((avoid - dist) / avoid).clamp(0.0, 1.0);
-                steer += (n * 0.82 + tang * 0.58) * (0.95 + 2.6 * w);
+                steer += (n * 0.82 + tang * 0.58) * (1.05 + 2.8 * w);
             }
         }
 
@@ -645,22 +737,9 @@ pub fn step_fish_school(
         f.vel = f.vel.lerp(fwd * target_speed, accel);
         let mut next_p = p + f.vel * dt;
 
-        // 7. Hard safety keep-out from boulders and dry riverbanks
-        for &(bp, rad) in obstacles {
-            let min_r = rad + 0.22;
-            let d = next_p - bp;
-            let dist = d.length();
-            if dist < min_r {
-                let push = if dist > 1e-4 {
-                    d / dist
-                } else {
-                    Vec2::new(1.0, 0.0)
-                };
-                next_p = bp + push * min_r;
-            }
-        }
-        let next_bed = terrain_height(next_p);
-        if next_bed > -0.26 {
+        // 7. Hard safety keep-out from dry/shallow banks and river boulders
+        let min_bed = -0.34;
+        if terrain_height(next_p) > min_bed {
             let rx = river_center(next_p.y);
             let inward = Vec2::new((rx - next_p.x).signum(), 0.0);
             let fallback = if deeper.length_squared() > 0.01 {
@@ -668,28 +747,57 @@ pub fn step_fish_school(
             } else {
                 inward
             };
-            next_p = p + fallback * (target_speed * dt * 0.85);
-            if terrain_height(next_p) > -0.26 {
-                next_p.x = next_p.x.lerp(rx, 0.18);
+            next_p = p + fallback * (target_speed * dt * 0.95);
+            for _ in 0..4 {
+                if terrain_height(next_p) <= min_bed {
+                    break;
+                }
+                next_p.x = next_p.x.lerp(rx, 0.25);
+            }
+        }
+        let fish_margin = 0.34 * f.scale.max(1.0);
+        for &(bp, rad) in obstacles {
+            let min_r = rad + fish_margin;
+            let d = next_p - bp;
+            let dist = d.length();
+            if dist < min_r {
+                let push = if dist > 1e-4 {
+                    d / dist
+                } else {
+                    Vec2::new((river_center(next_p.y) - bp.x).signum().max(0.5), 0.0).normalize()
+                };
+                next_p = bp + push * min_r;
+            }
+        }
+        // Re-verify channel depth after boulder push so fish always stay in deep water
+        if terrain_height(next_p) > min_bed {
+            let rx = river_center(next_p.y);
+            next_p.x = next_p.x.lerp(rx, 0.35);
+            for &(bp, rad) in obstacles {
+                let min_r = rad + fish_margin;
+                let d = next_p - bp;
+                let dist = d.length();
+                if dist < min_r {
+                    let perp = Vec2::new(0.0, if f.phase.sin() >= 0.0 { 1.0 } else { -1.0 });
+                    next_p = bp + perp * min_r;
+                }
             }
         }
 
         let final_bed = terrain_height(next_p);
-        // Separate the school vertically. An alarm sends fish below the
-        // surface, so only the start of a dive can disturb the interface.
-        let clearance = 0.084 * f.scale + 0.04;
+        // Strictly submerged: y <= -0.18 (and dorsal fin well below water surface)
+        // and y >= terrain_height + 0.12 so fish never breach surface or clip into bed.
+        let max_y = FISH_MAX_Y.min(-(0.084 * f.scale + 0.09));
+        let floor = (final_bed + FISH_MIN_BED_CLEARANCE.max(0.10 * f.scale)).min(max_y);
         let depth =
-            0.34 + 0.13 * f.phase.cos() + 0.09 * (time * 0.91 + f.phase).sin() + 0.42 * f.alarm;
-        let floor = (final_bed + 0.09 * f.scale).min(-clearance);
-        let target_y = (-depth).clamp(floor, -clearance);
+            0.38 + 0.13 * f.phase.cos() + 0.08 * (time * 0.91 + f.phase).sin() + 0.42 * f.alarm;
+        let target_y = (-depth).clamp(floor, max_y);
         f.pos = next_p;
-        f.y =
-            f.y.lerp(target_y, 1.0 - (-dt * 4.0).exp())
-                .clamp(floor, -clearance);
+        f.y = f.y.lerp(target_y, 1.0 - (-dt * 4.0).exp()).clamp(floor, max_y);
 
         if f.surface_pulse_cd <= 0.0
-            && ((f.alarm > 0.35 && f.y > -0.32)
-                || (f.y > -0.18 && (time * 0.91 + f.phase).sin() < -0.82))
+            && ((f.alarm > 0.35 && f.y > -0.36)
+                || (f.y > -0.24 && (time * 0.91 + f.phase).sin() < -0.82))
         {
             surface_ripples.push(f.pos);
             f.surface_pulse_cd = if f.alarm > 0.35 { 0.45 } else { 2.0 };
@@ -788,6 +896,13 @@ fn init(
             .looking_at(Vec3::new(-54.0, 0.55, -6.0), Vec3::Y);
     }
 
+    if state.smoke && std::env::args().any(|arg| arg == "--underwater") {
+        let z = -22.0;
+        let x = river_center(z) - 2.0;
+        **camera = Transform::from_xyz(x, -0.85, z)
+            .looking_at(Vec3::new(x - 1.5, -0.22, z - 8.5), Vec3::Y);
+    }
+
     let mut make_mat = |kind: f32| {
         mats.add(RiverLifeMat {
             sun_kind: Vec4::new(0.68, 0.57, -0.55, kind),
@@ -809,7 +924,7 @@ fn init(
         make_mat(4.0), // schooling fish
     ];
 
-    let boulder_mesh = assets.load("rocks/boulder_01/stone.gltf#Mesh0/Primitive0");
+    let boulder_mesh = meshes.add(build_boulder_mesh());
     let reeds_mesh = meshes.add(build_reeds_mesh());
     let lily_mesh = meshes.add(build_lily_pads_mesh());
     let weed_mesh = meshes.add(build_water_weeds_mesh());
@@ -828,12 +943,14 @@ fn init(
             let phase = (pod as f32 * 2.13) + (k as f32 * 2.39996);
             let off = Vec2::from_angle(phase) * (0.55 + 0.42 * (k % 4) as f32);
             let mut pos = home + off;
-            if terrain_height(pos) > -0.35 {
-                pos.x = pos.x.lerp(river_center(pos.y), 0.5);
+            while terrain_height(pos) > -0.45 {
+                pos.x = pos.x.lerp(river_center(pos.y), 0.35);
             }
             let bed = terrain_height(pos);
-            let y = (-0.17 - 0.05 * (k % 3) as f32).max(bed + 0.16).min(-0.11);
             let scale = 1.05 + 0.42 * (0.5 + 0.5 * (phase * 1.43).cos());
+            let max_y = FISH_MAX_Y.min(-(0.084 * scale + 0.09));
+            let floor = (bed + FISH_MIN_BED_CLEARANCE.max(0.10 * scale)).min(max_y);
+            let y = (-0.28 - 0.08 * (k % 3) as f32).clamp(floor, max_y);
             let dir = Vec2::new(-base_yaw.sin(), -base_yaw.cos());
             let slot = fish.len();
             fish.push(FishAgent {
@@ -878,6 +995,8 @@ fn init(
         ripple_tex,
         patch: RipplePatch::default(),
         last_wade_pos: None,
+        wade_energy: 0.0,
+        wade_pulse_clock: 0.0,
         ambient_clock: 0.0,
         upload_elapsed: 0.0,
         last_ripple_info: Vec4::ZERO,
@@ -916,9 +1035,11 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
         let hero_y = base_h - 0.14 * hero_sy;
         let sx = hero_s * rng.range(0.95, 1.24);
         let sz = hero_s * rng.range(0.88, 1.18);
+        let hero_rad = sx.max(sz) * 0.64;
         entities.push(
             commands
                 .spawn((
+                    RiverStone { radius: hero_rad },
                     Mesh3d(eco.boulder_mesh.clone()),
                     MeshMaterial3d(eco.materials[0].clone()),
                     Transform::from_xyz(anchor.x, hero_y, anchor.y)
@@ -928,7 +1049,6 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
                 ))
                 .id(),
         );
-        let hero_rad = sx.max(sz) * 0.64;
         let top_y = hero_y + 0.88 * hero_sy;
         if top_y > -0.45 && hero_y < 0.25 {
             boulders.push(RiverBoulder {
@@ -951,9 +1071,11 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
             let s = hero_s * rng.range(0.38, 0.68);
             let sy = s * rng.range(0.60, 0.85);
             let y = h - 0.12 * sy;
+            let comp_rad = (s * 1.12) * 0.64;
             entities.push(
                 commands
                     .spawn((
+                        RiverStone { radius: comp_rad },
                         Mesh3d(eco.boulder_mesh.clone()),
                         MeshMaterial3d(eco.materials[0].clone()),
                         Transform::from_xyz(p.x, y, p.y)
@@ -989,9 +1111,11 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
             let sx = sy * rng.range(1.05, 1.38);
             let sz = sy * rng.range(0.92, 1.24);
             let y = bed - 0.18;
+            let rad = sx.max(sz) * 0.60;
             entities.push(
                 commands
                     .spawn((
+                        RiverStone { radius: rad },
                         Mesh3d(eco.boulder_mesh.clone()),
                         MeshMaterial3d(eco.materials[0].clone()),
                         Transform::from_xyz(p.x, y, p.y)
@@ -1001,7 +1125,6 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
                     ))
                     .id(),
             );
-            let rad = sx.max(sz) * 0.60;
             boulders.push(RiverBoulder {
                 pos: p,
                 radius: rad,
@@ -1025,6 +1148,9 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
                 entities.push(
                     commands
                         .spawn((
+                            RiverStone {
+                                radius: (ss * 1.15) * 0.62,
+                            },
                             Mesh3d(eco.boulder_mesh.clone()),
                             MeshMaterial3d(eco.materials[0].clone()),
                             Transform::from_xyz(sub_p.x, sub_bed - 0.14, sub_p.y)
@@ -1132,11 +1258,12 @@ fn spawn_strip(commands: &mut Commands, eco: &RiverEcosystem, strip_idx: i32) ->
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update(
+pub(super) fn update(
     mut commands: Commands,
     time: Res<Time>,
     state: Res<SceneState>,
     wind: Res<wind::WindField>,
+    view: Res<player::View>,
     cam: Single<&Transform, With<DownsCamera>>,
     mut eco: ResMut<RiverEcosystem>,
     mut mats: ResMut<Assets<RiverLifeMat>>,
@@ -1205,18 +1332,35 @@ fn update(
         for f in &mut eco.fish {
             let home = new_homes[f.pod];
             let off = Vec2::from_angle(f.phase) * 0.9;
-            f.pos = home + off;
-            f.y = -0.20;
+            let mut pos = home + off;
+            while terrain_height(pos) > -0.45 {
+                pos.x = pos.x.lerp(river_center(pos.y), 0.35);
+            }
+            for &(bp, rad) in &boulder_colliders {
+                let min_r = rad + 0.34 * f.scale.max(1.0);
+                let d = pos - bp;
+                if d.length() < min_r {
+                    pos = bp + d.normalize_or(Vec2::X) * min_r;
+                }
+            }
+            let bed = terrain_height(pos);
+            let max_y = FISH_MAX_Y.min(-(0.084 * f.scale + 0.09));
+            let floor = (bed + FISH_MIN_BED_CLEARANCE.max(0.10 * f.scale)).min(max_y);
+            f.pos = pos;
+            f.y = (-0.30f32).clamp(floor, max_y);
         }
     }
 
     // 4. Step boids schooling fish & collect surface ripple triggers
+    let contact = view.contact(cam_xz);
+    let wader_xz = contact.xy();
+    let wader_vel = contact.zw();
     let pod_homes = eco.pod_homes;
     let fish_ripples = step_fish_school(
         &mut eco.fish,
         &pod_homes,
         &boulder_colliders,
-        cam_xz,
+        wader_xz,
         wind.time,
         dt,
     );
@@ -1230,14 +1374,27 @@ fn update(
         }
     }
 
-    // 5. Step 32x32 shallow-water wave/ripple simulation
-    let cam_h = terrain_height(cam_xz);
-    let cam_pud = puddle_depth(cam_xz, cam_h);
-    let wading = cam_h < 0.15 || cam_pud > 0.01;
+    // 5. Step 32x32 shallow-water wave/ripple simulation + strong character wading wakes
+    let mut impulses: Vec<(Vec2, f32, f32)> = Vec::new();
+    let mut last_wade = eco.last_wade_pos;
+    let mut wade_energy = eco.wade_energy;
+    let mut wade_clock = eco.wade_pulse_clock;
+    let (wading, wade_contact, wade_state) = emit_wading_wake(
+        wader_xz,
+        wader_vel,
+        &mut last_wade,
+        &mut wade_energy,
+        &mut wade_clock,
+        dt,
+        &mut impulses,
+    );
+    eco.last_wade_pos = last_wade;
+    eco.wade_energy = wade_energy;
+    eco.wade_pulse_clock = wade_clock;
 
     let fwd_xz = cam.forward().as_vec3().xz().normalize_or_zero();
     let patch_center = if wading {
-        cam_xz
+        wader_xz
     } else {
         let probe = cam_xz + fwd_xz * 16.0;
         let rx = river_center(probe.y);
@@ -1249,19 +1406,6 @@ fn update(
             cam_xz
         }
     };
-
-    let mut impulses: Vec<(Vec2, f32, f32)> = Vec::new();
-    if wading {
-        let moved = eco
-            .last_wade_pos
-            .map_or(true, |prev| prev.distance_squared(cam_xz) > 0.18 * 0.18);
-        if moved {
-            eco.last_wade_pos = Some(cam_xz);
-            impulses.push((cam_xz, 1.65, 2.4));
-        }
-    } else {
-        eco.last_wade_pos = None;
-    }
 
     eco.ambient_clock += dt;
     if eco.ambient_clock >= 0.22 {
@@ -1308,6 +1452,8 @@ fn update(
         .refresh(cam_xz, &all_boulders, &mut images);
     for (_, bed) in water_mats.iter_mut() {
         bed.ripple_info = eco.last_ripple_info;
+        bed.boulders[0] = wade_contact;
+        bed.boulders[1] = wade_state;
         surface.base.clone_from(bed);
     }
 }
@@ -1356,6 +1502,149 @@ impl MeshBuilder {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
         .with_inserted_indices(Indices::U32(self.idx))
     }
+}
+
+/// Watertight, manifold, river-worn boulder mesh (subdiv-3 icosphere = 642 verts, 1280 tris).
+/// Matches `stone.gltf`'s vertical/radial footprint (`y in [-0.06, 0.88]`, XZ radius ~0.64)
+/// while guaranteeing zero non-manifold folds, zero hollow top caps, and smooth outward normals.
+pub(crate) fn build_boulder_mesh() -> Mesh {
+    let phi = (1.0 + 5.0_f32.sqrt()) * 0.5;
+    let mut dirs: Vec<Vec3> = vec![
+        Vec3::new(-1.0, phi, 0.0),
+        Vec3::new(1.0, phi, 0.0),
+        Vec3::new(-1.0, -phi, 0.0),
+        Vec3::new(1.0, -phi, 0.0),
+        Vec3::new(0.0, -1.0, phi),
+        Vec3::new(0.0, 1.0, phi),
+        Vec3::new(0.0, -1.0, -phi),
+        Vec3::new(0.0, 1.0, -phi),
+        Vec3::new(phi, 0.0, -1.0),
+        Vec3::new(phi, 0.0, 1.0),
+        Vec3::new(-phi, 0.0, -1.0),
+        Vec3::new(-phi, 0.0, 1.0),
+    ]
+    .into_iter()
+    .map(Vec3::normalize)
+    .collect();
+
+    let mut tris: Vec<[u32; 3]> = vec![
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+
+    for _ in 0..3 {
+        let mut midpoints: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut next = Vec::with_capacity(tris.len() * 4);
+        let mut midpoint = |a: u32, b: u32, dirs: &mut Vec<Vec3>| -> u32 {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *midpoints.entry(key).or_insert_with(|| {
+                let id = dirs.len() as u32;
+                dirs.push((dirs[a as usize] + dirs[b as usize]).normalize());
+                id
+            })
+        };
+        for [a, b, c] in tris {
+            let ab = midpoint(a, b, &mut dirs);
+            let bc = midpoint(b, c, &mut dirs);
+            let ca = midpoint(c, a, &mut dirs);
+            next.push([a, ab, ca]);
+            next.push([b, bc, ab]);
+            next.push([c, ca, bc]);
+            next.push([ab, bc, ca]);
+        }
+        tris = next;
+    }
+
+    // Smooth organic water-worn river stone deformation (broad rounded lobes + subtle strata)
+    let mut positions: Vec<Vec3> = Vec::with_capacity(dirs.len());
+    for d in &dirs {
+        let lobe1 = 0.11 * (d.x * 2.2 + d.z * 1.4).sin() * (d.y * 1.8 + 0.4).cos();
+        let lobe2 = 0.08 * (d.z * 2.9 - d.x * 1.7 + 0.9).sin();
+        let lobe3 = 0.055 * (d.x * 4.1 + d.y * 3.3 - d.z * 2.8).cos();
+        let strata = 0.032 * (d.y * 6.5 + d.x * 1.6).sin();
+        let r = 1.0 + lobe1 + lobe2 + lobe3 + strata;
+
+        // Slightly broader seated base and softly rounded crown like river-tumbled limestone
+        let mut p = *d * r;
+        if p.y < 0.0 {
+            p.y *= 0.82;
+        } else {
+            p.y *= 0.92;
+        }
+        p.x *= 0.61;
+        p.z *= 0.66;
+        p.y = p.y * 0.49 + 0.40;
+        positions.push(p);
+    }
+
+    // Ensure every triangle is wound outward from the boulder centroid
+    let centroid = positions.iter().copied().sum::<Vec3>() / positions.len() as f32;
+    for tri in &mut tris {
+        let a = positions[tri[0] as usize];
+        let b = positions[tri[1] as usize];
+        let c = positions[tri[2] as usize];
+        let fc = (a + b + c) / 3.0;
+        let fnor = (b - a).cross(c - a);
+        if fnor.dot(fc - centroid) < 0.0 {
+            tri.swap(1, 2);
+        }
+    }
+
+    // Compute smooth area-weighted outward vertex normals
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for &[a, b, c] in &tris {
+        let pa = positions[a as usize];
+        let pb = positions[b as usize];
+        let pc = positions[c as usize];
+        let fnor = (pb - pa).cross(pc - pa);
+        normals[a as usize] += fnor;
+        normals[b as usize] += fnor;
+        normals[c as usize] += fnor;
+    }
+
+    let mut pos_out = Vec::with_capacity(positions.len());
+    let mut nor_out = Vec::with_capacity(positions.len());
+    let mut uv_out = Vec::with_capacity(positions.len());
+    for (p, n) in positions.into_iter().zip(normals) {
+        let radial = (p - centroid).normalize_or(Vec3::Y);
+        let smooth_n = n.normalize_or(radial);
+        let final_n = if smooth_n.dot(radial) < 0.1 {
+            radial
+        } else {
+            smooth_n
+        };
+        pos_out.push(p.to_array());
+        nor_out.push(final_n.to_array());
+        uv_out.push([p.x * 0.5 + 0.5, p.z * 0.5 + 0.5]);
+    }
+    let idx_out: Vec<u32> = tris.into_iter().flatten().collect();
+
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos_out)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nor_out)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv_out)
+    .with_inserted_indices(Indices::U32(idx_out))
 }
 
 /// Emergent riverbank reed & sedge clump (14 slender arched blades + 2 cattail seed heads).
@@ -1844,12 +2133,112 @@ mod tests {
                     "fish penetrated boulder collider: dist={dist_to_rock}, min={}",
                     boulder_rad + 0.18
                 );
-                assert!(f.y <= -0.09, "fish breached above water surface: y={}", f.y);
+                assert!(
+                    f.y <= -0.15 && f.y <= FISH_MAX_Y + 1e-5,
+                    "fish breached above allowed submersion depth: y={}",
+                    f.y
+                );
+                assert!(
+                    f.y >= bed + FISH_MIN_BED_CLEARANCE - 1e-4,
+                    "fish clipped riverbed: y={}, bed={bed}",
+                    f.y
+                );
             }
         }
         assert!(
             saw_alarm,
             "fish should become alarmed when player approaches"
         );
+    }
+
+    #[test]
+    fn player_wading_emits_measurable_ripple_wake_energy() {
+        let z = -22.0;
+        let start = Vec2::new(river_center(z), z);
+        let mut patch = RipplePatch::default();
+        let mut pixels = vec![0u8; RIPPLE_N * RIPPLE_N * 8];
+        let mut last_pos = None;
+        let mut energy = 0.0;
+        let mut clock = 0.0;
+
+        // Walk briskly across the river channel for 20 frames
+        let vel = Vec2::new(1.8, -1.2);
+        let mut pos = start;
+        let mut last_info = Vec4::ZERO;
+        let mut last_state = Vec4::ZERO;
+        for _ in 0..20 {
+            let mut impulses = Vec::new();
+            let (wading, contact, state) = emit_wading_wake(
+                pos,
+                vel,
+                &mut last_pos,
+                &mut energy,
+                &mut clock,
+                RIPPLE_DT,
+                &mut impulses,
+            );
+            assert!(wading, "traveler in river center must be detected wading");
+            assert!(
+                !impulses.is_empty(),
+                "moving wader must emit bow + V-wake impulses"
+            );
+            assert!((contact.xy() - pos).length() < 1e-5);
+            last_state = state;
+            last_info = patch.advance_and_pack(pos, &[], &impulses, RIPPLE_DT, &mut pixels);
+            pos += vel * RIPPLE_DT;
+        }
+
+        let wake_e = patch.wake_energy();
+        assert!(
+            wake_e > 0.25,
+            "wading must inject substantial shallow-water wave energy, got {wake_e}"
+        );
+        assert!(last_info.w > 0.5, "ripple info strength should be active");
+        assert!(
+            last_state.x > 0.5 && last_state.w > 0.4,
+            "analytic wading wake state should be active: {last_state:?}"
+        );
+    }
+
+    #[test]
+    fn procedural_river_boulder_mesh_is_watertight_with_outward_normals() {
+        use bevy::mesh::VertexAttributeValues;
+        let mesh = build_boulder_mesh();
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("missing normals");
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("missing indices");
+        };
+
+        let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
+        for tri in idx.chunks_exact(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let key = if a < b { (a, b) } else { (b, a) };
+                *edges.entry(key).or_insert(0) += 1;
+            }
+        }
+        assert!(
+            edges.values().all(|&c| c == 2),
+            "river boulder mesh must be 100% closed manifold (every edge shared by 2 tris)"
+        );
+        let centroid = pos.iter().map(|&p| Vec3::from_array(p)).sum::<Vec3>() / pos.len() as f32;
+        for (&p, &n) in pos.iter().zip(nor.iter()) {
+            let pv = Vec3::from_array(p);
+            let nv = Vec3::from_array(n);
+            assert!(
+                (nv.length() - 1.0).abs() < 1e-3,
+                "normal not unit length: {nv:?}"
+            );
+            assert!(
+                nv.dot(pv - centroid) > 0.0,
+                "boulder normal points inward at {pv:?}: {nv:?}"
+            );
+        }
     }
 }
