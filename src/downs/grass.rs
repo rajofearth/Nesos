@@ -12,7 +12,7 @@ use bevy::{
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexBufferLayout},
     pbr::{
         MeshPipeline, MeshPipelineKey, RenderMeshInstances, SetMeshBindGroup,
-        SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
+        SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache,
     },
     prelude::*,
     render::{
@@ -36,7 +36,7 @@ use bevy::{
         renderer::{RenderDevice, RenderQueue},
         sync_world::MainEntity,
         texture::GpuImage,
-        view::{ExtractedView, Msaa},
+        view::ExtractedView,
     },
 };
 
@@ -1094,15 +1094,18 @@ fn queue_grass(
     render_mesh_instances: Res<RenderMeshInstances>,
     rings: Query<(Entity, &MainEntity, &GrassPrepared), With<GrassRing>>,
     mut opaque_render_phases: ResMut<ViewBinnedRenderPhases<Opaque3d>>,
-    views: Query<(&ExtractedView, &Msaa)>,
+    views: Query<&ExtractedView>,
+    view_keys: Res<ViewKeyCache>,
 ) {
     let draw_function = opaque_draw_functions.read().id::<DrawDownsGrass>();
-    for (view, msaa) in &views {
+    for view in &views {
         let Some(opaque_phase) = opaque_render_phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
-        let msaa_key = MeshPipelineKey::from_msaa_samples(msaa.samples());
-        let view_key = msaa_key | MeshPipelineKey::from_hdr(view.hdr);
+        // Match Bevy's view bind group, including TAA's depth and motion textures.
+        let Some(&view_key) = view_keys.get(&view.retained_view_entity) else {
+            continue;
+        };
 
         for (render_entity, main_entity, prepared) in &rings {
             let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(*main_entity)
