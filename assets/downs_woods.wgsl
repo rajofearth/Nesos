@@ -1,3 +1,5 @@
+#import "downs_grass.wgsl"::local_wind_gust
+#import "downs_sky.wgsl"::{cloud_plane, valley_air}
 #import bevy_pbr::{forward_io::Vertex,mesh_functions,mesh_view_bindings::{view,globals},view_transformations::position_world_to_clip}
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> sun: vec4<f32>;
@@ -60,17 +62,40 @@ fn vertex(v:Vertex)->Out {
     let is_maple=kind>4.5;
     let bend_amt=select(select(select(1.8,.82,is_birch),.95,is_alder),1.10,is_maple);
     let tilt_amt=select(select(select(.55,.26,is_birch),.30,is_alder),.34,is_maple);
-    let sway_mul=select(select(select(1.,1.18,is_birch),.92,is_alder),1.06,is_maple);
+    let sway_mul=select(select(select(0.86,1.38,is_birch),.92,is_alder),1.06,is_maple);
     let flutter_mul=select(select(select(1.,1.35,is_birch),1.05,is_alder),1.18,is_maple);
     p+=vec3(tip.x,(seed-.5)*.55,tip.y)*crown*bend_amt;
     p.y+=(p.x-root.x)*(.5-seed)*tilt_amt*crown;
     if !close {p.y-=smoothstep(130.,340.,dist)*.84;}
-    let phase=dot(root.xz,vec2(.083,.047))-globals.time*.57;
-    let sway=(sin(phase)+.28*sin(phase*2.3+local.y))*height*height*sky.w*sway_mul;
-    p+=vec3(.13,0.,.05)*sway;
-    if close && v.color.y>.5 {
-        let flutter=sin(dot(p,vec3(2.4,2.9,1.4))-globals.time*3.8+phase);
-        p+=vec3(.014,.009,.004)*flutter*sky.w*height*flutter_mul;
+    // No local wind texture on this material. Reconstruct wind.rs's
+    // prevailing direction, then use exactly the meadow's travelling waves.
+    let time=globals.time;
+    let angle=.56+.24*sin(time*.045);
+    let dir=vec2(cos(angle),sin(angle));
+    let crosswind=vec2(-dir.y,dir.x);
+    let strength=min(sky.w,1.8);
+    let gust=local_wind_gust(root.xz,time,dir*strength,.42);
+    let pressure=dot(dir,gust);
+    // Heavy trunk and primary boughs. Keep the same root motion on cards.
+    let phase=dot(root.xz,dir)*.093-time*.93+seed*1.4;
+    let sway=dir*(.095+.095*sin(phase))+.074*gust;
+    let lean=sway*strength*height*height*sway_mul;
+    p+=vec3(lean.x,-dot(lean,lean)*.04,lean.y);
+    if close {
+        // Radial torsion peaks at outer branches, fading at the card handoff.
+        let arm=p.xz-root.xz;
+        let reach=saturate(length(local.xz)*.53)*crown*(1.-smoothstep(16.,21.,dist));
+        let branch=sin(dot(arm,vec2(1.13,.71))+local.y*1.7-time*2.18+seed*6.28);
+        let flex=reach*strength*(.55+.45*pressure)*sway_mul;
+        let twist=vec2(-arm.y,arm.x)*(.014*branch*flex);
+        p+=vec3(twist.x,.058*branch*flex,twist.y);
+        if v.color.y>.5 {
+            // Anchor spray bases. The outer edge flexes faster than the rib.
+            let edge=saturate(v.uv.x+.8*abs(v.uv.y));
+            let ripple=sin(dot(p,vec3(3.2,4.7,2.9))-time*9.7+phase);
+            let flutter=ripple*edge*flutter_mul*strength*height*(.012+.011*pressure);
+            p+=vec3(crosswind.x,.74,crosswind.y)*flutter;
+        }
     }
     let variation=fract(dot(root.xz,vec2(0.315,0.723)));
     o.data=vec4(v.color.xy,variation,select(dist,-max(.001,dist),close));
@@ -91,6 +116,7 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     if (smoothstep(16.,21.,dist)>px)==close || px<smoothstep(365.,435.,dist) {discard;}
     var tone=i.data.x;
     var leaf=i.data.y;
+    var coverage=1.;
     var N=normalize(i.axis+vec3(.001));
     let V=normalize(view.world_position-i.p);
     let kind=i.next_view.w;
@@ -103,8 +129,13 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let a=textureSampleLevel(atlas,samp,i.uv,0.);
         let b=textureSampleLevel(atlas,samp,i.next_view.xy,0.);
         let tex=mix(a,b,i.next_view.z);
-        // Tighter alpha threshold with subtle dither trims grainy stippled halos around distant crowns.
+#ifdef MULTISAMPLED
+        // Keep the old cutoff midpoint, spreading partial atlas edges across samples.
+        coverage=smoothstep(.12,.62,tex.a);
+        if coverage<=0. {discard;}
+#else
         if tex.a<.28+.18*px {discard;}
+#endif
         tone=tex.r/tex.a;
         leaf=tex.g/tex.a;
         let lateral=normalize(vec3(V.z,0.,-V.x));
@@ -134,7 +165,13 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
         let shape_mul=select(select(select(1.72,1.42,is_birch),1.62,is_alder),1.54,is_maple);
         let shape=min(u,.85*(1.-u))*shape_mul;
         let stem=select(select(.022,.018,is_birch),.020,is_alder);
+#ifdef MULTISAMPLED
+        let edge=max(stem-span,min(blade*shape+.025-span,.988-u));
+        coverage=clamp(.5+edge/max(fwidth(edge),.001),0.,1.);
+        if coverage<=0. {discard;}
+#else
         if span>stem && (span>blade*shape+.025 || u>.988) {discard;}
+#endif
         leaf_vein=1.-smoothstep(.0,.08,abs(side-.5));
         leaf_edge=clamp(span/max(blade*shape+.025,.02),0.,1.);
         // Tilt leaf normal gently across each leaflet blade for crisp specular glints (kills flat painted look).
@@ -149,10 +186,10 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let overcast=smoothstep(.56,.92,sky.z);
     let wet=smoothstep(.72,.96,sky.z);
     let sun_dir=normalize(sun.xyz);
-    let cd=textureSampleLevel(clouds,samp,fract(i.p.xz/520.-sky.xy),0.).r;
-    let summer=mix(vec3(.037,.076,.030),vec3(.105,.139,.044),hue*hue);
-    let oak_tint=summer*select(select(vec3(1.),vec3(.75,.86,1.11),kind>.5),vec3(1.18,1.12,.88),kind>1.5);
-    let birch_tint=mix(vec3(.095,.164,.038),vec3(.168,.208,.052),hue);
+    let cd=textureSampleLevel(clouds,samp,fract(cloud_plane(i.p,sun_dir)-sky.xy),0.).r;
+    let summer=mix(vec3(.037,.076,.030),vec3(.093,.139,.051),hue*hue);
+    let oak_tint=summer*select(select(vec3(1.),vec3(.75,.86,1.11),kind>.5),vec3(1.13,1.10,.94),kind>1.5);
+    let birch_tint=mix(vec3(.071,.149,.047),vec3(.132,.193,.065),hue);
     let alder_tint=mix(vec3(.024,.066,.026),vec3(.054,.110,.036),hue);
     let maple_base=mix(vec3(.076,.122,.028),vec3(.182,.144,.034),hue);
     let maple_crown_warm=smoothstep(1.8,4.3,i.local_y)*0.42;
@@ -211,7 +248,7 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     // Distant billboard trunks represent full 3D cylinders; gentle wrap light avoids dark backlit snap across 16-21m.
     let trunk_wrap_amt=select(select(select(0.,0.34,is_birch),0.08,is_alder),0.14,is_maple);
     let trunk_wrap=select(0.,trunk_wrap_amt,!close && leaf<0.5);
-    let cloud_sh=1.-.34*day*smoothstep(.84-sky.z,1.12-sky.z,cd);
+    let cloud_sh=1.-.42*day*smoothstep(.84-sky.z,1.12-sky.z,cd);
     let lit=cloud_sh*(1.-.45*overcast)*max(ndl,trunk_wrap);
     let N_sky=normalize(mix(N,vec3(N.x*.6,max(N.y,.18),N.z*.6),leaf*.55));
     let day_ir=vec3(.209424,.260891,.367083)+vec3(.067170,.088842,.120590)*N_sky.x+vec3(.211683,.262582,.372720)*N_sky.y+vec3(-.059156,-.080388,-.113399)*N_sky.z;
@@ -221,7 +258,7 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let sky_fill=mix(night_ir,day_fill,day);
     let direct=mix(vec3(.15,.22,.38),mix(vec3(1.74,1.54,1.20),vec3(2.12,.96,.40),dusk),day);
     let back=max(dot(-V,sun_dir),0.);
-    let trans_mul=select(select(select(1.,1.42,is_birch),0.88,is_alder),1.28,is_maple);
+    let trans_mul=select(select(select(1.,1.24,is_birch),0.88,is_alder),1.28,is_maple);
     let transmitted=leaf*(.03+.28*back*sqrt(back))*(.28+.72*max(-dot(N,sun_dir),0.))*trans_mul*day*(1.-.55*overcast);
     // Waxy cuticle specular on leaves + wet rain sheen on bark/foliage (Tokuyoshi-Kaplanyan clamped highlight)
     let H=normalize(sun_dir+V);
@@ -238,9 +275,7 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let light=sky_fill*mix(1.06,1.32,leaf)+direct*(lit+transmitted);
     let ao_depth=mix(.26+tone*1.08,.22+tone*1.16,leaf);
     let col=albedo*light*ao_depth+direct*spec+sky_glint;
-    let fog_day=mix(vec3(.54,.61,.70),vec3(.56,.60,.65),overcast);
-    let fog_night=vec3(.010,.020,.046);
-    let fog=mix(fog_night,mix(fog_day,vec3(.84,.59,.42),dusk*.88*(1.-.6*overcast)),day);
-    let fog_rate=mix(.00138,.00235,max(overcast*.75,1.-day));
-    return vec4(mix(col,fog,1.-exp(-max(dist-31.,0.)*fog_rate)),1.);
+    let contact = mix(0.53, 1.0, smoothstep(0.02, 0.52, i.local_y));
+    return vec4(valley_air(col * contact, view.world_position, -V, distance(i.p, view.world_position),
+        i.clip.xy, sun, sky.xyz, clouds, samp, clouds, false), coverage);
 }

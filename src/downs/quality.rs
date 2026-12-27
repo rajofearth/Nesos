@@ -1,7 +1,11 @@
-//! Resolution & Quality Presets (`--res`, `--quality`, `[Q]`),
+//! Resolution, quality presets (`--res`, `--quality`, `[Q]`), AA (`--aa fxaa|msaa4|taa`),
 //! hands-free Scenic Walk spline (`--tour`, `[P]`), and quiet auto-fading HUD (`[H]`).
 
 use bevy::{
+    anti_alias::{
+        fxaa::{Fxaa, Sensitivity},
+        taa::TemporalAntiAliasing,
+    },
     asset::RenderAssetUsages,
     camera::{ClearColorConfig, RenderTarget},
     image::{ImageSampler, ImageSamplerDescriptor},
@@ -20,6 +24,52 @@ use super::{
 
 pub const DEFAULT_WIDTH: u32 = 1280;
 pub const DEFAULT_HEIGHT: u32 = 800;
+
+/// Selected at launch, independent of render scale and the live grass budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AntiAliasing {
+    #[default]
+    Fxaa,
+    Msaa4,
+    Taa,
+}
+
+impl AntiAliasing {
+    fn parse(spec: &str) -> Option<Self> {
+        match spec.trim().to_ascii_lowercase().as_str() {
+            "fxaa" => Some(Self::Fxaa),
+            "msaa4" => Some(Self::Msaa4),
+            "taa" => Some(Self::Taa),
+            _ => None,
+        }
+    }
+
+    pub fn apply(self, camera: &mut EntityCommands) {
+        match self {
+            Self::Fxaa => {
+                // Preserve low-contrast blade texture while smoothing silhouettes.
+                camera.insert((
+                    Msaa::Off,
+                    Fxaa {
+                        edge_threshold: Sensitivity::Medium,
+                        ..default()
+                    },
+                ));
+            }
+            Self::Msaa4 => {
+                camera.insert(Msaa::Sample4);
+            }
+            Self::Taa => {
+                // Bevy requires DepthPrepass, MotionVectorPrepass and TemporalJitter
+                // automatically. Our custom draws still lack prepass coverage.
+                warn!(
+                    "Experimental TAA: terrain, foliage and water lack motion vectors. Movement can leave trails."
+                );
+                camera.insert((Msaa::Off, TemporalAntiAliasing::default()));
+            }
+        }
+    }
+}
 
 /// Rendering quality tier controlling grass/flora cell budgets and view distance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,6 +208,7 @@ pub struct LaunchConfig {
     pub width: u32,
     pub height: u32,
     pub quality: QualityPreset,
+    pub aa: AntiAliasing,
     pub quality_overridden: bool,
     pub tour: bool,
     pub clean: bool,
@@ -176,6 +227,7 @@ impl LaunchConfig {
         let mut width = DEFAULT_WIDTH;
         let mut height = DEFAULT_HEIGHT;
         let mut explicit_quality: Option<QualityPreset> = None;
+        let mut aa = AntiAliasing::default();
         let mut tour = false;
         let mut clean = false;
 
@@ -207,6 +259,17 @@ impl LaunchConfig {
                 if let Some(q) = QualityPreset::parse(val) {
                     explicit_quality = Some(q);
                 }
+            } else if arg == "--aa" {
+                if let Some(val) = list.get(i + 1)
+                    && let Some(mode) = AntiAliasing::parse(val)
+                {
+                    aa = mode;
+                    i += 1;
+                }
+            } else if let Some(val) = arg.strip_prefix("--aa=") {
+                if let Some(mode) = AntiAliasing::parse(val) {
+                    aa = mode;
+                }
             } else if arg == "--tour" {
                 tour = true;
             } else if arg == "--clean" {
@@ -221,6 +284,7 @@ impl LaunchConfig {
             width,
             height,
             quality,
+            aa,
             quality_overridden: explicit_quality.is_some(),
             tour,
             clean,
@@ -513,6 +577,7 @@ pub struct QualityHudPlugin;
 impl Plugin for QualityHudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, init_hud_and_quality.after(super::setup))
+            .add_systems(PostUpdate, reset_taa_history)
             .add_systems(
                 Update,
                 (
@@ -523,6 +588,27 @@ impl Plugin for QualityHudPlugin {
                     update_hud_hint.after(step_scenic_tour),
                 ),
             );
+    }
+}
+
+// Discard unrelated history after view jumps or a change of render target.
+fn reset_taa_history(
+    keys: Res<ButtonInput<KeyCode>>,
+    scale: Res<RenderScaleState>,
+    mut cameras: Query<&mut TemporalAntiAliasing, With<DownsCamera>>,
+) {
+    if scale.is_changed()
+        || keys.any_just_pressed([
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+        ])
+    {
+        for mut taa in &mut cameras {
+            taa.reset = true;
+        }
     }
 }
 
@@ -908,6 +994,59 @@ pub fn format_hud_pill(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aa_defaults_to_fxaa_and_does_not_consume_adjacent_flags() {
+        assert_eq!(LaunchConfig::from_args(["--clean"]).aa, AntiAliasing::Fxaa);
+        assert_eq!(LaunchConfig::from_args(["--aa"]).aa, AntiAliasing::Fxaa);
+        let config = LaunchConfig::from_args(["--aa", "--tour", "--aa=unknown"]);
+        assert_eq!(config.aa, AntiAliasing::Fxaa);
+        assert!(config.tour);
+        let config = LaunchConfig::from_args(["--aa=taa", "--aa", "MSAA4", "--aa=bad"]);
+        assert_eq!(config.aa, AntiAliasing::Msaa4);
+    }
+
+    #[test]
+    fn aa_is_independent_of_quality_and_resolution() {
+        for (name, mode) in [
+            ("fxaa", AntiAliasing::Fxaa),
+            ("msaa4", AntiAliasing::Msaa4),
+            ("taa", AntiAliasing::Taa),
+        ] {
+            let auto = LaunchConfig::from_args(["--aa", name, "--res=1920x1129"]);
+            assert_eq!(auto.aa, mode);
+            assert_eq!(auto.quality, QualityPreset::Balanced);
+            assert!(!auto.quality_overridden);
+            for preset in [
+                QualityPreset::High,
+                QualityPreset::Balanced,
+                QualityPreset::Performance,
+            ] {
+                let aa = format!("--aa={name}");
+                let config = LaunchConfig::from_args(["--quality", preset.label(), &aa]);
+                assert_eq!((config.aa, config.quality), (mode, preset));
+            }
+        }
+    }
+
+    #[test]
+    fn camera_aa_modes_are_exclusive_and_only_taa_requests_prepasses() {
+        use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
+        let mut world = World::new();
+        for mode in [AntiAliasing::Fxaa, AntiAliasing::Msaa4, AntiAliasing::Taa] {
+            let id = world.spawn_empty().id();
+            mode.apply(&mut world.commands().entity(id));
+            world.flush();
+            let camera = world.entity(id);
+            let taa = mode == AntiAliasing::Taa;
+            assert_eq!(camera.contains::<Fxaa>(), mode == AntiAliasing::Fxaa);
+            assert_eq!(camera.contains::<TemporalAntiAliasing>(), taa);
+            assert_eq!(camera.contains::<DepthPrepass>(), taa);
+            assert_eq!(camera.contains::<MotionVectorPrepass>(), taa);
+            let samples = if mode == AntiAliasing::Msaa4 { 4 } else { 1 };
+            assert_eq!(camera.get::<Msaa>().unwrap().samples(), samples);
+        }
+    }
 
     #[test]
     fn parse_res_handles_valid_and_invalid_inputs() {

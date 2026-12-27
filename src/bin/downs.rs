@@ -1,6 +1,6 @@
 //! Nēsos — Mega-Scale Rolling Downs, Highland Mountains & Multi-Species GPU-Instanced Flora.
 //! Run with: cargo run --release --target aarch64-pc-windows-msvc --bin downs
-//! Flags: --smoke [--river | --wide | --grove | --lookdown] [--res WxH] [--quality high|balanced|perf] [--tour] [--open] [--sunset] [--rain | --overcast] [--out <path.png>]
+//! Flags: [--third] --smoke [--river | --wide | --grove | --lookdown | --fauna] [--res WxH] [--quality high|balanced|perf] [--aa fxaa|msaa4|taa] [--tour] [--open] [--sunset | --night | --dawn] [--rain | --overcast] [--out <path.png>]
 
 #[path = "../downs/mod.rs"]
 mod downs;
@@ -64,14 +64,18 @@ fn main() {
                 shadows_enabled: false,
                 ..default()
             },
+        ))
+        .add_plugins((
             downs::grass::DownsGrassPlugin,
             downs::understory::UnderstoryPlugin,
             downs::river_life::RiverLifePlugin,
             downs::weather::WeatherPlugin,
             downs::wildlife::WildlifePlugin,
+            downs::fauna::FaunaPlugin,
             downs::audio::AudioPlugin,
             downs::fireflies::FirefliesPlugin,
             downs::quality::QualityHudPlugin,
+            downs::player::PlayerPlugin,
         ))
         .add_systems(
             Startup,

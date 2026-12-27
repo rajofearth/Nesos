@@ -4,9 +4,11 @@
 //! 6-species GPU-instanced opaque meadow flora, and live 2D spatial wind simulation.
 
 pub mod audio;
+pub mod fauna;
 pub mod field;
 pub mod fireflies;
 pub mod grass;
+pub mod player;
 pub mod quality;
 pub mod river_life;
 pub mod understory;
@@ -702,7 +704,9 @@ pub fn setup(
     grading.midtones.contrast = 1.07;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if std::env::args().any(|a| a == "--floor") {
+    let initial_cam = if std::env::args().any(|a| a == "--fauna") {
+        fauna::view()
+    } else if std::env::args().any(|a| a == "--floor") {
         woodland_floor()
     } else if std::env::args().any(|a| a == "--grove") {
         grove_view()
@@ -716,19 +720,22 @@ pub fn setup(
         overlook_view()
     };
 
-    commands.spawn((
+    let mut camera = commands.spawn((
         DownsCamera,
-        Camera3d::default(),
+        Camera3d {
+            depth_texture_usages: (bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT
+                | bevy::render::render_resource::TextureUsages::TEXTURE_BINDING).into(),
+            ..default()
+        },
+        player::beam::Pool::default(),
         bevy::render::view::Hdr,
         bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
         grading,
-        bevy::anti_alias::fxaa::Fxaa::default(),
         bevy::post_process::bloom::Bloom {
             intensity: 0.042,
             ..bevy::post_process::bloom::Bloom::NATURAL
         },
         bevy::render::view::NoIndirectDrawing,
-        Msaa::Off,
         Projection::Perspective(PerspectiveProjection {
             fov: 62.0f32.to_radians(),
             near: 0.15,
@@ -737,6 +744,7 @@ pub fn setup(
         }),
         initial_cam,
     ));
+    launch.aa.apply(&mut camera);
 
     // Sky dome (1 draw call, large enough to enclose the 6.8 km mountain ring)
     commands.spawn((
@@ -883,8 +891,8 @@ pub fn setup(
 pub fn control(
     time: Res<Time>,
     real_time: Res<Time<Real>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<AccumulatedMouseMotion>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<AccumulatedMouseMotion>),
+    mut view: ResMut<player::View>,
     mut state: ResMut<SceneState>,
     woods: Res<woods::Woods>,
     mut wind_field: ResMut<wind::WindField>,
@@ -904,7 +912,8 @@ pub fn control(
         exit.write(AppExit::Success);
         return;
     }
-    if keys.just_pressed(KeyCode::KeyV) {
+    view.begin(&keys, &mut cam, tour.active);
+    if keys.just_pressed(KeyCode::F2) {
         win.present_mode = if win.present_mode == bevy::window::PresentMode::AutoNoVsync {
             bevy::window::PresentMode::AutoVsync
         } else {
@@ -952,7 +961,7 @@ pub fn control(
         } else {
             5.8
         };
-        let motion = Quat::from_rotation_y(yaw) * input * speed;
+        let motion = view.motion(Quat::from_rotation_y(yaw) * input, speed, dt);
         let next = woods.walk(cam.translation.xz(), motion.xz() * dt);
         cam.translation.x = next.x;
         cam.translation.z = next.y;
@@ -986,13 +995,14 @@ pub fn control(
         slot.z = (slot.z - dt * 0.55).max(0.0);
     }
     let pos_xz = cam.translation.xz();
-    if pos_xz.distance_squared(state.last_step) > 0.65 * 0.65 {
+    if !view.third && pos_xz.distance_squared(state.last_step) > 0.65 * 0.65 {
         state.last_step = pos_xz;
         let idx = state.trail_idx;
         state.trail[idx] = Vec4::new(pos_xz.x, pos_xz.y, 1.0, 0.0);
         state.trail_idx = (idx + 1) % 4;
     }
 
+    view.follow(&mut cam, &woods, dt, tour.active);
     for mut t in &mut sky_follow {
         t.translation.x = cam.translation.x;
         t.translation.z = cam.translation.z;
@@ -1059,6 +1069,7 @@ pub fn control(
 
 #[allow(clippy::too_many_arguments)]
 pub fn sync_materials(
+    view: Res<player::View>,
     state: Res<SceneState>,
     wind_field: Res<wind::WindField>,
     local_field: Res<field::LocalField>,
@@ -1133,7 +1144,7 @@ pub fn sync_materials(
         m.atmos = sky_atmos;
         m.moon = sky_moon;
     }
-    let contact = Vec4::new(pos_xz.x, pos_xz.y, 0.0, 0.0);
+    let contact = view.contact(pos_xz);
     for mut ring in &mut grass_rings {
         ring.uniforms.lighting = lighting;
         ring.uniforms.sky_state = sky_state;

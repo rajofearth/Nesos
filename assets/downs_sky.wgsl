@@ -3,6 +3,110 @@
 #import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::mesh_view_bindings::view
 
+// Shared with the opaque materials. Grass has a custom pipeline without
+// MATERIAL_BIND_GROUP, so keep the dome's bindings out of that variant.
+fn shadow_slope(light: vec3<f32>) -> vec2<f32> {
+    return light.xz / max(light.y, 0.24);
+}
+
+// The red channel is already projected for two fixed sun angles. Trace back
+// from the receiver into unprojected crown cover (B) and height / 20 m (G).
+fn canopy_shadow(map: texture_2d<f32>, smp: sampler, xz: vec2<f32>,
+                 light: vec3<f32>, penumbra: bool) -> vec2<f32> {
+    let local = textureSampleLevel(map, smp, fract(xz / 1024.0), 0.0);
+    let slope = shadow_slope(light);
+    // Probe a typical lower bough, then refine the intercept for tall trees.
+    let probe = textureSampleLevel(map, smp, fract((xz + slope * 6.6) / 1024.0), 0.0);
+    let contact = 0.50 * local.b * local.b;
+    // The metre-wide bilinear footprint already softens thin foliage.
+    if !penumbra {
+        return vec2<f32>(1.0 - 0.88 * max(probe.b, contact), local.b);
+    }
+    let height = mix(7.4, clamp(probe.g * 14.0, 4.6, 10.5), smoothstep(0.16, 0.45, probe.g));
+    let offset = -slope * height;
+    let uv = (xz - offset) / 1024.0;
+    let radius = (0.32 + 0.048 * length(offset)) / 1024.0;
+    let a = vec2<f32>(0.89, 0.46) * radius;
+    let b = vec2<f32>(-0.46, 0.89) * radius;
+    let cover = 0.25 * (textureSampleLevel(map, smp, fract(uv + a), 0.0).b
+                      + textureSampleLevel(map, smp, fract(uv - a), 0.0).b
+                      + textureSampleLevel(map, smp, fract(uv + b), 0.0).b
+                      + textureSampleLevel(map, smp, fract(uv - b), 0.0).b);
+    let occlusion = max(max(cover, 0.76 * probe.b), contact);
+    return vec2<f32>(1.0 - 0.88 * occlusion, local.b);
+}
+
+fn grove_fill(shadow: vec2<f32>) -> vec3<f32> {
+    let cool = mix(vec3<f32>(0.80, 0.94, 1.10), vec3<f32>(1.0), shadow.x);
+    return cool * mix(vec3<f32>(1.0), vec3<f32>(0.54, 0.64, 0.75), shadow.y);
+}
+
+// Project the cloud field onto a plane perpendicular to the light. This
+// stretches low-sun shadows along the ground without smearing across them.
+fn cloud_plane(p: vec3<f32>, light: vec3<f32>) -> vec2<f32> {
+    return (p.xz - light.xz * (p.y + dot(p.xz, light.xz) / (1.0 + light.y))) / 188.0;
+}
+
+// Six stratified single-scattering samples through the lower atmosphere.
+// A cloud coordinate is constant along a light ray. Projecting every sample
+// onto the same plane makes gaps in the cloud field cast shafts in 3D.
+fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
+              pixel: vec2<f32>, light: vec4<f32>, weather: vec3<f32>,
+              deck: texture_2d<f32>, smp: sampler, crowns: texture_2d<f32>,
+              has_crowns: bool) -> vec3<f32> {
+    if distance_m <= 12.0 { return rgb; }
+    let day = saturate(light.w);
+    let dusk = (1.0 - smoothstep(0.08, 0.36, light.y)) * day;
+    let overcast = smoothstep(0.56, 0.92, weather.z);
+    let slope = shadow_slope(light.xyz);
+    let reach = min(distance_m, 240.0);
+    let step_m = reach / 6.0;
+    let jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+    let deck_start = cloud_plane(eye, light.xyz) - weather.xy;
+    let deck_ray = cloud_plane(ray, light.xyz);
+    let valley = 0.00090 + 0.00032 * dusk + 0.0034 * overcast + 0.00055 * (1.0 - day);
+    let air = 0.00036 + 0.00045 * overcast;
+    var optical = 0.0;
+    var lit_depth = 0.0;
+    for (var j = 0; j < 6; j++) {
+        let t = (f32(j) + 0.36 + 0.28 * jitter) * step_m;
+        let y = eye.y + ray.y * t;
+        let density = air + valley * exp(-max(y - 3.0, 0.0) * 0.088);
+        let cloud = textureSampleLevel(deck, smp, fract(deck_start + deck_ray * t), 0.0).r;
+        var sunlit = 1.0 - smoothstep(0.895 - weather.z, 0.991 - weather.z, cloud);
+        if has_crowns && t < 140.0 && y < eye.y + 11.0 {
+            // Ground near the camera is roughly eye.y - 1.8 m. Fade the
+            // approximation above the treetops and beyond the local grove.
+            let point = eye.xz + ray.xz * t + slope * max(6.6 - ray.y * t, 0.0);
+            let crown = textureSampleLevel(crowns, smp, fract(point / 1024.0), 0.0).gb;
+            let shade = smoothstep(ray.y * t + 0.8, ray.y * t + 3.8, crown.x * 20.0);
+            sunlit *= 1.0 - crown.y * shade * (1.0 - smoothstep(100.0, 140.0, t));
+        }
+        optical += density;
+        lit_depth += density * sunlit;
+    }
+    // Above the local layer, integrate thin mountain air separately so the
+    // six samples never jump kilometres apart on the skyline.
+    let far_m = max(distance_m - reach, 0.0);
+    let far_y = eye.y + ray.y * (reach + 0.5 * far_m);
+    let far_air = 0.00014 + (air + 0.00012) * exp(-max(far_y - 4.0, 0.0) * 0.016);
+    let fade = smoothstep(12.0, 30.0, distance_m);
+    let extinction = 1.0 - exp(-(optical * step_m + far_m * far_air) * fade);
+    let night = vec3<f32>(0.032, 0.052, 0.099);
+    let clear = mix(vec3<f32>(0.42, 0.555, 0.72), vec3<f32>(0.77, 0.437, 0.236), dusk);
+    let ambient = mix(night, mix(clear, vec3<f32>(0.46, 0.51, 0.57), overcast), day);
+
+    // Henyey-Greenstein phase, g = 0.65, normalised over 4 pi.
+    let mu = dot(ray, light.xyz);
+    let q = max(1.4225 - 1.30 * mu, 0.1225);
+    let phase = 0.045955 * inverseSqrt(q) / q;
+    let beam = mix(vec3<f32>(0.033, 0.051, 0.095),
+                   mix(vec3<f32>(1.0, 0.87, 0.66), vec3<f32>(1.42, 0.73, 0.26), dusk), day);
+    let scattering = (1.0 - exp(-lit_depth * step_m * fade)) * (1.0 - overcast);
+    return mix(rgb, ambient, extinction) + beam * scattering * (0.068 + 2.05 * phase);
+}
+
+#ifdef MATERIAL_BIND_GROUP
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> lighting: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var<uniform> sky_state: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var clouds_tex: texture_2d<f32>;
@@ -165,15 +269,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Match the exact baked horizon radiance so distant mountains dissolve smoothly with zero band.
-    let fog_day = mix(vec3<f32>(0.54, 0.61, 0.70), vec3<f32>(0.46, 0.50, 0.55), overcast);
-    var fog_night = mix(vec3<f32>(0.032, 0.052, 0.095), vec3<f32>(0.028, 0.042, 0.072), overcast);
-    fog_night = mix(fog_night, vec3<f32>(0.16, 0.11, 0.19), twilight * 0.55);
-    var fog_col = mix(fog_night, fog_day, day);
-    fog_col = mix(fog_col, vec3<f32>(0.84, 0.59, 0.42), dusk * (0.88 - 0.22 * overcast));
-    fog_col = mix(fog_col, vec3<f32>(0.88, 0.58, 0.54), dawn_glow * 0.42 * (1.0 - 0.5 * overcast));
-    fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun, 8.0) * (0.06 + 0.32 * dusk) * day * (1.0 - 0.72 * overcast);
-    let band = 1.0 - smoothstep(-0.02, 0.08 + 0.08 * overcast, d.y);
-    col = mix(col, fog_col, band * (0.85 + 0.10 * overcast));
+    // Above the horizon shorten the path through the low layer. Leave the
+    // zenith, stars and high clouds clear.
+    let horizon = 1.0 - smoothstep(0.0, 0.43, d.y);
+    if horizon > 0.0 {
+        let path = 240.0 + 5600.0 * exp(-max(d.y, 0.0) * 27.0);
+        let air = valley_air(col, view.world_position, d, path, in.position.xy,
+                             lighting, sky_state.xyz, clouds_tex, linear_sampler, clouds_tex, false);
+        col = mix(col, air, horizon);
+    }
     return vec4<f32>(col, 1.0);
 }
+#endif
