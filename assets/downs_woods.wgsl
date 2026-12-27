@@ -76,24 +76,24 @@ fn vertex(v:Vertex)->Out {
     let strength=min(sky.w,1.8);
     let gust=local_wind_gust(root.xz,time,dir*strength,.42);
     let pressure=dot(dir,gust);
-    // Heavy trunk and primary boughs. Keep the same root motion on cards.
-    let phase=dot(root.xz,dir)*.093-time*.93+seed*1.4;
-    let sway=dir*(.095+.095*sin(phase))+.074*gust;
+    // Heavy trunk and primary boughs: unhurried rolling sway in calm air, strong lean in storms.
+    let phase=dot(root.xz,dir)*.078-time*.56+seed*1.4;
+    let sway=dir*(.072+.068*sin(phase))+.058*gust;
     let lean=sway*strength*height*height*sway_mul;
     p+=vec3(lean.x,-dot(lean,lean)*.04,lean.y);
     if close {
         // Radial torsion peaks at outer branches, fading at the card handoff.
         let arm=p.xz-root.xz;
         let reach=saturate(length(local.xz)*.53)*crown*(1.-smoothstep(16.,21.,dist));
-        let branch=sin(dot(arm,vec2(1.13,.71))+local.y*1.7-time*2.18+seed*6.28);
-        let flex=reach*strength*(.55+.45*pressure)*sway_mul;
-        let twist=vec2(-arm.y,arm.x)*(.014*branch*flex);
-        p+=vec3(twist.x,.058*branch*flex,twist.y);
+        let branch=sin(dot(arm,vec2(1.05,.65))+local.y*1.45-time*1.25+seed*6.28);
+        let flex=reach*strength*(.46+.44*pressure)*sway_mul;
+        let twist=vec2(-arm.y,arm.x)*(.011*branch*flex);
+        p+=vec3(twist.x,.042*branch*flex,twist.y);
         if v.color.y>.5 {
             // Anchor spray bases. The outer edge flexes faster than the rib.
             let edge=saturate(v.uv.x+.8*abs(v.uv.y));
-            let ripple=sin(dot(p,vec3(3.2,4.7,2.9))-time*9.7+phase);
-            let flutter=ripple*edge*flutter_mul*strength*height*(.012+.011*pressure);
+            let ripple=sin(dot(p,vec3(2.8,4.1,2.5))-time*4.8+phase);
+            let flutter=ripple*edge*flutter_mul*strength*height*(.008+.009*pressure);
             p+=vec3(crosswind.x,.74,crosswind.y)*flutter;
         }
     }
@@ -268,14 +268,23 @@ fn fragment(i:Out)->@location(0) vec4<f32>{
     let spec_str=(leaf*.16+wet*(.14+.16*leaf))*(.45+.55*fres);
     let spec=pow(ndh,spec_pow)*spec_str*cloud_sh*(1.-.4*overcast);
     let sky_glint=fres*sky_fill*(leaf*.14+wet*.24)*smoothstep(-.1,.7,N.y);
-    // Porous rain darkening on bark and foliage
-    let wet_bark=bark*mix(1.,.58,wet);
+    // Porous rain darkening + grounded damp-moss root collar on lower trunks (shared by meshes & cards)
+    let collar_moss=(1.-smoothstep(.02,.32,i.local_y))*(1.-leaf);
+    let wet_bark=mix(bark,bark*vec3(.56,.64,.42),collar_moss*.52)*mix(1.,.58,wet);
     let wet_leaf=tint*mix(1.,.82,wet);
     let albedo=mix(wet_bark,wet_leaf,leaf);
-    let light=sky_fill*mix(1.06,1.32,leaf)+direct*(lit+transmitted);
+    // Grounded tree root-collar & lower-trunk contact shadow + canopy bowl AO (seamless across 16-21 m)
+    let root_tight=smoothstep(.00,.38,i.local_y);
+    let root_broad=smoothstep(.04,1.18,i.local_y);
+    let down_flare=smoothstep(.25,-.38,N.y)*(1.-root_tight);
+    let trunk_amb_ao=mix(.24,1.,root_tight*0.68+root_broad*0.32)*(1.-.32*down_flare);
+    let trunk_sun_ao=mix(.18,1.,smoothstep(.02,.56,i.local_y))*(1.-.42*down_flare);
+    let leaf_base_ao=mix(.74,1.,smoothstep(.22,1.15,i.local_y));
+    let contact_amb=mix(trunk_amb_ao,leaf_base_ao,leaf);
+    let contact_sun=mix(trunk_sun_ao,leaf_base_ao,leaf);
+    let light=sky_fill*mix(1.06,1.32,leaf)*contact_amb+direct*(lit+transmitted)*contact_sun;
     let ao_depth=mix(.26+tone*1.08,.22+tone*1.16,leaf);
-    let col=albedo*light*ao_depth+direct*spec+sky_glint;
-    let contact = mix(0.53, 1.0, smoothstep(0.02, 0.52, i.local_y));
-    return vec4(valley_air(col * contact, view.world_position, -V, distance(i.p, view.world_position),
+    let col=albedo*light*ao_depth+direct*spec*contact_sun+sky_glint*contact_amb;
+    return vec4(valley_air(col, view.world_position, -V, distance(i.p, view.world_position),
         i.clip.xy, sun, sky.xyz, clouds, samp, clouds, false), coverage);
 }

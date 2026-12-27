@@ -17,10 +17,10 @@ fn canopy_shadow(map: texture_2d<f32>, smp: sampler, xz: vec2<f32>,
     let slope = shadow_slope(light);
     // Probe a typical lower bough, then refine the intercept for tall trees.
     let probe = textureSampleLevel(map, smp, fract((xz + slope * 6.6) / 1024.0), 0.0);
-    let contact = 0.50 * local.b * local.b;
+    let contact = 0.68 * local.b * local.b;
     // The metre-wide bilinear footprint already softens thin foliage.
     if !penumbra {
-        return vec2<f32>(1.0 - 0.88 * max(probe.b, contact), local.b);
+        return vec2<f32>(1.0 - 0.90 * max(probe.b, contact), local.b);
     }
     let height = mix(7.4, clamp(probe.g * 14.0, 4.6, 10.5), smoothstep(0.16, 0.45, probe.g));
     let offset = -slope * height;
@@ -32,13 +32,14 @@ fn canopy_shadow(map: texture_2d<f32>, smp: sampler, xz: vec2<f32>,
                       + textureSampleLevel(map, smp, fract(uv - a), 0.0).b
                       + textureSampleLevel(map, smp, fract(uv + b), 0.0).b
                       + textureSampleLevel(map, smp, fract(uv - b), 0.0).b);
-    let occlusion = max(max(cover, 0.76 * probe.b), contact);
-    return vec2<f32>(1.0 - 0.88 * occlusion, local.b);
+    let occlusion = max(max(cover, 0.78 * probe.b), contact);
+    return vec2<f32>(1.0 - 0.90 * occlusion, local.b);
 }
 
 fn grove_fill(shadow: vec2<f32>) -> vec3<f32> {
-    let cool = mix(vec3<f32>(0.80, 0.94, 1.10), vec3<f32>(1.0), shadow.x);
-    return cool * mix(vec3<f32>(1.0), vec3<f32>(0.54, 0.64, 0.75), shadow.y);
+    let cool = mix(vec3<f32>(0.76, 0.91, 1.08), vec3<f32>(1.0), shadow.x);
+    let core_ao = 1.0 - 0.16 * shadow.y * shadow.y;
+    return cool * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.72), shadow.y) * core_ao;
 }
 
 // Project the cloud field onto a plane perpendicular to the light. This
@@ -173,9 +174,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var day_sky = sample_hdri(d, dusk);
 
-    // Subtle crisp solar disc accent aligned with the baked Poly Haven sun direction (masked by overcast).
+    // Subtle crisp solar disc + soft Mie aureole aligned with the baked Poly Haven sun direction
+    // so the sky sun blends organically into the optical lens glare without harsh circular clipping.
     let sun_tint = mix(vec3<f32>(1.0, 0.68, 0.34), vec3<f32>(1.0, 0.96, 0.86), smoothstep(0.08, 0.48, lighting.y));
-    day_sky += sun_tint * (3.2 * smoothstep(0.99982, 0.99996, sun) * (1.0 - overcast * 0.96) * smoothstep(0.15, 0.55, day));
+    let sun_clear = (1.0 - overcast * 0.96) * smoothstep(0.15, 0.55, day);
+    let aureole = pow(sun, 420.0) * 0.32 + pow(sun, 52.0) * (0.045 + 0.075 * dusk);
+    day_sky += sun_tint * (3.2 * smoothstep(0.99982, 0.99996, sun) + aureole) * sun_clear;
 
     // Soft pink dawn horizon bloom (zero impact during standard day/sunset!).
     if dawn_glow > 0.001 {
