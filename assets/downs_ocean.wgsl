@@ -342,20 +342,13 @@ fn vertex(v: Vertex) -> VertexOutput {
     let uz = v.position.z; // [0, 1]
 
     // Concentrated coastal X around snapped camera X, sweeping +-6 km to sea horizon
-    let world_x = focus.x + ux * (155.0 + 5850.0 * ux * ux);
+    let world_x = focus.x + ux * (42.0 + 5963.0 * pow(abs(ux), 5.0));
 
-    // Non-uniform coastal Z: estuary overlap (210..336) -> dense surf zone (336..516) -> 6.6 km horizon
-    var world_z: f32;
-    if uz < 0.14 {
-        let f = uz / 0.14;
-        world_z = mix(210.0, 336.0, f);
-    } else if uz < 0.70 {
-        let f = (uz - 0.14) / 0.56;
-        world_z = mix(336.0, 516.0, f);
-    } else {
-        let f = (uz - 0.70) / 0.30;
-        world_z = 516.0 + 6150.0 * pow(f, 2.75);
-    }
+    // Keep small cells around the swimmer, including beyond the surf line.
+    let center_z = max(336.0, floor(focus.z * 4.0) * 0.25);
+    let qz = uz * 2.0 - 1.0;
+    let extent = select(center_z - 210.0, 6600.0, qz >= 0.0);
+    let world_z = center_z + qz * (38.0 + (extent - 38.0) * pow(abs(qz), 5.0));
 
     let base_xz = vec2<f32>(world_x, world_z);
     let bed_y = terrain_height(base_xz);
@@ -369,7 +362,7 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     // Slightly lift thin shoreline swash sheet above the beach face to prevent Z-fighting on wet sand
     let swash_lift = select(0.0, 0.028 * (1.0 - smoothstep(0.0, 0.45, bed_y)), bed_y >= -0.05 && bed_y < 0.45 && dz > -16.0);
-    let world_pos = vec3<f32>(base_xz.x + w.disp.x, w.disp.y + swash_lift, base_xz.y + w.disp.z);
+    let world_pos = vec3<f32>(base_xz.x, w.disp.y * (0.27 + 0.73 * smoothstep(8.0, 30.0, cam_dist)) + swash_lift, base_xz.y);
 
     out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
@@ -381,10 +374,15 @@ fn vertex(v: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let world_p = in.world_position.xyz;
+    // Intersect the viewing ray with the local mean surface for stable near-field
+    // shading. Fade to displaced coordinates before the grazing singularity.
+    let ray = in.world_position.xyz - view.world_position;
+    let proj = view.world_position - ray * (view.world_position.y / min(ray.y, -0.001));
+    let weight = smoothstep(0.10, 0.32, -normalize(ray).y) * smoothstep(0.15, 0.8, view.world_position.y);
+    let world_p = mix(in.world_position.xyz, proj, weight);
     let p = world_p.xz;
     let bed_y = in.uv.x;
-    let dz = in.uv.y;
+    let dz = p.y - coastal_shore_z(p.x);
     let water_depth = max(-bed_y, 0.0);
 
     // Discard cleanly far inland on dry high ground (zero wasted shading behind the dunes)
@@ -396,7 +394,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let dist = length(to_eye);
     let V = to_eye / max(dist, 0.001);
     let t = focus.y;
-    let footprint = length(fwidth(p));
+    let footprint = dist / (max(view.viewport.w, 1.0) * max(abs(V.y), 0.08));
 
     let sun_dir = normalize(lighting.xyz);
     let day = clamp(lighting.w, 0.0, 1.0);
@@ -528,10 +526,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let band_swash = exp(-pow(abs(dz_s - swash_reach) / 2.6, 2.0)) * smoothstep(swash_reach - 3.5, swash_reach + 0.6, dz_s);
     // Band 2: foaming bore washing across shallow water (dz ~ 5..18 m)
     let bore_pos = 10.5 - 5.5 * fract(t * 0.19 + 0.15);
-    let band_bore = exp(-pow(abs(dz_s - bore_pos) / 4.2, 2.0)) * smoothstep(-1.0, 2.5, dz_s);
+    let band_bore = 0.32 * exp(-pow(abs(dz_s - bore_pos) / 4.2, 2.0)) * smoothstep(-1.0, 2.5, dz_s);
     // Band 3: outer trailing breaker lace behind the primary breaking wave (dz ~ 20..42 m)
     let outer_pos = 31.0 - 11.0 * fract(t * 0.19 + 0.62);
-    let band_outer = exp(-pow(abs(dz_s - outer_pos) / 6.2, 2.0)) * smoothstep(8.0, 16.0, dz_s);
+    let band_outer = 0.38 * exp(-pow(abs(dz_s - outer_pos) / 6.2, 2.0)) * smoothstep(8.0, 16.0, dz_s);
     // Trailing aerated lacy sheet left behind retreating surf
     let trail_sheet = smoothstep(-2.0, 6.0, dz_s) * (1.0 - smoothstep(14.0, 38.0, dz_s))
         * smoothstep(0.56, 0.82, lace_a * 0.55 + lace_b * 0.45) * 0.42;
@@ -571,8 +569,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let foam = clamp(max(max(max(crest_foam, shore_foam), max(wind_streaks, offshore_caps)), rock_foam), 0.0, 0.96);
+    let coverage = clamp(max(max(max(crest_foam * 0.76, shore_foam * 0.68), max(wind_streaks, offshore_caps)), rock_foam), 0.0, 0.96);
 
+    // Thin films transmit the colour below. Reserve white for dense, broken crests.
+    // Use compression along the refracted wave direction to locate active foam.
+    let compression = max(0.0, -dot(wave.slope, normalize(vec2<f32>(-coastal_shore_slope_x(p.x), 1.0))));
+    let foam = coverage * smoothstep(0.38, 0.84, web_raw + 0.15 * wave.breaker)
+        * (0.4 + 0.6 * smoothstep(0.025, 0.17, compression));
     let foam_day = mix(vec3<f32>(0.90, 0.94, 0.96), vec3<f32>(0.98, 0.82, 0.68), dusk * 0.68);
     let foam_night = vec3<f32>(0.16, 0.24, 0.38);
     let foam_ndl = 0.48 + 0.52 * max(dot(N, sun_dir), 0.0);
@@ -588,7 +591,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let far_opaque = smoothstep(140.0, 480.0, dist);
     let water_alpha = clamp((1.0 - (1.0 - F) * t_avg * (1.0 - far_opaque)) * shore_feather, 0.0, 1.0);
     // Allow lacy swash foam tongue to glide cleanly across wet sand up to bed_y <= 0.36 m
-    let swash_alpha = shore_foam * smoothstep(0.38, 0.02, bed_y);
+    let swash_alpha = min(foam, shore_foam) * (1.0 - smoothstep(0.02, 0.38, bed_y));
     let alpha = clamp(max(max(water_alpha, foam * shore_feather), swash_alpha), 0.0, 1.0);
     if alpha < 0.004 {
         discard;

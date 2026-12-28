@@ -824,6 +824,25 @@ fn field_texture(images: &mut Assets<Image>, size: usize) -> Handle<Image> {
     images.add(img)
 }
 
+// Never wait for a depth that may not exist on this cross-section.
+fn fish_spawn_position(mut pos: Vec2) -> Vec2 {
+    let center = river_center(pos.y);
+    for _ in 0..12 {
+        if terrain_height(pos) <= -0.45 { break; }
+        pos.x = pos.x.lerp(center, 0.35);
+    }
+    pos
+}
+
+#[test]
+fn coastal_wading_cannot_stall_school_relocation() {
+    for z in 340..400 {
+        for home in default_pod_homes(z as f32 - 17.0) {
+            assert!(fish_spawn_position(home).is_finite());
+        }
+    }
+}
+
 fn default_pod_homes(anchor_z: f32) -> [Vec2; POD_COUNT] {
     // Place 4 pods right along the clear foreground/midground river channel visible from river_bank_view
     let specs: [(f32, f32); POD_COUNT] = [
@@ -936,10 +955,7 @@ fn init(
         for k in 0..FISH_PER_POD {
             let phase = (pod as f32 * 2.13) + (k as f32 * 2.39996);
             let off = Vec2::from_angle(phase) * (0.55 + 0.42 * (k % 4) as f32);
-            let mut pos = home + off;
-            while terrain_height(pos) > -0.45 {
-                pos.x = pos.x.lerp(river_center(pos.y), 0.35);
-            }
+            let pos = fish_spawn_position(home + off);
             let bed = terrain_height(pos);
             let scale = 1.05 + 0.42 * (0.5 + 0.5 * (phase * 1.43).cos());
             let max_y = FISH_MAX_Y.min(-(0.084 * scale + 0.09));
@@ -1318,7 +1334,8 @@ pub(super) fn update(
         all_boulders.iter().map(|b| (b.pos, b.radius)).collect();
 
     // 3. Relocate fish pods smoothly if camera walks far along the river
-    let anchor_z = cam_xz.y - 17.0;
+    // River schools stay upstream of the coastal shelf, where the channel can dry up.
+    let anchor_z = (cam_xz.y - 17.0).min(270.0);
     let avg_pod_z: f32 = eco.pod_homes.iter().map(|h| h.y).sum::<f32>() / POD_COUNT as f32;
     if (avg_pod_z - anchor_z).abs() > 42.0 {
         let new_homes = default_pod_homes(anchor_z);
@@ -1326,10 +1343,7 @@ pub(super) fn update(
         for f in &mut eco.fish {
             let home = new_homes[f.pod];
             let off = Vec2::from_angle(f.phase) * 0.9;
-            let mut pos = home + off;
-            while terrain_height(pos) > -0.45 {
-                pos.x = pos.x.lerp(river_center(pos.y), 0.35);
-            }
+            let mut pos = fish_spawn_position(home + off);
             for &(bp, rad) in &boulder_colliders {
                 let min_r = rad + 0.34 * f.scale.max(1.0);
                 let d = pos - bp;

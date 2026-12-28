@@ -443,7 +443,7 @@ fn setup_coast(
     commands.spawn((
         OceanMesh,
         Name::new("Southern Ocean"),
-        Mesh3d(meshes.add(build_ocean_grid(168, 148))),
+        Mesh3d(meshes.add(build_ocean_grid(240, 208))),
         MeshMaterial3d(ocean_mats.add(DownsOceanMat {
             lighting: initial_lighting,
             sky_state: initial_sky,
@@ -516,7 +516,7 @@ fn update_coast(
     let wind_strength = wind_field.strength * weather.wind_boost();
     let sky_state = Vec4::new(state.drift.x, state.drift.y, cover, wind_strength);
     let weather_info = weather.weather_uniform(tod.twilight);
-    let snap_x = (cam_pos.x / 4.0).floor() * 4.0;
+    let snap_x = (cam_pos.x * 4.0).floor() * 0.25;
     let focus = Vec4::new(snap_x, wind_field.time, cam_pos.z, weather.wetness);
 
     for (_, m) in ocean_mats.iter_mut() {

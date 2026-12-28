@@ -845,7 +845,10 @@ pub fn setup(
     grading.midtones.contrast = 1.07;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if std::env::args().any(|a| a == "--coast-aerial") {
+    let initial_cam = if smoke && std::env::args().any(|a| a == "--wade") {
+        let start = if std::env::args().any(|a| a == "--stride") { 345.0 } else { 378.0 };
+        Transform::from_xyz(-36.0, 1.8, start).looking_at(Vec3::new(-36.0, -0.7, start + 12.0), Vec3::Y)
+    } else if std::env::args().any(|a| a == "--coast-aerial") {
         coast::coast_aerial_view()
     } else if std::env::args().any(|a| a == "--coast") {
         coast::coast_view()
