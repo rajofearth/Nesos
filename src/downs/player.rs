@@ -180,6 +180,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         beam::install(app);
         let smoke = std::env::args().any(|a| a == "--smoke");
+        let aerial = std::env::args().any(|a| a == "--coast-aerial");
         let saved_third = if smoke {
             false
         } else {
@@ -189,7 +190,8 @@ impl Plugin for PlayerPlugin {
             .insert_resource(View {
                 third: std::env::args().any(|a| a == "--third") || saved_third,
                 stride: smoke && std::env::args().any(|a| a == "--stride"),
-                grounded: true,
+                grounded: !aerial,
+                flying: aerial,
                 boom_clear: 1.0,
                 ..default()
             })

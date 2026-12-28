@@ -386,7 +386,7 @@ fn vertex(v: Vertex) -> VertexOutput {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
-    if p.y >= 300.0 { discard; }
+    if p.y >= 322.0 { discard; }
     let bed_y = in.world_normal.x;
     let clean_depth = max(-bed_y, 0.002);
 
@@ -714,6 +714,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         final_alpha *= meniscus_feather;
     }
 
-    return vec4<f32>(final_rgb, final_alpha);
+    return vec4<f32>(final_rgb, final_alpha * (1.0 - smoothstep(282.0, 322.0, p.y)));
 }
 #endif

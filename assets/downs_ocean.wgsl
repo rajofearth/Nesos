@@ -388,7 +388,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let water_depth = max(-bed_y, 0.0);
 
     // Discard cleanly far inland on dry high ground (zero wasted shading behind the dunes)
-    if p.y < 300.0 || bed_y > 0.55 {
+    if p.y < 282.0 || bed_y > 0.55 {
         discard;
     }
 
@@ -610,6 +610,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         false,
     );
 
-    return vec4<f32>(final_rgb, alpha);
+    return vec4<f32>(final_rgb, alpha * smoothstep(282.0, 322.0, p.y));
 }
 #endif

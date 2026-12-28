@@ -1844,6 +1844,9 @@ fn apply_menu_changes(
             7 => coast::coast_aerial_view(),
             _ => overlook_view(),
         };
+        if vp == 7 {
+            player_view.set_flying(true, &mut cam.1);
+        }
         player_view.reset_after_teleport(&cam.1);
         tour.active = false;
         menu.tour_on = false;
