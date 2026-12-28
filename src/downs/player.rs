@@ -189,6 +189,7 @@ impl Plugin for PlayerPlugin {
         app.add_plugins(MaterialPlugin::<Wool>::default())
             .insert_resource(View {
                 third: std::env::args().any(|a| a == "--third") || saved_third,
+                portrait: smoke && std::env::args().any(|a| a == "--portrait"),
                 stride: smoke && std::env::args().any(|a| a == "--stride"),
                 grounded: !aerial,
                 flying: aerial,
@@ -352,6 +353,7 @@ struct KeyState {
 #[derive(Resource, Default)]
 pub struct View {
     pub third: bool,
+    portrait: bool,
     stride: bool,
     eye: Option<Transform>,
     base: Vec3,
@@ -904,6 +906,12 @@ impl View {
         let boom = pivot.lerp(desired_end, self.boom_clear);
         cam.translation = cam.translation.lerp(boom, self.arm);
 
+        if self.portrait && self.third {
+            let target = self.base + Vec3::Y * 1.04;
+            let offset = self.facing * Vec3::new(0.92, 0.29, 1.94);
+            *cam = Transform::from_translation(target + offset).looking_at(target, Vec3::Y);
+        }
+
         // Prefer staying above water surface during normal shallow wading unless diving/looking down
         let pitch = cam.rotation.to_euler(EulerRot::YXZ).1;
         let water_keep = (!self.flying as u8 as f32)
@@ -1105,12 +1113,13 @@ fn spawn(
     if state.smoke && !view.third {
         return;
     }
-    let path = "Male_Adult_05.glb";
+    let ranger = std::env::args().any(|arg| arg == "--ranger");
+    let path = if ranger { "Female_Adult_04.glb" } else { "Male_Adult_05.glb" };
     let (graph, clips) = AnimationGraph::from_clips(
         [0, 1, 2].map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path))),
     );
     commands.insert_resource(Gait(graphs.add(graph), clips));
-    let (cloth, mesh) = Cloth::tailored();
+    let (cloth, mesh) = Cloth::tailored(ranger);
     let mat = fabric.add(Wool {
         base: StandardMaterial {
             perceptual_roughness: 0.96,
@@ -1119,7 +1128,7 @@ fn spawn(
             cull_mode: None,
             ..default()
         },
-        extension: Twill { weave: 1.0 },
+        extension: Twill { weave: if ranger { 2.0 } else { 1.0 } },
     });
     commands
         .spawn((
@@ -1156,7 +1165,7 @@ fn spawn(
 
     for (gear, file) in [
         (Gear::Barrel, "torch.glb#Scene0"),
-        (Gear::Hand, "grip05.glb#Scene0"),
+        (Gear::Hand, if ranger { "grip04.glb#Scene0" } else { "grip05.glb#Scene0" }),
     ] {
         commands.spawn((gear, SceneRoot(assets.load(file)), Visibility::Hidden));
     }
@@ -1326,13 +1335,13 @@ fn classify_and_redye_hiker_image(img: &mut Image) -> bool {
     let notch = sample(0.50, 0.04);
     let face_mid = sample(0.50, 0.30);
 
-    let is_body = top_mid[0] > 140 && top_mid[1] > 110 && top_mid[2] > 75 && top_mid[0] > top_mid[2];
+    let is_body = notch[0] > 100 && top_mid[0] > 140 && top_mid[1] > 110 && top_mid[2] > 75 && top_mid[0] > top_mid[2];
     let is_head = !is_body
         && notch[0] < 15
         && notch[1] < 15
         && notch[2] < 15
         && face_mid[0] > 130
-        && face_mid[0] > face_mid[2] + 35;
+        && face_mid[0].saturating_sub(face_mid[2]) > 35;
 
     if !is_body && !is_head {
         return false;
@@ -1393,7 +1402,7 @@ fn style_traveler(
                     continue;
                 };
                 if !styled.dyed_images.contains(&id) {
-                    if classify_and_redye_hiker_image(img) {
+                    if !std::env::args().any(|arg| arg == "--ranger") && classify_and_redye_hiker_image(img) {
                         mat.perceptual_roughness = 0.93;
                         mat.reflectance = 0.10;
                     }
@@ -2073,12 +2082,16 @@ struct Cloth {
 }
 const STEP: f32 = 1.0 / 90.0;
 impl Cloth {
-    fn tailored() -> (Self, Mesh) {
+    fn tailored(ranger: bool) -> (Self, Mesh) {
         let mut cloth = Self::default();
         let mut indices = Vec::new();
         let mut uv = Vec::new();
         let mut colors = Vec::new();
-        let mut data = &include_bytes!("../../assets/downs_tailoring.bin")[..];
+        let mut data: &[u8] = if ranger {
+            include_bytes!("../../assets/downs_ranger.bin")
+        } else {
+            include_bytes!("../../assets/downs_tailoring.bin")
+        };
         while !data.is_empty() {
             let kind = data[0];
             let width = data[1] as usize;
@@ -2304,43 +2317,37 @@ mod tests {
     }
 
     #[test]
-    fn verlet_gust_moves_hems_and_hair_while_pins_hold() {
+    fn both_travelers_have_only_hair_and_pinned_roots() {
         let fit = Fit {
             neck: Vec3::Y * 1.52,
             head: Vec3::Y * 1.59,
             body: [Capsule(Vec3::Y * 0.9, Vec3::Y * 1.34, 0.18); 8],
             ..default()
         };
-        let sample = |flow, speed| {
-            let (mut cloth, _) = Cloth::tailored();
-            for i in 0..75 {
-                cloth.step(&fit, flow, speed, 0.0, i as f32 * STEP);
-            }
-            let mut result = [Vec3::ZERO; 2];
-            let mut counts = [0.; 2];
-            for p in &cloth.particles {
-                assert!(p.p.is_finite());
-                if p.loose == 0. {
-                    let anchor = if p.kind == 3 { fit.head } else { fit.neck };
-                    assert!(p.p.distance(anchor + p.rest) < 0.00001);
+        for ranger in [false, true] {
+            let sample = |flow| {
+                let (mut cloth, _) = Cloth::tailored(ranger);
+                for i in 0..75 {
+                    cloth.step(&fit, flow, 0.0, 0.0, i as f32 * STEP);
                 }
-                if p.loose > 0.95 && (p.kind == 0 || p.kind == 3) {
-                    let i = (p.kind == 3) as usize;
-                    result[i] += p.p;
-                    counts[i] += 1.;
-                    if p.kind == 0 {
-                        assert!(p.p.z < -0.12);
+                let mut sum = Vec3::ZERO;
+                let mut tips = 0;
+                for p in &cloth.particles {
+                    assert_eq!(p.kind, 3, "unexpected garment geometry");
+                    assert!(p.p.is_finite());
+                    if p.loose == 0.0 {
+                        assert!(p.p.distance(fit.head + p.rest) < 0.00001);
+                    }
+                    if p.loose > 0.95 {
+                        sum += p.p;
+                        tips += 1;
                     }
                 }
-            }
-            [result[0] / counts[0], result[1] / counts[1]]
-        };
-        let calm = sample(Vec3::ZERO, 0.);
-        let gust = sample(Vec3::X * 1.8, 0.);
-        let running = sample(Vec3::ZERO, SPRINT_SPEED);
-        assert!(gust[0].x - calm[0].x > 0.04);
-        assert!(gust[1].x - calm[1].x > 0.001);
-        assert!(running[0].z < calm[0].z - 0.15);
+                assert!(tips > 0);
+                sum / tips as f32
+            };
+            assert!(sample(Vec3::X * 1.8).x - sample(Vec3::ZERO).x > 0.001);
+        }
     }
 
     #[test]
@@ -2545,6 +2552,20 @@ mod tests {
             "sustained elevation should converge smoothly, got {}",
             filter.value
         );
+    }
+
+    #[test]
+    fn warm_forehead_is_not_classified_as_a_khaki_vest() {
+        let mut img = Image::new_fill(
+            bevy::render::render_resource::Extent3d { width: 100, height: 100, depth_or_array_layers: 1 },
+            bevy::render::render_resource::TextureDimension::D2,
+            &[228, 156, 124, 255],
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        img.data.as_mut().unwrap()[1800..1803].fill(0);
+        assert!(classify_and_redye_hiker_image(&mut img));
+        assert_eq!(&img.data.unwrap()[6200..6203], &[228, 156, 124]);
     }
 
     #[test]
