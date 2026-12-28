@@ -1,0 +1,82 @@
+name: Downs Windows checkpoint
+on:
+  push:
+    tags: ['v*-alpha.*']
+    branches: [feat/island-checkpoint]
+    paths: ['.github/workflows/downs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            triple: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            triple: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native Rust
+        run: |
+          if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest 'https://static.rust-lang.org/rustup/dist/${{ matrix.triple }}/rustup-init.exe' -OutFile rustup-init.exe
+            ./rustup-init.exe -y --profile minimal --default-toolchain stable
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            "$HOME\.cargo\bin" >> $env:GITHUB_PATH
+          } else {
+            rustup toolchain install stable --profile minimal --target ${{ matrix.triple }}
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: downs-${{ matrix.arch }}
+      - name: Test Downs
+        run: cargo +stable test --locked --release --target ${{ matrix.triple }} --bin downs
+      - name: Build Downs
+        run: cargo +stable build --locked --release --target ${{ matrix.triple }} --bin downs
+      - name: Package and check archive
+        run: python tools/package_downs.py ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downs-${{ matrix.arch }}
+          path: target/Nesos-Downs-*-win-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  prerelease:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: downs-*
+          merge-multiple: true
+          path: packages
+      - name: Publish both verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          cd packages
+          for arch in arm64 x64; do
+            test -s "Nesos-Downs-${TAG#v}-win-$arch.zip"
+          done
+          sha256sum *.zip > SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --prerelease --title "Nēsos $TAG" --notes-file "../docs/releases/$TAG.md" *.zip SHA256SUMS.txt
