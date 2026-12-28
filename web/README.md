@@ -49,3 +49,15 @@ under target. Inspect them for missing terrain, foliage, water or HUD. The audio
 check verifies a running context. Listen separately for wind, water and mute.
 `--test-webgpu` enables the experimental Chromium WebGPU override only in an isolated
 test profile. Do not require that flag from players.
+
+## Vercel
+
+After building, run `python web/stage.py target/vercel-playtest` in the repo.
+Use a dedicated staging folder. Deploy that folder with Vercel's static
+`public` output. The launcher decompresses game.bin in the browser.
+The link is public to anyone who has it. The noindex tag only discourages search indexing.
+
+Test a deployment with `python web/smoke.py --channel chrome --url https://your-site/`.
+The test samples WebGPU canvas texture requests for four seconds per view.
+This estimates game frame rate and cannot measure monitor presentation or Mac performance.
+Check the coast screenshot after switching from the grove for misplaced grass.

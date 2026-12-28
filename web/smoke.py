@@ -12,12 +12,13 @@ root = Path(__file__).resolve().parents[1] / "target"
 parser = argparse.ArgumentParser()
 parser.add_argument("--channel", default="chromium")
 parser.add_argument("--executable")
+parser.add_argument("--url")
 parser.add_argument("--dpr", type=float, default=1)
 parser.add_argument("--test-webgpu", action="store_true")
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=root / "site"))
 threading.Thread(target=server.serve_forever, daemon=True).start()
-url = f"http://127.0.0.1:{server.server_port}/"
+url = args.url or f"http://127.0.0.1:{server.server_port}/"
 with sync_playwright() as p:
     flags = ["--enable-unsafe-webgpu"] if args.test_webgpu else []
     browser = p.chromium.launch(channel=None if args.executable else args.channel, executable_path=args.executable, args=flags)
@@ -50,9 +51,9 @@ with sync_playwright() as p:
         constructor(...args) { super(...args); contexts.push(this) }
       }
       window.framesDrawn = 0
-      const submit = GPUQueue.prototype.submit
-      GPUQueue.prototype.submit = function(...args) {
-        framesDrawn++
+      const submit = GPUCanvasContext.prototype.getCurrentTexture
+      GPUCanvasContext.prototype.getCurrentTexture = function(...args) {
+        if(this.canvas===document.querySelector("#game")) framesDrawn++
         return submit.apply(this,args)
       }
     """)
@@ -71,6 +72,9 @@ with sync_playwright() as p:
         page.keyboard.down(key)
         advance()
         page.keyboard.up(key)
+        if key != "Escape":
+            page.wait_for_timeout(1800)
+            print(name, 'canvas frames/s', page.evaluate("async()=>{let a=performance.now(),n=framesDrawn;await new Promise(r=>setTimeout(r,4000));return (framesDrawn-n)*1000/(performance.now()-a)}"),flush=True)
         page.screenshot(path=root / f"{name}.png", timeout=90000)
         print(name, flush=True)
     page.keyboard.press("Escape")

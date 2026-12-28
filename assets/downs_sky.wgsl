@@ -16,6 +16,10 @@ fn canopy_shadow(map: texture_2d<f32>, smp: sampler, xz: vec2<f32>,
     let local = textureSampleLevel(map, smp, fract(xz / 1024.0), 0.0);
     let slope = shadow_slope(light);
     // Probe a typical lower bough, then refine the intercept for tall trees.
+#ifdef WEB_PERF
+    let contact = 0.68 * local.b * local.b;
+    return vec2<f32>(1.0 - 0.90 * contact, local.b);
+#else
     let probe = textureSampleLevel(map, smp, fract((xz + slope * 6.6) / 1024.0), 0.0);
     let contact = 0.68 * local.b * local.b;
     // The metre-wide bilinear footprint already softens thin foliage.
@@ -34,6 +38,7 @@ fn canopy_shadow(map: texture_2d<f32>, smp: sampler, xz: vec2<f32>,
                       + textureSampleLevel(map, smp, fract(uv - b), 0.0).b);
     let occlusion = max(max(cover, 0.78 * probe.b), contact);
     return vec2<f32>(1.0 - 0.90 * occlusion, local.b);
+#endif
 }
 
 fn grove_fill(shadow: vec2<f32>) -> vec3<f32> {
@@ -61,7 +66,11 @@ fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
     let overcast = smoothstep(0.56, 0.92, weather.z);
     let slope = shadow_slope(light.xyz);
     let reach = min(distance_m, 240.0);
+#ifdef WEB_PERF
+    let step_m = reach / 3.0;
+#else
     let step_m = reach / 6.0;
+#endif
     let jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
     let deck_start = cloud_plane(eye, light.xyz) - weather.xy;
     let deck_ray = cloud_plane(ray, light.xyz);
@@ -69,6 +78,15 @@ fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
     let air = 0.00036 + 0.00045 * overcast;
     var optical = 0.0;
     var lit_depth = 0.0;
+#ifdef WEB_PERF
+    for (var j = 0; j < 3; j++) {
+        let t = (f32(j) + 0.36 + 0.28 * jitter) * step_m;
+        let y = eye.y + ray.y * t;
+        let density = air + valley * exp(-max(y - 3.0, 0.0) * 0.088);
+        optical += density;
+        lit_depth += density * 0.78;
+    }
+#else
     for (var j = 0; j < 6; j++) {
         let t = (f32(j) + 0.36 + 0.28 * jitter) * step_m;
         let y = eye.y + ray.y * t;
@@ -86,6 +104,7 @@ fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
         optical += density;
         lit_depth += density * sunlit;
     }
+#endif
     // Above the local layer, integrate thin mountain air separately so the
     // six samples never jump kilometres apart on the skyline.
     let far_m = max(distance_m - reach, 0.0);

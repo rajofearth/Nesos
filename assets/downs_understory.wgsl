@@ -77,7 +77,11 @@ fn fragment(i:Varyings)->@location(0) vec4<f32>{
     }
 
     let shade=canopy_shadow(shade_tex,samp,i.p.xz,sun_kind.xyz,false);
+#ifdef WEB_PERF
+    let clouds=0.5;
+#else
     let clouds=textureSampleLevel(cloud_tex,samp,fract(cloud_plane(i.p,sun_kind.xyz)-sky.xy),0.).r;
+#endif
     let overcast=smoothstep(.56,.92,sky.z);
     let wet=smoothstep(.72,.96,sky.z);
     let light=shade.x*(1.-.42*day*smoothstep(.84-sky.z,1.12-sky.z,clouds))*(1.-.42*overcast);

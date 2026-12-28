@@ -52,6 +52,7 @@ impl Material for Floor {
         _: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        super::mark_web_perf(desc);
         Ok(())
     }
 }

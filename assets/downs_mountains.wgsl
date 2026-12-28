@@ -278,8 +278,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let overcast = weather_info.z;
 
     // Cloud shadows sweeping across distant highland faces!
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.38 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+#endif
 
     // Blend lighting smoothly across the 700..1650 m join with Mega Terrain for an invisible handoff.
     let near_join = 1.0 - smoothstep(700.0, 1650.0, dist);

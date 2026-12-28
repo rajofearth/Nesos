@@ -499,8 +499,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let trunk_ao = 1.0 - 0.42 * trunk_core;
     let trunk_shadow = 1.0 - 0.58 * trunk_cast;
 
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.42 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+#endif
     let sun_col = mix(vec3<f32>(0.30, 0.40, 0.60), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
     let ndl = max(dot(N, sun_dir), 0.0);
     let shade = canopy_shadow(woods, linear_sampler, p.xz, sun_dir, true);

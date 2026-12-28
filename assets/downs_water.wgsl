@@ -98,8 +98,16 @@ fn eval_sky(dir: vec3<f32>, sun_dir: vec3<f32>, day: f32, dusk: f32, overcast: f
     let u_day = fract((az + 0.68) * 0.159154943 + 0.5949707);
     let u_dusk = fract((az + 0.864) * 0.159154943 + 0.6130371);
     let c_day = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_day, v_half), 0.0).rgb;
+#ifdef WEB_PERF
+    var day_col = c_day;
+    if dusk > 0.02 {
+        let c_dusk = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_dusk, v_half + 0.5), 0.0).rgb;
+        day_col = mix(c_day, c_dusk, dusk);
+    }
+#else
     let c_dusk = textureSampleLevel(sky_radiance, linear_sampler, vec2<f32>(u_dusk, v_half + 0.5), 0.0).rgb;
     var day_col = mix(c_day, c_dusk, dusk);
+#endif
     if overcast > 0.001 {
         let ov = mix(vec3<f32>(0.42, 0.46, 0.51), vec3<f32>(0.50, 0.42, 0.39), dusk * 0.75);
         day_col = mix(day_col, ov, overcast * 0.82);
@@ -315,7 +323,11 @@ fn reflected_land(p: vec2<f32>, ray: vec3<f32>, bend: f32, day: f32, sun: vec3<f
     let lit = clamp(0.45 + 0.65 * sun.y - 0.32 * dot(ray.xz, sun.xz), 0.0, 1.0);
     let ambient = vec3<f32>(0.014, 0.024, 0.041);
     var hit = vec4<f32>(0.0);
+#ifdef WEB_PERF
+    for (var i = 0; i < 2; i++) {
+#else
     for (var i = 0; i < 4; i++) {
+#endif
         let s = steps[i];
         let y = rise * s;
         if y > 62.0 || hit.a > 0.99 { break; }
@@ -334,6 +346,7 @@ fn reflected_land(p: vec2<f32>, ray: vec3<f32>, bend: f32, day: f32, sun: vec3<f
         let col = mix(ambient, mix(mix(grass, canopy, leaves), vec3<f32>(0.39, 0.49, 0.58), haze), day);
         hit += vec4<f32>(col, 1.0) * ((1.0 - hit.a) * max(land, leaves));
     }
+#ifndef WEB_PERF
     if rise < 0.28 && hit.a < 0.99 {
         let near = mountain_height(p + ray.xz * 2650.0) / 2650.0;
         let far = mountain_height(p + ray.xz * 4650.0) / 4650.0;
@@ -342,6 +355,7 @@ fn reflected_land(p: vec2<f32>, ray: vec3<f32>, bend: f32, day: f32, sun: vec3<f
         let rock = mix(vec3<f32>(0.12, 0.16, 0.18), vec3<f32>(0.27, 0.32, 0.39), haze);
         hit += vec4<f32>(mix(ambient, rock * (0.75 + 0.40 * lit), day), 1.0) * ((1.0 - hit.a) * ridge);
     }
+#endif
     return hit;
 }
 
@@ -447,11 +461,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if rip_fade > 0.01 {
         let rip = swell(adv_a * vec2<f32>(2.9, 3.8)) * wa
                 + swell(adv_b * vec2<f32>(2.9, 3.8)) * wb;
+#ifdef WEB_PERF
+        slope += rip.yz * 0.071 * rip_fade;
+        rip_h = rip.x;
+#else
         let chop = swell(turn * (adv_a * 5.8 + vec2<f32>(3.1, -4.7))) * wa
                  + swell(turn * (adv_b * 5.8 + vec2<f32>(3.1, -4.7))) * wb;
         let stat = swell(turn * (p * 1.45 + vec2<f32>(7.7, 2.1)) * 2.4);
         slope += (rip.yz * 0.056 + transpose(turn) * chop.yz * 0.036 + transpose(turn) * stat.yz * 0.024) * rip_fade;
         rip_h = rip.x * 0.50 + chop.x * 0.30 + stat.x * 0.20;
+#endif
     }
 
     let boulder_wake = max(collar, lee);
@@ -470,9 +489,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let a = warped - drift * (pa - 0.5);
         let b = warped - drift * (pb - 0.5) + vec2<f32>(1.9, 3.3);
         let clusters = swell(turn * a * 9.5).x * wa + swell(transpose(turn) * b * 9.5).x * wb;
+#ifdef WEB_PERF
+        let bubbles = clusters;
+#else
         let grain = swell(a * 34.0).x * wa + swell(b * 34.0).x * wb;
         let detail = 1.0 - smoothstep(0.006, 0.033, footprint);
         let bubbles = mix(clusters, grain, 0.48 * detail);
+#endif
         // Tight, delicate broken white-water lace around rocks (zero flat matte-gray apron!)
         let froth = smoothstep(0.50, 0.80, bubbles + 0.16 * (rip_h - 0.5));
         let rim = smoothstep(0.08, 0.92, collar);
@@ -593,8 +616,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun_dir = normalize(water_view.lighting.xyz);
     let day = clamp(water_view.lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, water_view.lighting.y)) * day;
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, p / 520.0 - water_view.sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.36 * day * smoothstep(0.84 - water_view.sky_state.z, 1.12 - water_view.sky_state.z, cd);
+#endif
     let sun_col = mix(vec3<f32>(0.32, 0.44, 0.68), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
     // === BlueprintBin Jerlov Optics: Smooth ~0.33 m waterline transition around wave height W ===
@@ -642,7 +669,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let splash = (rain_ring_crest * 0.095 + rain_crown * 0.29) * (0.28 + day * 0.72);
     let shore = (1.0 - smoothstep(0.0, 0.12, clean_depth)) * smoothstep(0.62, 0.86, rip_h);
     // Keep PDE foam strictly high-frequency cellular flecks (never a smooth milky sheet)
+#ifdef WEB_PERF
+    let pde_cell = 0.9;
+#else
     let pde_cell = swell(p * 22.0 - vec2<f32>(0.3, 0.8) * t).x;
+#endif
     let patch_f = smoothstep(0.45, 0.90, patch_foam) * smoothstep(0.58, 0.86, pde_cell) * 0.14;
     let foam = clamp(max(max(max(shore * 0.16, boulder_foam), patch_f), wade_foam) + splash, 0.0, 0.86);
     let foam_col = mix(vec3<f32>(0.18, 0.25, 0.40), vec3<f32>(0.88, 0.92, 0.91), day) * csh;

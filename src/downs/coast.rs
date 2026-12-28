@@ -54,6 +54,7 @@ impl Material for DownsOceanMat {
         _: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        super::mark_web_perf(desc);
         Ok(())
     }
 }
@@ -94,6 +95,7 @@ impl Material for CoastRockMat {
         if let Some(frag) = &mut desc.fragment {
             frag.shader_defs.push("COAST_ROCK".into());
         }
+        super::mark_web_perf(desc);
         Ok(())
     }
 }

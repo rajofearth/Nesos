@@ -64,6 +64,10 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
 // Broad grazed hollows, finer tussocks and a few narrow worn pockets.
 // Both layers shorten here, but the low shoots keep the ground covered.
 fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
+#ifdef WEB_PERF
+    let g = hash21(p * 0.07);
+    return vec2<f32>(0.0, mix(0.78, 1.36, g));
+#else
     // Reuse the seamless four-octave noise tile in stationary world space.
     // Rotating the second octave keeps its lobes off the broad field's axes.
     let broad = textureSampleLevel(clouds_tex, linear_sampler, p / 57.0, 0.0).r;
@@ -72,11 +76,17 @@ fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
     let wear = smoothstep(0.64, 0.78, broad * 0.32 + detail * 0.68);
     let growth = broad * 0.58 + detail * 0.42;
     return vec2<f32>(wear, mix(0.68, 1.52, smoothstep(0.29, 0.68, growth)));
+#endif
 }
 
 fn local_wind_gust(p: vec2<f32>, time: f32, wind_vec: vec2<f32>, gust: f32) -> vec2<f32> {
     let wlen = length(wind_vec);
     let wdir = select(vec2<f32>(0.78, -0.62), wind_vec / max(wlen, 1e-4), wlen > 1e-4);
+#ifdef WEB_PERF
+    let along_only = dot(p, wdir);
+    let swell = sin(along_only * 0.28 - time * 1.05) * 0.5 + 0.5;
+    return wind_vec * ((0.52 + 0.64 * swell * swell) * (0.86 + 0.44 * gust));
+#else
     let wperp = vec2<f32>(-wdir.y, wdir.x);
     let along = dot(p, wdir);
     let across = dot(p, wperp);
@@ -87,6 +97,7 @@ fn local_wind_gust(p: vec2<f32>, time: f32, wind_vec: vec2<f32>, gust: f32) -> v
     let gust_scale = (0.46 + 0.56 * wave1 * wave1 + 0.22 * wave2) * (0.86 + 0.44 * gust);
     let cross_swirl = wperp * (eddy * (0.08 + 0.18 * wlen + 0.10 * gust));
     return wind_vec * gust_scale + cross_swirl;
+#endif
 }
 
 /// Dried-grass straw tint preserving luminance (ported from GEMI/bevy-grass `common.wesl`).
@@ -97,10 +108,19 @@ fn straw_of(color: vec3<f32>) -> vec3<f32> {
 /// Unit tangent for a horizontal bend-angle vector `ang_xz` (radians), soft-clamped by `max_theta`
 /// with C^infinity sinc behavior through zero (zero snaps when wind opposes natural droop).
 fn arc_tangent(ang_xz: vec2<f32>, max_theta: f32) -> vec3<f32> {
+#ifdef WEB_PERF
+    let raw = length(ang_xz);
+    var limited = ang_xz;
+    if raw > max_theta {
+        limited *= max_theta / max(raw, 1e-4);
+    }
+    return normalize(vec3<f32>(limited.x, 1.0, limited.y));
+#else
     let raw = length(ang_xz);
     let theta = max_theta * tanh(min(raw / max_theta, 6.0));
     let scale = select(1.0 - (raw * raw) * 0.16666667, sin(theta) / raw, raw > 1e-4);
     return vec3<f32>(ang_xz.x * scale, cos(theta), ang_xz.y * scale);
+#endif
 }
 
 /// Ghost of Tsushima inextensible Cubic Bezier blade curve:
@@ -189,11 +209,17 @@ fn vertex(v: Vertex) -> VertexOutput {
         return cull_vert();
     }
 
+#ifdef WEB_PERF
+    let clump_hash = hash21(tuft_xz * 0.31 + vec2<f32>(4.7, 9.2));
+    let clump_pull = vec2<f32>(0.0);
+    let clump_core = 0.72;
+#else
     // Dual-scale seamless Voronoi clump LUT: fine botanical tuft crowns (~1.8 m) + broad meadow patches (~24 m).
     let clump = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 14.0, 0.0);
     let clump_hash = clump.r;
     let clump_pull = (clump.gb * 2.0 - 1.0);
     let clump_core = clump.a;
+#endif
     // Organic tufted clustering (EnglandRPG / bevy-grass ELEPHANT_GRASS style) without artificial bare trenches!
     let pull_amt = select(0.22, 0.14, is_close);
     tuft_xz += clump_pull * (pull_amt * clump_core);
@@ -214,10 +240,12 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     // Sample macro ecological drift LUT ONLY for oat/sorrel plumes (skips ~85% of tall fescue vertex fetches!).
     var drift_species = 0.5;
+#ifndef WEB_PERF
     if mode >= 2.5 && mode < 3.5 {
         let drift_lut = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 38.0 + vec2<f32>(0.27, 0.61), 0.0);
         drift_species = drift_lut.r;
     }
+#endif
 
     let patches = meadow_patches(tuft_xz);
     let bare_soil = patches.x;
@@ -268,7 +296,11 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     // Shorter fescue and oats leave room for ferns beneath the canopy.
     if mode < 1.5 || (mode > 2.5 && mode < 3.5) {
+#ifdef WEB_PERF
+        let tree_cover = 0.0;
+#else
         let tree_cover = textureSampleLevel(woods, linear_sampler, fract(tuft_xz / 1024.), 0.).b;
+#endif
         scale_fade *= 1.0 - 0.65 * tree_cover;
     }
 
@@ -307,6 +339,7 @@ fn vertex(v: Vertex) -> VertexOutput {
             let falloff = 1.0 - smoothstep(0.06, 1.16, p_d);
             wake += push_dir * (falloff * falloff * 1.45);
         }
+#ifndef WEB_PERF
         for (var ti: i32 = 0; ti < 4; ti = ti + 1) {
             let m = grass.trail[ti];
             if m.z > 0.01 {
@@ -319,6 +352,7 @@ fn vertex(v: Vertex) -> VertexOutput {
                 }
             }
         }
+#endif
         let w_mag = length(wake);
         if w_mag > 1e-4 {
             wake *= (1.65 * tanh(min(w_mag / 1.65, 5.0))) / w_mag;
@@ -482,7 +516,11 @@ fn vertex(v: Vertex) -> VertexOutput {
         col = mix(col, turf_match, 0.28 * (1.0 - smoothstep(0.0, 0.32, t)));
 
         // Inter-blade crown cavity AO + directional neighbor-tuft self-shadowing
+#ifdef WEB_PERF
+        let sun_clump = 0.35;
+#else
         let sun_clump = textureSampleLevel(clump_tex, linear_sampler, (root_xz + sun_xz * sun_reach) / 14.0, 0.0).a;
+#endif
         let self_lee = 0.5 - 0.5 * dot(blade_dir, sun_xz);
         let lower_mask = 1.0 - smoothstep(0.26, 0.88, t);
         tuft_shadow = clamp(
@@ -520,7 +558,11 @@ fn vertex(v: Vertex) -> VertexOutput {
         world_pos = vec3<f32>(tuft_xz.x + rx + arc[0].x + flutter.x, ground_y - 0.025 + arc[0].y + local_dy, tuft_xz.y + rz + arc[0].z + flutter.y);
         world_n = normalize(mix(hill_n, vec3<f32>(arc[1].x * 0.45 + blade_dir.x * 0.25, max(arc[1].y, 0.35), arc[1].z * 0.45 + blade_dir.y * 0.25), 0.52));
 
+#ifdef WEB_PERF
+        let sun_clump = 0.35;
+#else
         let sun_clump = textureSampleLevel(clump_tex, linear_sampler, (tuft_xz + sun_xz * sun_reach) / 14.0, 0.0).a;
+#endif
         tuft_shadow = clamp(1.0 - 0.34 * sun_clump * (1.0 - smoothstep(0.24, 0.78, t)), 0.42, 1.0);
 
         if part_id > 1.5 {
@@ -722,8 +764,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let day = clamp(grass.lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, grass.lighting.y)) * day;
 
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - grass.sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.42 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
+#endif
 
     // Solid 3D cylindrical geometry (velvet cattail spike & stem) preserves true outward 3D radial normals
     // instead of flattening toward +Y or flipping shadow-side normals toward the sun.

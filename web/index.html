@@ -60,6 +60,35 @@ window.addEventListener('unhandledrejection', event => {
 window.addEventListener('error', event => {
   if (!event.message.includes('Using exceptions for control flow')) fail(crash)
 })
+// Bevy can request several parts of the same GLB concurrently. Finish reading
+// the response before handing it to Bevy so a dropped body can be retried.
+const download = window.fetch.bind(window)
+const pending = new Map()
+const assetRoot = new URL('./assets/', location.href).href
+async function loadAsset(url) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await download(url, {cache: attempt ? 'no-store' : 'default'})
+      if (!response.ok) throw Error('HTTP ' + response.status)
+      return await response.blob()
+    } catch (error) {
+      if (attempt === 2) {
+        fail('An island asset could not load. Check your connection and retry.')
+        throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+    }
+  }
+}
+window.fetch = async (input, options) => {
+  if (typeof input !== 'string' || options) return download(input, options)
+  const url = new URL(input, location.href).href
+  if (!url.startsWith(assetRoot)) return download(input)
+  if (!pending.has(url)) {
+    pending.set(url, loadAsset(url).finally(() => pending.delete(url)))
+  }
+  return new Response(await pending.get(url))
+}
 async function prepare() {
   if (!isSecureContext || location.protocol === 'file:') {
     return fail('Open the HTTPS play link or run a local server on localhost.')

@@ -23,6 +23,14 @@ struct Out {
     @location(5) local_p: vec3<f32>,
 }
 
+#ifdef WEB_PERF
+const CLOSE_NEAR: f32 = 10.0;
+const CLOSE_FAR: f32 = 16.0;
+#else
+const CLOSE_NEAR: f32 = 26.0;
+const CLOSE_FAR: f32 = 34.0;
+#endif
+
 // Four azimuths per row pair (3 oaks + Silver Birch + Alder + Woodland Maple + Highland Spruce = 14 rows).
 // Views on the reverse side share mirrored captures.
 fn tile(sector: f32, kind: f32, uv: vec2<f32>) -> vec2<f32> {
@@ -160,7 +168,7 @@ fn vertex(v: Vertex) -> Out {
     p += vec3(lean.x, -dot(lean, lean) * .04, lean.y);
     if close {
         let arm = p.xz - root.xz;
-        let reach = saturate(length(local.xz) * .53) * crown * (1. - smoothstep(26., 34., dist));
+        let reach = saturate(length(local.xz) * .53) * crown * (1. - smoothstep(CLOSE_NEAR, CLOSE_FAR, dist));
         let branch = sin(dot(arm, vec2(1.05, .65)) + local.y * 1.45 - time * 1.25 + seed * 6.28);
         let flex = reach * strength * (.46 + .44 * pressure) * sway_mul;
         let twist = vec2(-arm.y, arm.x) * (.011 * branch * flex);
@@ -180,7 +188,7 @@ fn vertex(v: Vertex) -> Out {
     o.p = p;
     o.clip = position_world_to_clip(p);
     // Extended 3D close-tree radius (26-34 m crossfade) and 435 m billboard cutoff.
-    if (!close && (dist < 26. || dist > 435.)) || (close && dist > 34.) { o.clip = vec4(0., 0., -1., 1.); }
+    if (!close && (dist < CLOSE_NEAR || dist > 435.)) || (close && dist > CLOSE_FAR) { o.clip = vec4(0., 0., -1., 1.); }
     return o;
 }
 
@@ -190,7 +198,7 @@ fn fragment(i: Out) -> @location(0) vec4<f32> {
     let close = i.data.w < 0.;
     let px = fract(52.982 * fract(dot(i.clip.xy, vec2(.06711056, .00583715))));
     // Coordinated 26-34 m close-3D-to-billboard crossfade.
-    if (smoothstep(26., 34., dist) > px) == close { discard; }
+    if (smoothstep(CLOSE_NEAR, CLOSE_FAR, dist) > px) == close { discard; }
 
     let far_fade = smoothstep(355., 435., dist);
     var tone = i.data.x;
@@ -206,9 +214,14 @@ fn fragment(i: Out) -> @location(0) vec4<f32> {
     let is_pine = kind > 5.5;
 
     if !close {
+#ifdef WEB_PERF
+        let side_uv = select(i.uv, i.next_view.xy, i.next_view.z > 0.5);
+        let tex = textureSampleLevel(atlas, samp, side_uv, 0.);
+#else
         let a = textureSampleLevel(atlas, samp, i.uv, 0.);
         let b = textureSampleLevel(atlas, samp, i.next_view.xy, 0.);
         let tex = mix(a, b, i.next_view.z);
+#endif
         // BUG-02: dissolve far trees softly into aerial haze instead of noisy dot static.
         // Erode wispy outer alpha edges first while keeping final dither strictly inside the misted tail.
 #ifdef MULTISAMPLED
@@ -303,7 +316,11 @@ fn fragment(i: Out) -> @location(0) vec4<f32> {
     let overcast = smoothstep(.56, .92, sky.z);
     let wet = smoothstep(.72, .96, sky.z);
     let sun_dir = normalize(sun.xyz);
+#ifdef WEB_PERF
+    let cd = 0.5;
+#else
     let cd = textureSampleLevel(clouds, samp, fract(cloud_plane(i.p, sun_dir) - sky.xy), 0.).r;
+#endif
 
     // 3. Volumetric 3D spherical crown depth, deep shaded interior pockets, and vibrant sunlit outer clusters.
     var crown_vec: vec3<f32>;
@@ -323,7 +340,11 @@ fn fragment(i: Out) -> @location(0) vec4<f32> {
 
     // Per-cluster / per-branch organic hue & luminance variation (kills flat green blobs!).
     let cl_coord = select(i.p * 0.42, i.local_p * 1.85 + vec3(hue * 17.3, 0.0, hue * 9.1), close);
+#ifdef WEB_PERF
+    let cl_n = select(0.55, vnoise3(cl_coord), close);
+#else
     let cl_n = vnoise3(cl_coord);
+#endif
     let outer_fresh = saturate(crown_shell * 0.62 + crown_top * 0.22 + (cl_n - 0.35) * 0.55);
 
     // High-contrast Austin West-inspired foliage palettes: deep dark-emerald shaded core -> fresh sunlit emerald-lime outer lobes.
@@ -483,7 +504,11 @@ fn fragment(i: Out) -> @location(0) vec4<f32> {
 
     // Organic creeping ground moss on lower trunks, upward-facing root flares (N.y > 0.15), and shaded sides.
     var moss_mask = 0.0;
+#ifdef WEB_PERF
+    if close && leaf < 0.5 && i.local_p.y < 2.6 {
+#else
     if leaf < 0.5 && i.local_p.y < 2.6 {
+#endif
         let m_n1 = vnoise3(i.p * 1.45);
         let m_n2 = vnoise3(i.p * 4.4 + vec3(7.1, -3.4, 5.2));
         let m_noise = m_n1 * 0.62 + m_n2 * 0.38;

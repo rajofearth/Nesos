@@ -757,6 +757,7 @@ impl SpecializedMeshPipeline for DownsGrassPipeline {
         // inherits the sample count from the view key, including for flora.
         debug_assert_eq!(desc.multisample.count, key.mesh_key.msaa_samples());
         desc.primitive.cull_mode = None;
+        super::mark_web_perf(&mut desc);
         Ok(desc)
     }
 }

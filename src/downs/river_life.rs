@@ -80,6 +80,7 @@ impl MaterialExtension for CurrentMap {
         if let Some(frag) = &mut desc.fragment {
             frag.shader_defs.push("RIVER_SURFACE".into());
         }
+        super::mark_web_perf(desc);
         Ok(())
     }
 }
@@ -213,6 +214,7 @@ impl Material for RiverLifeMat {
         _: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        super::mark_web_perf(desc);
         Ok(())
     }
 }

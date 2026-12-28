@@ -75,6 +75,10 @@ fn straw_of(color: vec3<f32>) -> vec3<f32> {
 // Broad grazed hollows, finer tussocks and a few narrow worn pockets.
 // Both layers shorten here, but the low shoots keep the ground covered.
 fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
+#ifdef WEB_PERF
+    let g = hash21(p * 0.07);
+    return vec2<f32>(0.0, mix(0.78, 1.36, g));
+#else
     // Reuse the seamless four-octave noise tile in stationary world space.
     // Rotating the second octave keeps its lobes off the broad field's axes.
     let broad = textureSampleLevel(clouds_tex, linear_sampler, p / 57.0, 0.0).r;
@@ -83,6 +87,7 @@ fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
     let wear = smoothstep(0.64, 0.78, broad * 0.32 + detail * 0.68);
     let growth = broad * 0.58 + detail * 0.42;
     return vec2<f32>(wear, mix(0.68, 1.52, smoothstep(0.29, 0.68, growth)));
+#endif
 }
 
 fn cull_vert() -> VertexOutput {
@@ -113,6 +118,7 @@ fn compute_wake(tuft_xz: vec2<f32>, dist: f32) -> vec2<f32> {
             let falloff = 1.0 - smoothstep(0.06, 1.16, p_d);
             wake += push_dir * (falloff * falloff * 1.45);
         }
+#ifndef WEB_PERF
         for (var ti: i32 = 0; ti < 4; ti = ti + 1) {
             let m = grass.trail[ti];
             if m.z > 0.01 {
@@ -125,6 +131,7 @@ fn compute_wake(tuft_xz: vec2<f32>, dist: f32) -> vec2<f32> {
                 }
             }
         }
+#endif
         let w_mag = length(wake);
         if w_mag > 1e-4 {
             wake *= (1.65 * tanh(min(w_mag / 1.65, 5.0))) / w_mag;
@@ -176,7 +183,11 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
         return cull_vert();
     }
 
+#ifdef WEB_PERF
+    let tree_cover = 0.0;
+#else
     let tree_cover = textureSampleLevel(woods, linear_sampler, fract(tuft_xz / 1024.0), 0.0).b;
+#endif
     let scale_fade = (1.0 - 0.30 * tree_cover) * (1.0 - dry_bare * 0.18);
     let wake = compute_wake(tuft_xz, dist);
 
@@ -261,7 +272,11 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     // Cast dappled shadow from taller neighboring fescue tufts onto the low ground carpet
     let sun_xz = normalize(grass.lighting.xz + vec2<f32>(1e-4, 0.0));
     let sun_reach = clamp(0.36 / max(grass.lighting.y, 0.25), 0.24, 1.05);
+#ifdef WEB_PERF
+    let sun_clump = 0.35;
+#else
     let sun_clump = textureSampleLevel(clump_tex, linear_sampler, (root_xz + sun_xz * sun_reach) / 14.0, 0.0).a;
+#endif
     let tuft_shadow = clamp(1.0 - (0.44 * sun_clump + select(0.08, 0.16, is_sprawl)) * (1.0 - 0.35 * t), 0.34, 1.0);
 
     var out: VertexOutput;
@@ -302,10 +317,12 @@ fn vs_flora(v: Vertex) -> VertexOutput {
             return cull_vert();
         }
         colony_core = smoothstep(0.34, 0.72, col_density);
+#ifndef WEB_PERF
         // Pull flowers inward toward local Voronoi bouquet centers to break up grid spacing
         let clump = textureSampleLevel(clump_tex, linear_sampler, tuft_xz / 10.5, 0.0);
         let pull = (clump.gb * 2.0 - 1.0) * (grass.ring.y * 0.72 * clump.a);
         tuft_xz += pull;
+#endif
     }
 
     let rel = tuft_xz - cam_xz;
@@ -342,7 +359,11 @@ fn vs_flora(v: Vertex) -> VertexOutput {
     let out_prob = 1.0 - smoothstep(max_r - fade_span, max_r, dist);
     var scale_fade = mix(0.78, 1.0, out_prob) * (1.0 - upland_t * 0.24);
     if mode > 3.0 && mode < 7.5 {
+#ifdef WEB_PERF
+        let tree_cover = 0.0;
+#else
         let tree_cover = textureSampleLevel(woods, linear_sampler, fract(tuft_xz / 1024.0), 0.0).b;
+#endif
         scale_fade *= 1.0 - 0.65 * tree_cover;
     }
     if scale_fade < 0.05 {
@@ -357,7 +378,11 @@ fn vs_flora(v: Vertex) -> VertexOutput {
     let wake = compute_wake(tuft_xz, dist);
     let sun_xz = normalize(grass.lighting.xz + vec2<f32>(1e-4, 0.0));
     let sun_reach = clamp(0.36 / max(grass.lighting.y, 0.25), 0.24, 1.05);
+#ifdef WEB_PERF
+    let sun_clump = 0.35;
+#else
     let sun_clump = textureSampleLevel(clump_tex, linear_sampler, (tuft_xz + sun_xz * sun_reach) / 14.0, 0.0).a;
+#endif
 
     // Fast analytical ecological species patch (0 texture fetches, uniform [0..1] spread across ~6 m patches!)
     let drift_species = smoothstep(0.22, 0.78, vnoise(tuft_xz * 0.14 + vec2<f32>(11.4, -7.8)));
@@ -650,8 +675,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let day = clamp(grass.lighting.w, 0.0, 1.0);
     let dusk = (1.0 - smoothstep(0.08, 0.36, grass.lighting.y)) * day;
 
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - grass.sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.42 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
+#endif
 
     let raw_sun = dot(N, sun_dir);
     let backlit = raw_sun < 0.0;

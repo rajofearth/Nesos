@@ -471,12 +471,31 @@ pub struct DownsTerrainMat {
     #[uniform(13)]
     pub weather_info: Vec4,
 }
+/// Enables cheaper browser shader paths without changing native rendering.
+pub fn mark_web_perf(desc: &mut bevy::render::render_resource::RenderPipelineDescriptor) {
+    if cfg!(target_arch = "wasm32") {
+        desc.vertex.shader_defs.push("WEB_PERF".into());
+        if let Some(frag) = desc.fragment.as_mut() {
+            frag.shader_defs.push("WEB_PERF".into());
+        }
+    }
+}
+
 impl Material for DownsTerrainMat {
     fn vertex_shader() -> ShaderRef {
         "downs_terrain.wgsl".into()
     }
     fn fragment_shader() -> ShaderRef {
         "downs_terrain.wgsl".into()
+    }
+    fn specialize(
+        _: &bevy::pbr::MaterialPipeline,
+        desc: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        mark_web_perf(desc);
+        Ok(())
     }
 }
 
@@ -508,6 +527,7 @@ impl Material for DownsMountainsMat {
         _: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        mark_web_perf(desc);
         Ok(())
     }
 }
@@ -546,6 +566,15 @@ impl Material for DownsWaterMat {
     fn fragment_shader() -> ShaderRef {
         "downs_water.wgsl".into()
     }
+    fn specialize(
+        _: &bevy::pbr::MaterialPipeline,
+        desc: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        mark_web_perf(desc);
+        Ok(())
+    }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -575,6 +604,7 @@ impl Material for DownsSkyMat {
         _: bevy::pbr::MaterialPipelineKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        mark_web_perf(desc);
         Ok(())
     }
 }

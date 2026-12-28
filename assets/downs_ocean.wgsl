@@ -187,8 +187,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let wet_amt = clamp(max(tide_wet, rain_wet * 0.78), 0.0, 1.0);
     albedo *= mix(1.0, 0.38, tide_wet) * mix(1.0, 0.68, rain_wet * (1.0 - tide_wet * 0.7));
 
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.40 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+#endif
     let sun_col = mix(vec3<f32>(0.30, 0.40, 0.60), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
     let ndl = max(dot(N, sun_dir), 0.0);
     let night_amb = vec3<f32>(0.058, 0.084, 0.140) * (0.65 + 0.35 * max(N.y, 0.0));
@@ -441,8 +445,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let N = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
 
+#ifdef WEB_PERF
+    let csh = 1.0;
+#else
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(world_p, sun_dir) - sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+#endif
     let sun_col = mix(
         vec3<f32>(0.30, 0.42, 0.66),
         mix(vec3<f32>(1.72, 1.54, 1.28), vec3<f32>(2.25, 0.98, 0.42), dusk),

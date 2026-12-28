@@ -1,7 +1,11 @@
 //! Seven woodland trees (three Poly Haven CC0 oaks + Silver Birch + Streamside Alder + Woodland Maple + Highland Spruce/Fir).
 //! Near 3D meshes and far 4-azimuth billboards share root collar, bark tone, and crown volume.
 use super::*;
+use bevy::mesh::Indices;
 
+#[cfg(target_arch = "wasm32")]
+const CLOSE_TREE_RADIUS: f32 = 17.0; // 1 m reserve beyond the 10-16 m shader crossfade
+#[cfg(not(target_arch = "wasm32"))]
 const CLOSE_TREE_RADIUS: f32 = 35.0; // 1 m reserve beyond the 26-34 m shader crossfade
 const STAND_RADIUS: f32 = 476.0; // covers full 435 m billboard visibility even at max 39.6 m origin offset
 const SHADE_FADE_START: f32 = 350.0;
@@ -47,6 +51,7 @@ impl Material for Canopy {
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
         desc.multisample.alpha_to_coverage_enabled = desc.multisample.count > 1;
+        super::mark_web_perf(desc);
         Ok(())
     }
 }
@@ -329,18 +334,21 @@ fn branch_mesh((kind, bytes): (usize, &[u8])) -> Mesh {
 }
 
 fn distant(trees: &[Tree]) -> Mesh {
-    let mut pos = Vec::with_capacity(trees.len() * 6);
-    let mut colors = Vec::with_capacity(trees.len() * 6);
-    let mut uv = Vec::with_capacity(trees.len() * 6);
-    for t in trees {
+    let mut pos = Vec::with_capacity(trees.len() * 4);
+    let mut colors = Vec::with_capacity(trees.len() * 4);
+    let mut uv = Vec::with_capacity(trees.len() * 4);
+    let mut idx = Vec::with_capacity(trees.len() * 6);
+    for (i, t) in trees.iter().enumerate() {
         // Positions carry roots. Billboard expansion happens after CPU frustum culling.
-        for [u, v] in [[0., 0.], [1., 0.], [1., 1.], [0., 0.], [1., 1.], [0., 1.]] {
+        let base = (i * 4) as u32;
+        for [u, v] in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
             pos.push(t.base.to_array());
             colors.push([t.size, t.angle, t.breadth, -(t.kind as f32)]);
             uv.push([u, v]);
         }
+        idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    mesh(pos, colors, uv)
+    mesh(pos, colors, uv).with_inserted_indices(Indices::U32(idx))
 }
 
 #[derive(Resource)]
