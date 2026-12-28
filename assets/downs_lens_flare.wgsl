@@ -74,12 +74,15 @@ fn fragment(in: LensFlareOut) -> @location(0) vec4<f32> {
     let dusk = clamp(u.tint_dusk.w, 0.0, 1.0);
     let t = u.motion.x;
     let core_vis = clamp(u.motion.y, 0.0, 1.0);
+    let silhouette_vis = clamp(u.motion.w, 0.0, 1.0);
 
     // Aspect-corrected offset from projected sun position.
     let d = vec2<f32>((uv.x - sun_uv.x) * aspect, uv.y - sun_uv.y);
     let r = length(d);
 
     // 1. Soft warm solar corona glow + delicate optical veiling glare.
+    //    When the sun grazes the 3P traveler's silhouette, the warm halo peeks gently around
+    //    the rim while sharp diffraction spikes stay tucked until the solar disc clears.
     let core_glow = exp(-r * 24.0) * 0.44 * core_vis;
     let inner_halo = exp(-r * 6.8) * (0.14 + 0.09 * dusk);
     let wide_veil = exp(-r * 2.15) * (0.032 + 0.052 * dusk);
@@ -87,14 +90,15 @@ fn fragment(in: LensFlareOut) -> @location(0) vec4<f32> {
     var flare = sun_tint * core_glow + warm_veil_tint * (inner_halo + wide_veil);
 
     // 2. Delicate 6-blade aperture diffraction sunburst spikes right around the solar disc.
-    if r < 0.68 {
+    let spike_gate = smoothstep(0.08, 0.72, silhouette_vis);
+    if r < 0.68 && spike_gate > 0.002 {
         let ang = atan2(d.y, d.x);
         let shimmer = 0.015 * sin(t * 0.45);
         let s6 = pow(abs(cos((ang + 0.24 + shimmer) * 3.0)), 28.0);
         let s12 = pow(abs(cos((ang + 0.24 - shimmer * 0.5) * 6.0)), 44.0) * 0.38;
         let radial = exp(-r * 9.2) * (1.0 - exp(-r * 48.0));
         let spike_tint = mix(sun_tint, vec3<f32>(1.0, 0.84, 0.66), clamp(r * 2.8, 0.0, 1.0));
-        flare += spike_tint * (s6 + s12) * radial * (0.11 + 0.16 * dusk) * (0.35 + 0.65 * core_vis);
+        flare += spike_tint * (s6 + s12) * radial * (0.11 + 0.16 * dusk) * (0.35 + 0.65 * core_vis) * spike_gate;
     }
 
     // 3. Subtle horizontal anamorphic lens streak (restrained at midday, warm cinematic sweep at sunset).
@@ -103,7 +107,7 @@ fn fragment(in: LensFlareOut) -> @location(0) vec4<f32> {
     let anam_wing = smoothstep(0.06, 0.55, abs(d.x));
     let anam_tint = mix(sun_tint, vec3<f32>(0.96, 0.72, 0.46), 0.25 + 0.40 * dusk)
         * mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.94, 1.06), anam_wing * (1.0 - 0.55 * dusk));
-    let anam_amp = mix(0.028, 0.165, dusk) * (0.30 + 0.70 * core_vis);
+    let anam_amp = mix(0.028, 0.165, dusk) * (0.30 + 0.70 * core_vis) * spike_gate;
     flare += anam_tint * (anam_y * anam_x * anam_amp);
 
     // 4. Three understated chromatic optical ghost halos along the sun-to-screen-center axis.
@@ -112,7 +116,7 @@ fn fragment(in: LensFlareOut) -> @location(0) vec4<f32> {
     // Softly attenuate ghosts if the sun is dead-center (avoid stacking) or near viewport border.
     let axis_vis = smoothstep(0.04, 0.18, axis_len);
     let edge_vignette = 1.0 - smoothstep(0.52, 0.88, length(uv - vec2<f32>(0.5, 0.5)));
-    let ghost_scale = axis_vis * edge_vignette;
+    let ghost_scale = axis_vis * edge_vignette * smoothstep(0.06, 0.55, silhouette_vis);
 
     if ghost_scale > 0.005 {
         // Ghost 1: warm gold optical element near the solar side of center.

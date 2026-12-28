@@ -119,7 +119,70 @@ fn mountain_relief(world_xz: vec2<f32>) -> f32 {
 }
 
 // Unified world-locked heightfield shared seamlessly by Mega Terrain, Highland Mountains, and Water reflections.
+// Exact WGSL mirror of `coastal_shore_z` in `src/downs/mod.rs`.
+fn coastal_shore_z(x: f32) -> f32 {
+    let bay_dx = (x - 15.0) / 145.0;
+    let cove_arc = 358.0 + 36.0 * smoothstep(0.0, 1.35, bay_dx * bay_dx);
+    let wobble = 9.0 * sin(x * 0.017 + 0.6) + 4.5 * sin(x * 0.041 - 1.3);
+    return cove_arc + wobble;
+}
+
+// Exact WGSL mirror of `apply_coastal_shelf` in `src/downs/mod.rs`.
+// Strictly identity for z <= 290.0 so inland terrain (z <= 280 m) is 100.0% untouched.
+fn apply_coastal_shelf(p: vec2<f32>, base_h: f32) -> f32 {
+    if p.y <= 290.0 {
+        return base_h;
+    }
+    let shore_z = coastal_shore_z(p.x);
+    let dz = p.y - shore_z;
+
+    let blend_in = smoothstep(290.0, shore_z - 34.0, p.y);
+
+    let back_d = max(-dz, 0.0);
+    let sea_d = max(dz, 0.0);
+    let beach_up = back_d * 0.052 + 0.00045 * back_d * back_d;
+    let near_bed = max(-sea_d * 0.048 - 0.00018 * sea_d * sea_d, -12.0);
+    let seabed = mix(near_bed, -12.0, smoothstep(75.0, 280.0, sea_d));
+    var coast_y = select(seabed, beach_up, dz < 0.0);
+
+    let bar_n = snoise(p * 0.028 + vec2<f32>(6.3, -4.1));
+    let bar_mask = smoothstep(-32.0, -4.0, dz) * (1.0 - smoothstep(45.0, 140.0, dz));
+    coast_y += bar_n * 0.22 * bar_mask;
+
+    let rx = downs_river_center(p.y);
+    let mouth_t = smoothstep(292.0, shore_z - 6.0, p.y);
+    let estuary_w = downs_river_half_width(p.y) + 46.0 * mouth_t * mouth_t;
+    let mouth_dx = abs(p.x - rx);
+    let mouth_channel = (1.0 - smoothstep(estuary_w * 0.45, estuary_w * 1.15, mouth_dx))
+        * (1.0 - smoothstep(-2.0, 26.0, dz));
+    let mouth_bed = mix(
+        -1.65 - 0.45 * (1.0 - smoothstep(0.0, estuary_w * 0.5, mouth_dx)),
+        -0.45,
+        smoothstep(-18.0, 6.0, dz),
+    );
+    coast_y = mix(coast_y, min(coast_y, mouth_bed), mouth_channel * 0.85);
+
+    let west_rock = smoothstep(-32.0, -82.0, p.x) * (1.0 - smoothstep(-165.0, -230.0, p.x));
+    let shelf_band = smoothstep(-24.0, -6.0, dz) * (1.0 - smoothstep(10.0, 28.0, dz));
+    if west_rock > 0.001 && shelf_band > 0.001 {
+        let pool_n = snoise(p * 0.13 + vec2<f32>(11.4, -7.8));
+        let pool_dip = smoothstep(0.18, 0.72, pool_n);
+        let rock_shelf = (0.38 - 0.56 * pool_dip) + 0.18 * snoise(p * 0.055 + vec2<f32>(-3.2, 5.1));
+        coast_y = mix(coast_y, rock_shelf, west_rock * shelf_band * 0.72);
+    }
+    let west_bluff = west_rock * smoothstep(-8.0, -48.0, dz);
+    coast_y += west_bluff * 4.2;
+
+    return mix(base_h, coast_y, blend_in);
+}
+
 fn mountain_height(world_xz: vec2<f32>) -> f32 {
+    if world_xz.y > 700.0 { return -12.0; }
+    if world_xz.y > 380.0 { return apply_coastal_shelf(world_xz, 0.0); }
+    return apply_coastal_shelf(world_xz, inland_height(world_xz));
+}
+
+fn inland_height(world_xz: vec2<f32>) -> f32 {
     let dist = length(world_xz);
     let relief = mountain_relief(world_xz);
     if dist >= 1500.0 {

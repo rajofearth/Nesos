@@ -98,7 +98,7 @@ fn rock_flow(offset: Vec2, radius: f32, flow: Vec2) -> Vec4 {
     let r = radius.max(0.1);
     let strength = (r * r / d2).min(1.0) * (1.0 - smoothstep(2.0 * r, 4.0 * r, d));
     let delta = (flow - 2.0 * flow.dot(n) * n) * strength;
-    let rim = (1.0 - smoothstep(0.0, 0.36 + r * 0.13, (d - r).abs()))
+    let rim = (1.0 - smoothstep(0.0, 0.22 + r * 0.07, (d - r).abs()))
         * (1.0 - smoothstep(-0.45, 0.84, along / r));
     let lee = smoothstep(0.15, 1.2, along / r)
         * (1.0 - smoothstep(1.4 * r, 4.0 * r + 1.0, along))
@@ -222,7 +222,6 @@ struct RippleCell {
     height: f32,
     velocity: f32,
     depth: f32,
-    obstacle: f32,
 }
 
 /// 32x32 moving shallow-water wave patch (adapted from `src/ripples.rs` for `downs::terrain_height`).
@@ -272,23 +271,16 @@ impl RipplePatch {
                         let river_d = (-h).max(0.0);
                         let pud_d = puddle_depth(wp, h).max(0.0);
                         let mut depth = river_d.max(pud_d).clamp(0.0, 0.9);
-                        let mut obs = 0.0f32;
                         for &(bp, rad) in obstacles {
-                            let d = wp.distance(bp);
-                            if d < rad * 0.72 {
+                            if wp.distance(bp) < rad * 0.72 {
                                 depth = 0.0;
-                                obs = 1.0;
                                 break;
-                            } else if d < rad * 1.38 {
-                                let w = 1.0 - (d - rad * 0.72) / (rad * 0.66).max(0.05);
-                                obs = obs.max(w);
                             }
                         }
                         RippleCell {
                             height: 0.0,
                             velocity: 0.0,
                             depth,
-                            obstacle: obs,
                         }
                     });
             }
@@ -433,7 +425,9 @@ impl RipplePatch {
                     (0.0, 0.0)
                 };
                 let c = self.cells[y][x];
-                let foam = (c.height.abs() * 6.8 + c.obstacle * 0.55).clamp(0.0, 1.0);
+                // Only sharp wave crests contribute sparse breaking froth; never emit a smooth
+                // boulder apron or 4 m milky foam sheet from low-res PDE cells.
+                let foam = ((c.height.abs() - 0.06).max(0.0) * 1.8).clamp(0.0, 0.45);
                 let idx = (y * RIPPLE_N + x) * 8;
                 let vals = [
                     f32_to_f16_bits(sx),
@@ -572,26 +566,26 @@ pub fn emit_wading_wake(
     if moved {
         *last_wade_pos = Some(wader_xz);
         let dir = eff_vel.normalize_or_zero();
-        let boost = (1.0 + speed * 0.32).min(3.2) * depth_scale;
-        // Central body displacement / bow wave
-        let bow_pos = wader_xz + dir * 0.24;
-        impulses.push((bow_pos, 2.35 * boost, 2.65));
-        // Trailing Kelvin V-wake arm impulses flanking the legs/hips
+        let boost = (1.0 + speed * 0.28).min(2.6) * depth_scale;
+        // Localized leg/ankle displacement bow wave
+        let bow_pos = wader_xz + dir * 0.18;
+        impulses.push((bow_pos, 1.85 * boost, 1.55));
+        // Compact Kelvin V-wake arm impulses flanking the shins
         if dir.length_squared() > 0.5 && speed > 0.25 {
             let perp = Vec2::new(-dir.y, dir.x);
-            let stern = wader_xz - dir * 0.36;
-            impulses.push((stern + perp * 0.42, 1.55 * boost, 2.15));
-            impulses.push((stern - perp * 0.42, 1.55 * boost, 2.15));
+            let stern = wader_xz - dir * 0.28;
+            impulses.push((stern + perp * 0.30, 1.20 * boost, 1.25));
+            impulses.push((stern - perp * 0.30, 1.20 * boost, 1.25));
         }
-        *wade_energy = (*wade_energy + (0.28 + speed * 0.22) * dt * 6.0).clamp(0.35, 1.25);
+        *wade_energy = (*wade_energy + (0.28 + speed * 0.22) * dt * 6.0).clamp(0.35, 1.15);
         *wade_pulse_clock = 0.0;
     } else if *wade_pulse_clock >= 0.42 {
         // Gentle concentric ankle rings while standing in the current
         *wade_pulse_clock -= 0.42;
-        impulses.push((wader_xz, 0.85 * depth_scale, 2.1));
-        *wade_energy = (*wade_energy).lerp(0.28, 0.35);
+        impulses.push((wader_xz, 0.65 * depth_scale, 1.35));
+        *wade_energy = (*wade_energy).lerp(0.24, 0.35);
     } else {
-        *wade_energy = (*wade_energy - dt * 0.45).max(0.20);
+        *wade_energy = (*wade_energy - dt * 0.45).max(0.18);
     }
 
     let wade_amt = smoothstep(0.0, 0.12, wade_depth).max(0.55);
