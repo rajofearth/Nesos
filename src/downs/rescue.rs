@@ -10,8 +10,10 @@ use bevy::prelude::*;
 pub struct RescuePlugin;
 impl Plugin for RescuePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, setup)
-            .add_systems(Update, update.after(super::control));
+        app.add_systems(PostStartup, setup).add_systems(
+            Update,
+            (update, score, beacon).chain().after(super::control),
+        );
     }
 }
 
@@ -21,24 +23,30 @@ struct Site {
     task: &'static str,
     action: &'static str,
 }
-const SITES: [Site; 3] = [
+const SITES: [Site; 4] = [
     Site {
         p: Vec2::new(-55., 39.),
         asset: "medical_box.glb#Scene0",
-        task: "Search the first aid kit for the crew's note",
+        task: "Three clicks. Dad's old signal. Who is using his call sign?\nCheck the first aid kit by the meadow.",
         action: "Read the note",
     },
     Site {
         p: Vec2::new(-33., -9.),
         asset: "metal_toolbox.glb#Scene0",
-        task: "The radio is dead. Find a fuse by the river",
+        task: "Mara's handwriting.   /   I saved you a seat on the last ferry.\nShe left the radio fuse in the toolbox by the river.",
         action: "Take the fuse",
     },
     Site {
         p: Vec2::new(-68., 330.),
         asset: "vintage_radio_transceiver.glb#Scene0",
-        task: "Repair the radio on the south shore",
-        action: "Fit fuse and call for rescue",
+        task: "A date scratched on the fuse. The day Dad died.\nRestore power to the shore radio.",
+        action: "Fit the fuse",
+    },
+    Site {
+        p: Vec2::new(-55., 39.),
+        asset: "medical_box.glb#Scene0",
+        task: "MARA   /   Three clicks meant come home. Remember?\nI left your ticket under the tray in the first aid kit.",
+        action: "Lift the tray",
     },
 ];
 #[derive(Resource)]
@@ -56,7 +64,7 @@ impl Signal {
 struct Objective;
 
 fn save_path() -> std::path::PathBuf {
-    SavedSettings::path().with_file_name("last-signal-v1.txt")
+    SavedSettings::path().with_file_name("three-clicks-v1.txt")
 }
 fn save_stage(path: &std::path::Path, stage: usize) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -81,9 +89,18 @@ pub fn preview() -> Transform {
     Transform::from_translation(at + Vec3::new(0.95, 1.62, 2.12))
         .looking_at(at + Vec3::Y * 0.79, Vec3::Y)
 }
-fn setup(mut commands: Commands, state: Res<SceneState>, assets: Res<AssetServer>) {
-    let preview = state.smoke && std::env::args().any(|a| a == "--signal");
-    let stage = if preview {
+fn setup(
+    mut commands: Commands,
+    state: Res<SceneState>,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let ending = state.smoke && std::env::args().any(|a| a == "--ending");
+    let preview = ending || state.smoke && std::env::args().any(|a| a == "--signal");
+    let stage = if ending {
+        4
+    } else if preview {
         2
     } else if state.smoke {
         0
@@ -95,7 +112,38 @@ fn setup(mut commands: Commands, state: Res<SceneState>, assets: Res<AssetServer
         preview,
         failed: false,
     });
-    for site in &SITES {
+    let glass = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.95, 0.38, 0.05),
+        emissive: LinearRgba::rgb(6., 1.6, 0.08),
+        ..default()
+    });
+    let lens = meshes.add(Cylinder::new(0.041, 0.103));
+    let foot = meshes.add(Cylinder::new(0.055, 0.034));
+    let brass = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.32, 0.21, 0.11),
+        metallic: 0.8,
+        ..default()
+    });
+    for (index, site) in SITES[..3].iter().enumerate() {
+        let base = ground(site.p) + Vec3::new(-0.448, 0.782, 0.08);
+        commands.spawn((
+            Mesh3d(foot.clone()),
+            MeshMaterial3d(brass.clone()),
+            Transform::from_translation(base),
+        ));
+        commands.spawn((
+            Beacon(index),
+            Mesh3d(lens.clone()),
+            MeshMaterial3d(glass.clone()),
+            Transform::from_translation(base + Vec3::Y * 0.068),
+            PointLight {
+                color: Color::srgb(1., 0.47, 0.13),
+                intensity: 0.,
+                range: 2.2,
+                shadows_enabled: false,
+                ..default()
+            },
+        ));
         let at = ground(site.p) - Vec3::Y * 0.07;
         for y in [0., 0.416] {
             commands.spawn((
@@ -173,7 +221,9 @@ fn update(
         if next != signal.stage || signal.failed {
             let path = save_path();
             signal.failed = save_stage(&path, next).is_err();
-            signal.stage = next;
+            if next != signal.stage {
+                signal.stage = next;
+            }
         }
     }
     let mut label = if let Some(site) = SITES.get(signal.stage) {
@@ -195,13 +245,13 @@ fn update(
             format!("{}   {:.0} m", direction, d.length())
         };
         format!(
-            "LAST SIGNAL    {}/3    [J] Map    ·    {}\n{}",
+            "THREE CLICKS    {}/4    [J] Map    ·    {}\n{}",
             signal.stage + 1,
             hint,
             site.task
         )
     } else {
-        "LAST SIGNAL    ·    Transmission received\nThe coast guard has your position. [E] at the kit to replay.".into()
+        "THREE CLICKS    /    The last crossing\nTwo tickets. One for me, one in Dad's name.\nMara kept his window seat for the urn.\nI key the radio three times. I'm coming home.\n\nTHE END     [E] at the kit to replay".into()
     };
     if signal.failed {
         label.push_str("\nSave failed. Press E to retry.");
@@ -218,7 +268,7 @@ mod tests {
     fn checkpoints_replace_previous_stage_on_disk() {
         let file =
             std::env::temp_dir().join(format!("nesos-signal-test-{}.txt", std::process::id()));
-        for stage in [1, 2, 3, 0] {
+        for stage in [1, 2, 3, 4, 0] {
             save_stage(&file, stage).unwrap();
             assert_eq!(parse(&std::fs::read_to_string(&file).unwrap()), stage);
         }
@@ -234,7 +284,62 @@ mod tests {
             stage = advance(stage, site.p, false);
             assert_eq!(parse(&stage.to_string()), stage);
         }
-        assert_eq!(stage, 3);
+        assert_eq!(stage, 4);
         assert_eq!(parse("999"), 0);
+    }
+}
+
+#[derive(Component)]
+struct Cue(f32);
+fn score(
+    mut commands: Commands,
+    signal: Res<Signal>,
+    audio: Res<super::audio::SoundscapeState>,
+    assets: Res<AssetServer>,
+    mut active: Query<(Entity, &Cue, &mut AudioSink)>,
+    mut previous: Local<Option<usize>>,
+) {
+    use bevy::audio::{AudioSinkPlayback, Volume};
+    let master = audio.effective_master();
+    let changed = previous.replace(signal.stage) != Some(signal.stage);
+    for (entity, cue, mut sink) in &mut active {
+        if changed {
+            commands.entity(entity).despawn();
+        } else {
+            sink.set_volume(Volume::Linear(master * cue.0));
+        }
+    }
+    if !changed || audio.smoke_muted {
+        return;
+    }
+    let (file, gain) = match signal.stage {
+        0 | 3 => ("squelch.ogg", 0.42),
+        4 => ("homecoming.ogg", 0.58),
+        _ => return,
+    };
+    commands.spawn((
+        Cue(gain),
+        AudioPlayer::new(assets.load(file)),
+        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * gain)),
+    ));
+}
+
+#[derive(Component)]
+struct Beacon(usize);
+fn beacon(
+    time: Res<Time>,
+    signal: Res<Signal>,
+    mut lights: Query<(&Beacon, &mut PointLight, &mut Visibility)>,
+) {
+    let phase = time.elapsed_secs() % 4.;
+    let flash = phase < 1.2 && phase % 0.4 < 0.19;
+    for (id, mut light, mut visible) in &mut lights {
+        let active = signal.target() == Some(SITES[id.0].p);
+        *visible = if active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        light.intensity = if active && flash { 1800. } else { 0. };
     }
 }
