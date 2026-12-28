@@ -15,6 +15,8 @@ pub mod menu_art;
 pub mod player;
 pub mod quality;
 pub mod river_life;
+pub mod rescue;
+pub mod survey;
 pub mod understory;
 pub mod weather;
 pub mod wildlife;
@@ -177,8 +179,8 @@ pub fn mountain_relief(world_xz: Vec2) -> f32 {
     ridge * (foothills + escarpment + spine) * massif_env
 }
 
-/// Exact Rust mirror of `mountain_height` in `downs_mountains.wgsl` (unified valley + mountains).
-pub fn mountain_height(world_xz: Vec2) -> f32 {
+/// Inland component of the unified WGSL mountain heightfield.
+fn inland_height(world_xz: Vec2) -> f32 {
     let dist = world_xz.length();
     let relief = mountain_relief(world_xz);
     if dist >= 1500.0 {
@@ -189,6 +191,15 @@ pub fn mountain_height(world_xz: Vec2) -> f32 {
     4.0_f32.lerp(base, downs_fade) + relief
 }
 
+/// Blend the land into deep water along the north, east, and west island edges.
+/// The southern edge remains the authored estuary coastline in `apply_coastal_shelf`.
+#[inline]
+fn apply_outer_island_edge(p: Vec2, height: f32) -> f32 {
+    let edge_distance = p.length() + 103.0*(p.x*0.003+p.y*0.002).sin() + 43.0*(p.y*0.009-p.x*0.005).cos();
+    let ocean = smoothstep(5450.0, 6050.0, edge_distance);
+    height.lerp(-12.0, ocean)
+}
+
 /// Curved southern island coastline Z-coordinate for a given world X.
 /// Sheltered crescent sandy cove around x ≈ 15 m (shoreline at z ≈ 360..374 m),
 /// sweeping seaward into rocky granite headlands on the west (x < -75 m) and east (x > 115 m).
@@ -197,7 +208,10 @@ pub fn coastal_shore_z(x: f32) -> f32 {
     let bay_dx = (x - 15.0) / 145.0;
     let cove_arc = 358.0 + 36.0 * smoothstep(0.0, 1.35, bay_dx * bay_dx);
     let wobble = 9.0 * (x * 0.017 + 0.6).sin() + 4.5 * (x * 0.041 - 1.3).sin();
-    cove_arc + wobble
+    // Broad promontories outside the playable inlet. Preserve the estuary exactly.
+    let outer = smoothstep(360.0, 1550.0, x.abs());
+    let headland = 440.0 + 265.0*(x*0.0023).sin() + 115.0*(x*0.0057+1.0).sin() + 48.0*(x*0.011).cos();
+    cove_arc + wobble + outer*headland
 }
 
 /// Apply southern island coastline shelf for `z > 290 m`.
@@ -251,11 +265,22 @@ pub fn apply_coastal_shelf(p: Vec2, base_h: f32) -> f32 {
     base_h.lerp(coast_y, blend_in)
 }
 
+/// Unified land and seabed height, matching `mountain_height` in WGSL.
+#[inline]
+pub fn mountain_height(world_xz: Vec2) -> f32 {
+    if world_xz.y > 1600.0 || world_xz.length_squared() >= 6200.0 * 6200.0 {return -12.0;}
+    if world_xz.y > 290.0 && world_xz.y >= coastal_shore_z(world_xz.x)-34.0 && world_xz.length_squared()<5200.0*5200.0 {return apply_coastal_shelf(world_xz,0.0);}
+    apply_outer_island_edge(
+        world_xz,
+        apply_coastal_shelf(world_xz, inland_height(world_xz)),
+    )
+}
+
 /// Unified world-locked heightfield matching `downs_terrain.wgsl` bit-for-bit.
 /// Identical to the rolling downs valley everywhere for `z <= 280 m`, rises into the
 /// highlands outside 560 m, and transitions smoothly to the southern island beach & seabed for `z > 290 m`.
 pub fn terrain_height(p: Vec2) -> f32 {
-    apply_coastal_shelf(p, mountain_height(p))
+    mountain_height(p)
 }
 
 /// Signed puddle water depth (>0 inside standing rainwater, <0 dry).
@@ -845,7 +870,11 @@ pub fn setup(
     grading.midtones.contrast = 1.07;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if smoke && std::env::args().any(|a| a == "--wade") {
+    let initial_cam = if smoke && std::env::args().any(|a| a == "--north") {
+        Transform::from_xyz(0., 160., -6180.).looking_at(Vec3::new(0.,0.,-5800.), Vec3::Y)
+    } else if smoke && std::env::args().any(|a| a == "--signal") {
+        rescue::preview()
+    } else if smoke && std::env::args().any(|a| a == "--wade") {
         let start = if std::env::args().any(|a| a == "--stride") { 345.0 } else { 378.0 };
         Transform::from_xyz(-36.0, 1.8, start).looking_at(Vec3::new(-36.0, -0.7, start + 12.0), Vec3::Y)
     } else if std::env::args().any(|a| a == "--coast-aerial") {
@@ -1483,5 +1512,35 @@ mod tests {
             ring_peak_max > 60.0,
             "expected substantial highland mountains at 2500 m ring, got max {ring_peak_max:.1}m"
         );
+    }
+
+    #[test]
+    fn outer_island_edges_fade_to_seabed_and_stay_continuous() {
+        for p in [
+            Vec2::new(-6200.0, 0.0),
+            Vec2::new(6200.0, 0.0),
+            Vec2::new(0.0, -6200.0),
+        ] {
+            assert!((terrain_height(p) + 12.0).abs() < 1e-4, "edge at {p:?}");
+            assert_eq!(terrain_height(p), mountain_height(p));
+        }
+
+        for (axis, sign) in [(Vec2::X, -1.0), (Vec2::X, 1.0), (Vec2::Y, -1.0)] {
+            let mut prev = terrain_height(axis * (sign * 5400.0));
+            for step in 1..=80 {
+                let distance = 5400.0 + step as f32 * 10.0;
+                let p = axis * (sign * distance);
+                let h = terrain_height(p);
+                assert!(h.is_finite());
+                assert!((h - prev).abs() < 50.0, "outer edge jump at {p:?}: {prev} -> {h}");
+                prev = h;
+            }
+        }
+
+        // The authored southern estuary remains the island's south coast.
+        let mouth = Vec2::new(river_center(385.0), 385.0);
+        assert!(terrain_height(mouth) < 0.0);
+        assert!(terrain_height(Vec2::new(15.0, 338.0)) < 0.0);
+        assert!(terrain_height(Vec2::new(110.0, 338.0)) > 0.0);
     }
 }

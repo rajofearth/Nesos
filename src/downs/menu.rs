@@ -101,6 +101,7 @@ pub struct SavedSettings {
     pub hud_idx: usize,    // 0=Minimal, 1=Detailed, 2=Off
     pub sens_idx: usize,   // 0=Slow, 1=Normal, 2=Fast
     pub third_person: bool,
+    pub ranger: bool,
 }
 
 impl Default for SavedSettings {
@@ -116,6 +117,7 @@ impl Default for SavedSettings {
             hud_idx: 0,
             sens_idx: 1,
             third_person: false,
+            ranger: false,
         }
     }
 }
@@ -150,7 +152,7 @@ impl SavedSettings {
             AntiAliasing::Off => "off",
         };
         format!(
-            "fullscreen={}\nres={}\nquality={q}\naa={aa}\nfov={}\nvsync={}\nvolume={}\nhud={}\nsens={}\nthird={}\n",
+            "fullscreen={}\nres={}\nquality={q}\naa={aa}\nfov={}\nvsync={}\nvolume={}\nhud={}\nsens={}\nthird={}\nranger={}\n",
             self.fullscreen as u8,
             self.res_idx,
             self.fov_idx,
@@ -159,6 +161,7 @@ impl SavedSettings {
             self.hud_idx,
             self.sens_idx,
             self.third_person as u8,
+            self.ranger as u8,
         )
     }
 
@@ -208,6 +211,7 @@ impl SavedSettings {
                     }
                 }
                 "third" => s.third_person = v == "1" || v.eq_ignore_ascii_case("true"),
+                "ranger" => s.ranger = v == "1" || v.eq_ignore_ascii_case("true"),
                 _ => {}
             }
         }
@@ -253,6 +257,7 @@ pub enum RowId {
     // World
     Location,
     Camera,
+    Character,
     FreeFly,
     ScenicWalk,
     Torch,
@@ -279,6 +284,7 @@ impl RowId {
             MenuTab::World => &[
                 Self::Location,
                 Self::Camera,
+                Self::Character,
                 Self::FreeFly,
                 Self::ScenicWalk,
                 Self::Torch,
@@ -305,6 +311,7 @@ impl RowId {
             Self::Hud => "Minimal shows a quiet FPS pill; Off hides everything.",
             Self::Location => "Jump straight to Meadow, River, or southern Coast (or press 6).",
             Self::Camera => "Switch between first-person and over-the-shoulder view (V).",
+            Self::Character => "Choose the Traveler or Ranger; applies in the current session and is saved.",
             Self::FreeFly => "Fly anywhere across the island and mountains (F3 / N, Space up, Ctrl down).",
             Self::ScenicWalk => "Gentle hands-free valley loop; move or look to take over.",
             Self::Torch => "Auto lights the handheld torch at dusk and night (F).",
@@ -338,6 +345,7 @@ pub struct MenuState {
     pub pending_tour_toggle: Option<bool>,
     pub pending_fly_toggle: Option<bool>,
     pub pending_view_toggle: Option<bool>,
+    pub pending_character: Option<bool>,
     pub pending_torch_mode: Option<TorchMode>,
     pub smoke: bool,
     pub dirty_save: bool,
@@ -365,6 +373,9 @@ impl MenuState {
         }
         if std::env::args().any(|a| a == "--third") {
             settings.third_person = true;
+        }
+        if std::env::args().any(|a| a == "--ranger") {
+            settings.ranger = true;
         }
 
         let time_idx = if std::env::args().any(|a| a == "--night") {
@@ -418,6 +429,7 @@ impl MenuState {
             pending_tour_toggle: None,
             pending_fly_toggle: None,
             pending_view_toggle: None,
+            pending_character: None,
             pending_torch_mode: None,
             smoke,
             dirty_save: false,
@@ -469,6 +481,7 @@ impl MenuState {
             RowId::Hud => self.settings.hud_idx,
             RowId::Location => self.location_idx,
             RowId::Camera => self.settings.third_person as usize,
+            RowId::Character => self.settings.ranger as usize,
             RowId::FreeFly => self.fly_on as usize,
             RowId::ScenicWalk => self.tour_on as usize,
             RowId::Torch => self.torch_idx,
@@ -511,13 +524,14 @@ impl MenuState {
                 "Coast overlook",
             ][self.viewpoint_idx.min(7)]
                 .into(),
+            RowId::Character => if self.settings.ranger { "Ranger" } else { "Traveler" }.into(),
             _ => String::new(),
         }
     }
 
     fn row_choice_count(row: RowId) -> usize {
         match row {
-            RowId::Fullscreen | RowId::VSync | RowId::Camera | RowId::FreeFly | RowId::ScenicWalk => 2,
+            RowId::Fullscreen | RowId::VSync | RowId::Camera | RowId::Character | RowId::FreeFly | RowId::ScenicWalk => 2,
             RowId::Quality | RowId::MouseSpeed | RowId::Hud | RowId::Torch | RowId::Location => 3,
             RowId::Resolution | RowId::AntiAliasing | RowId::Weather | RowId::Wind => 4,
             RowId::TimeOfDay | RowId::Sound => 5,
@@ -589,6 +603,11 @@ impl MenuState {
                 let third = val == 1;
                 self.settings.third_person = third;
                 self.pending_view_toggle = Some(third);
+                self.dirty_save = true;
+            }
+            RowId::Character => {
+                self.settings.ranger = val == 1;
+                self.pending_character = Some(self.settings.ranger);
                 self.dirty_save = true;
             }
             RowId::FreeFly => {
@@ -1344,12 +1363,21 @@ fn setup_ui(
                             "Camera",
                             &["1st person", "3rd person"],
                         );
-                        spawn_toggle_row(w, &art, MenuTab::World, 2, RowId::FreeFly, "Free-fly");
+                        spawn_segmented_row(
+                            w,
+                            &art,
+                            MenuTab::World,
+                            2,
+                            RowId::Character,
+                            "Character",
+                            &["Traveler", "Ranger"],
+                        );
+                        spawn_toggle_row(w, &art, MenuTab::World, 3, RowId::FreeFly, "Free-fly");
                         spawn_toggle_row(
                             w,
                             &art,
                             MenuTab::World,
-                            3,
+                            4,
                             RowId::ScenicWalk,
                             "Scenic walk",
                         );
@@ -1357,7 +1385,7 @@ fn setup_ui(
                             w,
                             &art,
                             MenuTab::World,
-                            4,
+                            5,
                             RowId::Torch,
                             "Torch",
                             &["Auto", "On", "Off"],
@@ -1366,13 +1394,13 @@ fn setup_ui(
                             w,
                             &art,
                             MenuTab::World,
-                            5,
+                            6,
                             RowId::TimeOfDay,
                             "Time of day",
                         );
-                        spawn_stepper_row(w, &art, MenuTab::World, 6, RowId::Weather, "Weather");
-                        spawn_stepper_row(w, &art, MenuTab::World, 7, RowId::Wind, "Wind");
-                        spawn_stepper_row(w, &art, MenuTab::World, 8, RowId::JumpTo, "Jump to");
+                        spawn_stepper_row(w, &art, MenuTab::World, 7, RowId::Weather, "Weather");
+                        spawn_stepper_row(w, &art, MenuTab::World, 8, RowId::Wind, "Wind");
+                        spawn_stepper_row(w, &art, MenuTab::World, 9, RowId::JumpTo, "Jump to");
                     });
 
                 // CONTROLS TAB
@@ -1512,7 +1540,10 @@ fn menu_input(
 ) {
     if state.smoke && !*smoke_opened && state.samples >= 3 {
         let args: Vec<String> = std::env::args().collect();
-        if args.iter().any(|a| a == "--settings" || a == "--menu") {
+        if args.iter().any(|a| a == "--swap") {
+            menu.pending_character = Some(!menu.settings.ranger);
+            *smoke_opened = true;
+        } else if args.iter().any(|a| a == "--settings" || a == "--menu") {
             menu.open = true;
             menu.tab = MenuTab::Video;
             menu.focus_idx = 3; // Anti-aliasing
@@ -1520,7 +1551,7 @@ fn menu_input(
         } else if args.iter().any(|a| a == "--world") {
             menu.open = true;
             menu.tab = MenuTab::World;
-            menu.focus_idx = 3; // Time of day
+            menu.focus_idx = 1; // Character (location is read-only)
             *smoke_opened = true;
         } else if args.iter().any(|a| a == "--controls") {
             menu.open = true;
@@ -1601,6 +1632,7 @@ fn menu_input(
             }
             Action::Reset => {
                 menu.settings = SavedSettings::default();
+                menu.pending_character = Some(menu.settings.ranger);
                 menu.time_idx = 0;
                 menu.weather_idx = 0;
                 menu.wind_idx = 0;
@@ -1640,6 +1672,7 @@ fn apply_menu_changes(
         ResMut<SoundscapeState>,
         ResMut<PlayerView>,
     ),
+    mut character: ResMut<super::player::CharacterChoice>,
     mut cam: Single<(Entity, &mut Transform, &mut Projection), With<DownsCamera>>,
     mut status_pill: Query<&mut Visibility, With<HudStatusPill>>,
 ) {
@@ -1771,6 +1804,9 @@ fn apply_menu_changes(
             tour.active = false;
             menu.tour_on = false;
         }
+    }
+    if let Some(ranger) = menu.pending_character.take() {
+        character.0 = ranger;
     }
     if let Some(fly) = menu.pending_fly_toggle.take() {
         player_view.set_flying(fly, &mut cam.1);
@@ -2030,6 +2066,7 @@ mod tests {
             hud_idx: 1,
             sens_idx: 2,
             third_person: true,
+            ranger: true,
         };
         let encoded = orig.serialize();
         let decoded = SavedSettings::parse(&encoded);

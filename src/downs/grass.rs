@@ -1,6 +1,8 @@
 //! Bevy 0.17.3 custom Opaque3d GPU-instanced multi-species meadow foliage pipeline.
 //! Each fescue ring and companion species takes one draw.
 //! Each view reuses a compact list of potentially visible planting cells.
+//! Shared grass/flora wind shaping includes MIT-adapted broad gust fronts; see
+//! `docs/third-party/lightweightvk_ai-grass-attribution.md`.
 
 use std::f32::consts::TAU;
 

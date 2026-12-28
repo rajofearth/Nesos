@@ -61,6 +61,28 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     );
 }
 
+// LightweightVK vegetation demo's broad traveling gust fronts (MIT; see
+// docs/third-party/lightweightvk_ai-grass-attribution.md), adapted to the Downs hash.
+// These slow, world-locked bands modulate local swells so neighboring patches do not
+// all lean together when the 256 m sampled wind field wraps.
+fn wind_value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+    let a = hash21(i) * 2.0 - 1.0;
+    let b = hash21(i + vec2<f32>(1.0, 0.0)) * 2.0 - 1.0;
+    let c = hash21(i + vec2<f32>(0.0, 1.0)) * 2.0 - 1.0;
+    let d = hash21(i + vec2<f32>(1.0, 1.0)) * 2.0 - 1.0;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn broad_gust_fronts(p: vec2<f32>, time: f32, wdir: vec2<f32>) -> f32 {
+    let advected = p - wdir * (7.0 * time);
+    let fronts = wind_value_noise(advected * 0.006 + vec2<f32>(3.0, 1.0))
+        + 0.5 * wind_value_noise((p - wdir * (9.0 * time)) * 0.017 + vec2<f32>(1.0, 8.0));
+    return clamp(1.2 * (0.6 + 0.8 * fronts), 0.12, 1.55);
+}
+
 // Broad grazed hollows, finer tussocks and a few narrow worn pockets.
 // Both layers shorten here, but the low shoots keep the ground covered.
 fn meadow_patches(p: vec2<f32>) -> vec2<f32> {
@@ -86,7 +108,8 @@ fn local_wind_gust(p: vec2<f32>, time: f32, wind_vec: vec2<f32>, gust: f32) -> v
     let eddy = sin(across * 0.42 + along * 0.22 - time * 0.82) * cos(along * 0.34 - across * 0.28 + time * 0.58);
     let gust_scale = (0.46 + 0.56 * wave1 * wave1 + 0.22 * wave2) * (0.86 + 0.44 * gust);
     let cross_swirl = wperp * (eddy * (0.08 + 0.18 * wlen + 0.10 * gust));
-    return wind_vec * gust_scale + cross_swirl;
+    let fronts = broad_gust_fronts(p, time, wdir);
+    return (wind_vec * gust_scale + cross_swirl) * fronts;
 }
 
 /// Dried-grass straw tint preserving luminance (ported from GEMI/bevy-grass `common.wesl`).

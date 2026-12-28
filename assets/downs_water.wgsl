@@ -285,7 +285,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let clip_y = select(-0.012, -0.003, view.world_position.y <= 0.0);
     // The terrain already renders the coastal floor. Projecting a second
     // riverbed here makes it cross the surf and the depth-tested terrain.
-    if p.z >= 322.0 || p.y > clip_y { discard; }
+    if length(p.xz) > 5200.0 || p.z >= 322.0 || p.y > clip_y { discard; }
     let eye = view.world_position - p;
     let V = normalize(eye);
     let day = lighting.w;
@@ -388,7 +388,7 @@ fn vertex(v: Vertex) -> VertexOutput {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
-    if p.y >= 322.0 { discard; }
+    if length(p) > 5200.0 || p.y >= 322.0 { discard; }
     let bed_y = in.world_normal.x;
     let clean_depth = max(-bed_y, 0.002);
 

@@ -24,6 +24,9 @@ use std::{collections::HashSet, f32::consts::PI};
 pub(super) mod beam;
 pub struct PlayerPlugin;
 
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CharacterChoice(pub bool); // false = Traveler, true = Ranger
+
 pub const WALK_SPEED: f32 = 2.3;
 pub const CROUCH_SPEED: f32 = 2.6;
 pub const JOG_SPEED: f32 = 5.8;
@@ -99,7 +102,8 @@ pub fn resolve_boulder_collision(
                 continue;
             }
             if foot_y + BOULDER_STEP_UP >= b.top_y
-                || b.surface_y(p).is_some_and(|y| foot_y + BOULDER_STEP_UP >= y)
+                || b.surface_y(p)
+                    .is_some_and(|y| foot_y + BOULDER_STEP_UP >= y)
             {
                 continue;
             }
@@ -166,10 +170,7 @@ pub fn contact_shadow_alpha(base_y: f32, air_h: f32, day: f32, flying: bool) -> 
     (1.0 - air_h * 0.22).clamp(0.0, 1.0) * (0.58 + 0.42 * day) * water_shadow_fade(base_y)
 }
 
-fn sync_boulder_colliders(
-    mut view: ResMut<View>,
-    stones: Query<(&Transform, &RiverStone)>,
-) {
+fn sync_boulder_colliders(mut view: ResMut<View>, stones: Query<(&Transform, &RiverStone)>) {
     view.boulders.clear();
     for (tr, stone) in &stones {
         view.boulders.push(BoulderCollider::from_stone(tr, stone));
@@ -180,13 +181,14 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         beam::install(app);
         let smoke = std::env::args().any(|a| a == "--smoke");
-        let aerial = std::env::args().any(|a| a == "--coast-aerial");
+        let aerial = std::env::args().any(|a| a == "--coast-aerial" || a == "--north");
         let saved_third = if smoke {
             false
         } else {
             super::menu::SavedSettings::load_from_disk().third_person
         };
         app.add_plugins(MaterialPlugin::<Wool>::default())
+            .insert_resource(CharacterChoice(saved_ranger()))
             .insert_resource(View {
                 third: std::env::args().any(|a| a == "--third") || saved_third,
                 portrait: smoke && std::env::args().any(|a| a == "--portrait"),
@@ -197,6 +199,7 @@ impl Plugin for PlayerPlugin {
                 ..default()
             })
             .add_systems(PostStartup, spawn)
+            .add_systems(Update, sync_character_choice)
             .add_systems(Update, sync_boulder_colliders.before(super::control))
             .add_systems(
                 Update,
@@ -211,6 +214,93 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(Last, help);
     }
+}
+
+fn saved_ranger() -> bool {
+    std::env::args().any(|a| a == "--ranger")
+        || (!std::env::args().any(|a| a == "--smoke")
+            && super::menu::SavedSettings::load_from_disk().ranger)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_character_choice(
+    mut commands: Commands,
+    choice: Res<CharacterChoice>,
+    assets: Res<AssetServer>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut fabric: ResMut<Assets<Wool>>,
+    gait: Option<ResMut<Gait>>,
+    mut hikers: Query<(Entity, &mut SceneRoot, &Hiker), Without<Gear>>,
+    cloths: Query<Entity, With<ClothAvatar>>,
+    mut hands: Query<(&Gear, &mut SceneRoot), Without<Hiker>>,
+) {
+    if !choice.is_changed() {
+        return;
+    }
+    let Some(mut gait) = gait else {
+        return;
+    };
+    let Ok((root, mut scene, old_choice)) = hikers.single_mut() else {
+        return;
+    };
+    if old_choice.0 == choice.0 {
+        return;
+    }
+    let ranger = choice.0;
+    let path = avatar_path(ranger);
+    *scene = SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path)));
+    commands.entity(root).insert(Hiker(ranger));
+    for entity in &cloths {
+        commands.entity(entity).despawn();
+    }
+    commands
+        .entity(root)
+        .with_child(avatar_hair(ranger, &mut meshes, &mut fabric));
+    for (gear, mut scene) in &mut hands {
+        if *gear == Gear::Hand {
+            *scene = SceneRoot(assets.load(if ranger {
+                "grip04.glb#Scene0"
+            } else {
+                "grip05.glb#Scene0"
+            }));
+        }
+    }
+    let (graph, clips) = AnimationGraph::from_clips(
+        [0, 1, 2].map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path))),
+    );
+    gait.0 = graphs.add(graph);
+    gait.1 = clips;
+}
+
+fn avatar_path(ranger: bool) -> &'static str {
+    if ranger {
+        "Female_Adult_04.glb"
+    } else {
+        "Male_Adult_05.glb"
+    }
+}
+fn avatar_hair(ranger: bool, meshes: &mut Assets<Mesh>, fabric: &mut Assets<Wool>) -> impl Bundle {
+    let (cloth, mesh) = Cloth::tailored(ranger);
+    let mat = fabric.add(Wool {
+        base: StandardMaterial {
+            perceptual_roughness: 0.96,
+            reflectance: 0.12,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        extension: Twill {
+            weave: if ranger { 2.0 } else { 1.0 },
+        },
+    });
+    (
+        ClothAvatar,
+        cloth,
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(mat),
+        bevy::camera::visibility::NoFrustumCulling,
+    )
 }
 
 fn help(view: Res<View>, mut hud: Single<&mut Text, With<super::HudText>>) {
@@ -424,8 +514,7 @@ impl View {
                 continue;
             }
             if let Some(sy) = b.surface_y(xz)
-                && (self.foot_y + BOULDER_STEP_UP >= b.top_y
-                    || self.foot_y + BOULDER_STEP_UP >= sy)
+                && (self.foot_y + BOULDER_STEP_UP >= b.top_y || self.foot_y + BOULDER_STEP_UP >= sy)
             {
                 ground = ground.max(sy);
             }
@@ -619,8 +708,8 @@ impl View {
                 if self.control_active {
                     wish += *cam.forward() * (-self.keys.move_local.z);
                     wish += *cam.right() * self.keys.move_local.x;
-                    let vert =
-                        (self.keys.ascend_held as u8 as f32) - (self.keys.descend_held as u8 as f32);
+                    let vert = (self.keys.ascend_held as u8 as f32)
+                        - (self.keys.descend_held as u8 as f32);
                     wish += Vec3::Y * vert;
                     if wish.length_squared() > 1.0 {
                         wish = wish.normalize();
@@ -725,14 +814,11 @@ impl View {
 
                 let base = Vec3::new(p.x, self.foot_y, p.y);
                 let step = base - self.base;
-                self.velocity = self
-                    .velocity
-                    .lerp(step / dt_safe, 1.0 - (-16.0 * dt).exp());
+                self.velocity = self.velocity.lerp(step / dt_safe, 1.0 - (-16.0 * dt).exp());
                 self.base = base;
             }
 
-            let eye_h =
-                STAND_EYE_HEIGHT - CROUCH_DROP * self.crouch - 0.14 * self.landing_squash;
+            let eye_h = STAND_EYE_HEIGHT - CROUCH_DROP * self.crouch - 0.14 * self.landing_squash;
             cam.translation.y = self.foot_y + eye_h;
         }
 
@@ -743,9 +829,10 @@ impl View {
         if horiz_speed > 0.14 {
             let heading = horiz_vel.x.atan2(horiz_vel.y);
             let turn_rate = if self.flying { 8.0 } else { 13.0 };
-            self.facing = self
-                .facing
-                .slerp(Quat::from_rotation_y(heading), 1.0 - (-turn_rate * dt).exp());
+            self.facing = self.facing.slerp(
+                Quat::from_rotation_y(heading),
+                1.0 - (-turn_rate * dt).exp(),
+            );
         } else if self.flying {
             self.facing = self
                 .facing
@@ -777,7 +864,11 @@ impl View {
         // Smooth head look toward camera direction (fades gently when orbiting to view front)
         let look_local = self.facing.inverse() * *cam.forward();
         let front_fade = super::smoothstep(-0.30, 0.25, look_local.z);
-        let target_hy = look_local.x.atan2(look_local.z.abs().max(0.15)).clamp(-0.68, 0.68) * front_fade;
+        let target_hy = look_local
+            .x
+            .atan2(look_local.z.abs().max(0.15))
+            .clamp(-0.68, 0.68)
+            * front_fade;
         let target_hp = look_local.y.clamp(-0.42, 0.42) * front_fade;
         self.head_yaw += (target_hy - self.head_yaw) * (1.0 - (-9.5 * dt).exp());
         self.head_pitch += (target_hp - self.head_pitch) * (1.0 - (-9.5 * dt).exp());
@@ -1038,7 +1129,9 @@ impl Torch {
 }
 
 #[derive(Component)]
-struct Hiker;
+struct Hiker(bool);
+#[derive(Component)]
+struct ClothAvatar;
 #[derive(Component)]
 struct ContactShadow;
 #[derive(Component)]
@@ -1113,35 +1206,19 @@ fn spawn(
     if state.smoke && !view.third {
         return;
     }
-    let ranger = std::env::args().any(|arg| arg == "--ranger");
-    let path = if ranger { "Female_Adult_04.glb" } else { "Male_Adult_05.glb" };
+    let ranger = saved_ranger();
+    let path = avatar_path(ranger);
     let (graph, clips) = AnimationGraph::from_clips(
         [0, 1, 2].map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path))),
     );
     commands.insert_resource(Gait(graphs.add(graph), clips));
-    let (cloth, mesh) = Cloth::tailored(ranger);
-    let mat = fabric.add(Wool {
-        base: StandardMaterial {
-            perceptual_roughness: 0.96,
-            reflectance: 0.12,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        },
-        extension: Twill { weave: if ranger { 2.0 } else { 1.0 } },
-    });
     commands
         .spawn((
-            Hiker,
+            Hiker(ranger),
             SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
             Visibility::Hidden,
         ))
-        .with_child((
-            cloth,
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(mat),
-            bevy::camera::visibility::NoFrustumCulling,
-        ));
+        .with_child(avatar_hair(ranger, &mut meshes, &mut fabric));
 
     // Grounded soft contact-shadow disc directly beneath the traveler's feet
     let shadow_tex = make_contact_shadow_texture(&mut images);
@@ -1165,7 +1242,14 @@ fn spawn(
 
     for (gear, file) in [
         (Gear::Barrel, "torch.glb#Scene0"),
-        (Gear::Hand, if ranger { "grip04.glb#Scene0" } else { "grip05.glb#Scene0" }),
+        (
+            Gear::Hand,
+            if ranger {
+                "grip04.glb#Scene0"
+            } else {
+                "grip05.glb#Scene0"
+            },
+        ),
     ] {
         commands.spawn((gear, SceneRoot(assets.load(file)), Visibility::Hidden));
     }
@@ -1335,7 +1419,11 @@ fn classify_and_redye_hiker_image(img: &mut Image) -> bool {
     let notch = sample(0.50, 0.04);
     let face_mid = sample(0.50, 0.30);
 
-    let is_body = notch[0] > 100 && top_mid[0] > 140 && top_mid[1] > 110 && top_mid[2] > 75 && top_mid[0] > top_mid[2];
+    let is_body = notch[0] > 100
+        && top_mid[0] > 140
+        && top_mid[1] > 110
+        && top_mid[2] > 75
+        && top_mid[0] > top_mid[2];
     let is_head = !is_body
         && notch[0] < 15
         && notch[1] < 15
@@ -1370,21 +1458,30 @@ fn classify_and_redye_hiker_image(img: &mut Image) -> bool {
 struct TravelerStyle {
     hiker_done: bool,
     hand_done: bool,
+    ranger: Option<bool>,
     dyed_images: HashSet<AssetId<Image>>,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn style_traveler(
     mut styled: Local<TravelerStyle>,
-    hikers: Query<Entity, With<Hiker>>,
+    hikers: Query<(Entity, &Hiker)>,
     hands: Query<(Entity, &Gear)>,
     parents: Query<&ChildOf>,
     mat_holders: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    if let Ok((_, choice)) = hikers.single()
+        && styled.ranger != Some(choice.0)
+    {
+        styled.ranger = Some(choice.0);
+        styled.hiker_done = false;
+        styled.hand_done = false;
+        styled.dyed_images.clear();
+    }
     if !styled.hiker_done
-        && let Ok(hiker_root) = hikers.single()
+        && let Ok((hiker_root, choice)) = hikers.single()
     {
         let mut found = 0usize;
         let mut ready = 0usize;
@@ -1402,7 +1499,7 @@ fn style_traveler(
                     continue;
                 };
                 if !styled.dyed_images.contains(&id) {
-                    if !std::env::args().any(|arg| arg == "--ranger") && classify_and_redye_hiker_image(img) {
+                    if !choice.0 && classify_and_redye_hiker_image(img) {
                         mat.perceptual_roughness = 0.93;
                         mat.reflectance = 0.10;
                     }
@@ -1455,7 +1552,9 @@ fn camera_fov(
 ) {
     if let Projection::Perspective(ref mut p) = **proj {
         let base_deg = menu.settings.fov_degrees();
-        let target = (base_deg + view.cam_fov.value).clamp(48.0, 98.0).to_radians();
+        let target = (base_deg + view.cam_fov.value)
+            .clamp(48.0, 98.0)
+            .to_radians();
         if (p.fov - target).abs() > 1e-5 {
             p.fov = target;
         }
@@ -1475,9 +1574,16 @@ fn locomotion(
     state: Res<SceneState>,
     gait: Option<Res<Gait>>,
     cam: Single<&Transform, (With<DownsCamera>, Without<Hiker>, Without<ContactShadow>)>,
-    mut model: Query<(Entity, &mut Transform, &mut Visibility), (With<Hiker>, Without<ContactShadow>)>,
+    mut model: Query<
+        (Entity, &mut Transform, &mut Visibility),
+        (With<Hiker>, Without<ContactShadow>),
+    >,
     mut shadow: Query<
-        (&mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>),
+        (
+            &mut Transform,
+            &mut Visibility,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
         (With<ContactShadow>, Without<Hiker>),
     >,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1512,7 +1618,8 @@ fn locomotion(
     } else {
         0.0
     };
-    let lean = (horiz_speed * 0.011 + sprint_lean + fly_lean + view.accel_lean - slope.atan() * 0.26)
+    let lean = (horiz_speed * 0.011 + sprint_lean + fly_lean + view.accel_lean
+        - slope.atan() * 0.26)
         .clamp(-0.16, 0.34);
 
     tr.translation = view.base;
@@ -1534,10 +1641,13 @@ fn locomotion(
         };
         if show_shadow {
             let eps = 0.28;
-            let hx = terrain_height(p + Vec2::new(eps, 0.0)) - terrain_height(p - Vec2::new(eps, 0.0));
-            let hz = terrain_height(p + Vec2::new(0.0, eps)) - terrain_height(p - Vec2::new(0.0, eps));
+            let hx =
+                terrain_height(p + Vec2::new(eps, 0.0)) - terrain_height(p - Vec2::new(eps, 0.0));
+            let hz =
+                terrain_height(p + Vec2::new(0.0, eps)) - terrain_height(p - Vec2::new(0.0, eps));
             let normal = Vec3::new(-hx, 2.0 * eps, -hz).normalize_or_zero();
-            let align = Quat::from_rotation_arc(Vec3::Y, if normal.y > 0.1 { normal } else { Vec3::Y });
+            let align =
+                Quat::from_rotation_arc(Vec3::Y, if normal.y > 0.1 { normal } else { Vec3::Y });
             s_tf.translation = Vec3::new(p.x, ground_y + 0.028, p.y);
             s_tf.rotation = align;
             let scale = 1.0 + air_h * 0.24 + view.crouch * 0.14 + view.landing_squash * 0.10;
@@ -1709,6 +1819,13 @@ impl Rig {
         names: &Query<(Entity, &Name)>,
         parents: &Query<&ChildOf>,
     ) -> bool {
+        if self
+            .bones
+            .get("Neck")
+            .is_some_and(|id| !names.contains(*id))
+        {
+            *self = Self::default();
+        }
         if self.bones.is_empty() {
             for (e, name) in names {
                 let Some(bone) = name.as_str().strip_prefix("Bip01 ") else {
@@ -1797,9 +1914,7 @@ fn pose(
     let bob_x = (sway_t * (1.3 + move_amp * 5.2)).sin() * (0.003 + move_amp * 0.010);
     let bob_y = (sway_t * (2.6 + move_amp * 10.4)).cos() * (0.0025 + move_amp * 0.009);
     let mut lamp = Transform::from_translation(
-        cam.translation
-            + *cam.forward() * 0.44
-            + *cam.right() * (0.28 + bob_x)
+        cam.translation + *cam.forward() * 0.44 + *cam.right() * (0.28 + bob_x)
             - *cam.up() * (0.27 - bob_y),
     )
     .looking_at(cam.translation + *cam.forward() * 14.0, *cam.up());
@@ -1941,7 +2056,12 @@ fn pose(
                 ("R Calf", r_calf_ang),
             ] {
                 if let Some(&e) = bones.get(bone_name) {
-                    rotate_bone_world(e, Quat::from_axis_angle(left, ang), &parents, &mut transforms);
+                    rotate_bone_world(
+                        e,
+                        Quat::from_axis_angle(left, ang),
+                        &parents,
+                        &mut transforms,
+                    );
                 }
             }
         }
@@ -2427,11 +2547,23 @@ mod tests {
         let jog = settle(|_| {}, 5.8);
         let sprint = settle(|k| k.press(KeyCode::ShiftLeft), 16.0);
 
-        assert!(sprint >= 10.0 && (sprint - SPRINT_SPEED).abs() < 0.2, "sprint={sprint}");
+        assert!(
+            sprint >= 10.0 && (sprint - SPRINT_SPEED).abs() < 0.2,
+            "sprint={sprint}"
+        );
         assert!((jog - JOG_SPEED).abs() < 0.2, "jog={jog}");
-        assert!(crouch < jog && (crouch - CROUCH_SPEED).abs() < 0.2, "crouch={crouch}");
-        assert!((crouch_toggle - CROUCH_SPEED).abs() < 0.2, "crouch_toggle={crouch_toggle}");
-        assert!(walk < crouch && (walk - WALK_SPEED).abs() < 0.2, "walk={walk}");
+        assert!(
+            crouch < jog && (crouch - CROUCH_SPEED).abs() < 0.2,
+            "crouch={crouch}"
+        );
+        assert!(
+            (crouch_toggle - CROUCH_SPEED).abs() < 0.2,
+            "crouch_toggle={crouch_toggle}"
+        );
+        assert!(
+            walk < crouch && (walk - WALK_SPEED).abs() < 0.2,
+            "walk={walk}"
+        );
     }
 
     #[test]
@@ -2473,10 +2605,16 @@ mod tests {
 
         assert!(saw_airborne, "jump should enter airborne state");
         // Analytic apex: v0^2 / (2g) = 6.8^2 / 37.0 ~= 1.25 m
-        assert!(max_lift > 1.0 && max_lift < 1.5, "unexpected jump apex: {max_lift}");
+        assert!(
+            max_lift > 1.0 && max_lift < 1.5,
+            "unexpected jump apex: {max_lift}"
+        );
         assert!(view.grounded, "jump should land cleanly on terrain");
         assert!((view.foot_y - ground).abs() < 0.01);
-        assert!(saw_land_burst, "touchdown should trigger grass trample burst");
+        assert!(
+            saw_land_burst,
+            "touchdown should trigger grass trample burst"
+        );
     }
 
     #[test]
@@ -2504,7 +2642,11 @@ mod tests {
         for _ in 0..30 {
             view.begin(&keys, &mut cam, false);
             let ground_motion = view.motion(Vec3::ZERO, 16.0, dt);
-            assert_eq!(ground_motion, Vec3::ZERO, "free-fly should bypass woods.walk");
+            assert_eq!(
+                ground_motion,
+                Vec3::ZERO,
+                "free-fly should bypass woods.walk"
+            );
             view.follow_with_trunks(&mut cam, std::iter::empty(), dt, false);
         }
         assert!(
@@ -2523,7 +2665,10 @@ mod tests {
             view.begin(&keys, &mut cam, false);
             view.follow_with_trunks(&mut cam, std::iter::empty(), dt, false);
         }
-        assert!(view.grounded, "exiting free-fly should land back under gravity");
+        assert!(
+            view.grounded,
+            "exiting free-fly should land back under gravity"
+        );
     }
 
     #[test]
@@ -2557,7 +2702,11 @@ mod tests {
     #[test]
     fn warm_forehead_is_not_classified_as_a_khaki_vest() {
         let mut img = Image::new_fill(
-            bevy::render::render_resource::Extent3d { width: 100, height: 100, depth_or_array_layers: 1 },
+            bevy::render::render_resource::Extent3d {
+                width: 100,
+                height: 100,
+                depth_or_array_layers: 1,
+            },
             bevy::render::render_resource::TextureDimension::D2,
             &[228, 156, 124, 255],
             bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
@@ -2572,12 +2721,21 @@ mod tests {
     fn traveler_redye_replaces_khaki_vest_and_grey_beard_while_preserving_skin() {
         // Khaki dad fishing vest pixel -> dark slate-charcoal expedition tunic
         let vest = redye_body_pixel(0.50, 0.15, [205, 170, 130]);
-        assert!(vest[0] < 85 && vest[1] < 100 && vest[2] < 100, "vest={vest:?}");
-        assert!(vest[1] >= vest[0], "tunic should lean cool slate-teal, not khaki");
+        assert!(
+            vest[0] < 85 && vest[1] < 100 && vest[2] < 100,
+            "vest={vest:?}"
+        );
+        assert!(
+            vest[1] >= vest[0],
+            "tunic should lean cool slate-teal, not khaki"
+        );
 
         // Tan sneaker pixel -> dark oiled espresso leather boot
         let boot = redye_body_pixel(0.32, 0.88, [160, 132, 95]);
-        assert!(boot[0] < 85 && boot[1] < 65 && boot[2] < 55, "boot={boot:?}");
+        assert!(
+            boot[0] < 85 && boot[1] < 65 && boot[2] < 55,
+            "boot={boot:?}"
+        );
 
         // Hand skin pixel -> untouched!
         let hand = redye_body_pixel(0.10, 0.90, [220, 160, 130]);
@@ -2585,7 +2743,10 @@ mod tests {
 
         // Grey-white beard pixel -> dark espresso beard
         let beard = redye_head_pixel(0.45, 0.44, [201, 172, 151]);
-        assert!(beard[0] < 80 && beard[1] < 65 && beard[2] < 55, "beard={beard:?}");
+        assert!(
+            beard[0] < 80 && beard[1] < 65 && beard[2] < 55,
+            "beard={beard:?}"
+        );
 
         // Warm cheek skin pixel -> untouched!
         let cheek = redye_head_pixel(0.35, 0.36, [206, 133, 104]);
@@ -2608,8 +2769,12 @@ mod tests {
 
         // Start wading in the river 2.2 m away from the boulder and walk straight toward it
         let start = boulder_pos - Vec2::new(2.2, 0.0);
-        let mut cam = Transform::from_xyz(start.x, terrain_height(start).max(-0.55) + STAND_EYE_HEIGHT, start.y)
-            .looking_at(Vec3::new(boulder_pos.x, 0.2, boulder_pos.y), Vec3::Y);
+        let mut cam = Transform::from_xyz(
+            start.x,
+            terrain_height(start).max(-0.55) + STAND_EYE_HEIGHT,
+            start.y,
+        )
+        .looking_at(Vec3::new(boulder_pos.x, 0.2, boulder_pos.y), Vec3::Y);
         let keys = ButtonInput::<KeyCode>::default();
 
         // Settle initial position
@@ -2646,7 +2811,10 @@ mod tests {
             &[collider],
         );
         assert!(slid.distance(boulder_pos) >= collider.radius + PLAYER_RADIUS - 1e-4);
-        assert!(slid.y - boulder_pos.y > 0.55, "glancing contact should slide tangentially around boulder");
+        assert!(
+            slid.y - boulder_pos.y > 0.55,
+            "glancing contact should slide tangentially around boulder"
+        );
 
         // Jumping high enough allows standing on top of the boulder
         let (on_top, support) = resolve_boulder_collision(
@@ -2667,8 +2835,10 @@ mod tests {
         // Steep hillside around the exact playtest coordinates from BUG-03
         let start_xz = Vec2::new(-148.0, -110.0);
         let start_h = terrain_height(start_xz);
-        let mut cam = Transform::from_xyz(start_xz.x, start_h + 2.0, start_xz.y)
-            .looking_at(Vec3::new(start_xz.x + 15.0, start_h - 8.0, start_xz.y - 15.0), Vec3::Y);
+        let mut cam = Transform::from_xyz(start_xz.x, start_h + 2.0, start_xz.y).looking_at(
+            Vec3::new(start_xz.x + 15.0, start_h - 8.0, start_xz.y - 15.0),
+            Vec3::Y,
+        );
         let mut keys = ButtonInput::<KeyCode>::default();
 
         // Settle grounded then enter Free-Fly

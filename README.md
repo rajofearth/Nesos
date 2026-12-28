@@ -1,4 +1,16 @@
-# Nēsos 0.4.0 · Crossing
+# Nēsos | Last Signal
+
+[Windows playtest](https://github.com/rajofearth/Nesos/releases/tag/v0.7.0-alpha.1) | [Controls and notes](docs/releases/v0.7.0-alpha.1.md)
+
+Run `cargo run --release --bin downs`. Choose a character in **Esc > World**, press **V** to see them, **J** for the map and **E** to interact. Start at the first aid kit in the meadow.
+
+![Island relief surveyed at 10 m intervals](assets/survey_island.png)
+
+Regenerate maps with `cargo test --release --bin downs bake_survey -- --ignored --nocapture`. Rebuild the rescue props with `tools/import-rescue.ps1` in PowerShell 7, then `blender --background --python tools/bake_rescue.py` and `python tools/pack_rescue.py` with Pillow installed.
+
+## Previous builds
+
+### Nēsos 0.4.0 · Crossing
 
 [Windows x64](https://github.com/rajofearth/Nesos/releases/download/v0.4.0/Nesos-0.4.0-x64.exe) · [Windows ARM64](https://github.com/rajofearth/Nesos/releases/download/v0.4.0/Nesos-0.4.0-ARM64.exe) · [Release notes and test route](docs/releases/v0.4.0.md)
 

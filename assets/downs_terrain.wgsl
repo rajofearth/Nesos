@@ -168,9 +168,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     let radius_m = length(shaped);
     let world_xz = focus.xz + shaped;
     let base_y = terrain_height(world_xz);
-    // Watertight circular handoff into Highland Mountains across 700..760 m.
-    let outer_skirt = smoothstep(700.0, 760.0, radius_m) * 14.0;
-    let world_pos = vec3<f32>(world_xz.x, base_y - outer_skirt, world_xz.y);
+    let world_pos = vec3<f32>(world_xz.x, base_y, world_xz.y);
     out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
     let norm_eps = max(0.65, radius_m * 0.006);

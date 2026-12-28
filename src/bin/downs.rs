@@ -92,6 +92,7 @@ fn main() {
             },
         ))
         .add_plugins((
+            (downs::rescue::RescuePlugin, downs::survey::SurveyPlugin),
             downs::grass::DownsGrassPlugin,
             downs::understory::UnderstoryPlugin,
             downs::river_life::RiverLifePlugin,

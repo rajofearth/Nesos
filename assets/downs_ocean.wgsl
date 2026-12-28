@@ -350,16 +350,12 @@ fn eval_ocean_waves(xz: vec2<f32>, t: f32, depth: f32, dz: f32, wind_amp: f32, d
 fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let ux = v.position.x; // [-1, 1]
-    let uz = v.position.z; // [0, 1]
+    let uz = v.position.z; // [-1, 1]
 
-    // Concentrated coastal X around snapped camera X, sweeping +-6 km to sea horizon
-    let world_x = focus.x + ux * (42.0 + 5963.0 * pow(abs(ux), 5.0));
-
-    // Keep small cells around the swimmer, including beyond the surf line.
-    let center_z = max(336.0, floor(focus.z * 4.0) * 0.25);
-    let qz = uz * 2.0 - 1.0;
-    let extent = select(center_z - 210.0, 6600.0, qz >= 0.0);
-    let world_z = center_z + qz * (38.0 + (extent - 38.0) * pow(abs(qz), 5.0));
+    // Concentrated resolution around the camera, reaching 6.6 km in every direction.
+    let world_x = focus.x + ux * (42.0 + 6558.0 * pow(abs(ux), 5.0));
+    // Symmetric coverage keeps continuous water beyond the south cove and outer island edges.
+    let world_z = focus.z + uz * (42.0 + 6558.0 * pow(abs(uz), 5.0));
 
     let base_xz = vec2<f32>(world_x, world_z);
     let bed_y = terrain_height(base_xz);
@@ -397,7 +393,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let water_depth = max(-bed_y, 0.0);
 
     // Discard cleanly far inland on dry high ground (zero wasted shading behind the dunes)
-    if p.y < 282.0 || bed_y > 0.55 {
+    if (p.y < 282.0 && length(p) < 5200.0) || bed_y > 0.55 {
         discard;
     }
 
@@ -588,7 +584,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let compression = max(0.0, -dot(wave.slope, normalize(vec2<f32>(-coastal_shore_slope_x(p.x), 1.0))));
     let background_foam = coverage * smoothstep(0.38, 0.84, web_raw + 0.15 * wave.breaker)
         * (0.4 + 0.6 * smoothstep(0.025, 0.17, compression));
-    let foam = max(background_foam, response.w * smoothstep(0.20, 0.68, web_raw));
+    var foam = max(background_foam, response.w * smoothstep(0.20, 0.68, web_raw));
+    // Intertidal whitewater/foam.wgsl sprite profile, sampled on the advected
+    // surface instead of a particle pass. See docs/third-party/Intertidal-LICENSE.txt.
+    let film = p * 16.0 + vec2<f32>(lace_b, web_raw) * 1.7;
+    let bubble_footprint = max(length(dpdx(film)), length(dpdy(film)));
+    if foam > 0.01 && bubble_footprint < 0.65 {
+        let seed = floor(film);
+        let jitter = vec2<f32>(hash21(seed), hash21(seed + 47.0)) - 0.5;
+        let uv = (fract(film) - 0.5 - jitter * 0.34) * 3.1;
+        let r2 = dot(uv, uv);
+        let falloff = max(0.0, 1.0 - r2);
+        let core = sqrt(max(0.0, 1.0 - r2 * 3.4));
+        let bubble = 0.58 * falloff * falloff + 0.42 * core;
+        foam = min(1.0, foam * (1.0 + (bubble - 0.09) * (1.0 - smoothstep(0.15, 0.65, bubble_footprint))));
+    }
     let foam_day = mix(vec3<f32>(0.90, 0.94, 0.96), vec3<f32>(0.98, 0.82, 0.68), dusk * 0.68);
     let foam_night = vec3<f32>(0.16, 0.24, 0.38);
     let foam_ndl = 0.48 + 0.52 * max(dot(N, sun_dir), 0.0);
@@ -626,6 +636,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         false,
     );
 
-    return vec4<f32>(final_rgb, alpha * smoothstep(282.0, 322.0, p.y));
+    return vec4<f32>(final_rgb, alpha * max(smoothstep(282.0, 322.0, p.y), smoothstep(5200.0, 5300.0, length(p))));
 }
 #endif

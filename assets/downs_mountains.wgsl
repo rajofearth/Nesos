@@ -124,7 +124,9 @@ fn coastal_shore_z(x: f32) -> f32 {
     let bay_dx = (x - 15.0) / 145.0;
     let cove_arc = 358.0 + 36.0 * smoothstep(0.0, 1.35, bay_dx * bay_dx);
     let wobble = 9.0 * sin(x * 0.017 + 0.6) + 4.5 * sin(x * 0.041 - 1.3);
-    return cove_arc + wobble;
+    let outer = smoothstep(360.0, 1550.0, abs(x));
+    let headland = 440.0 + 265.0*sin(x*0.0023) + 115.0*sin(x*0.0057+1.0) + 48.0*cos(x*0.011);
+    return cove_arc + wobble + outer*headland;
 }
 
 // Exact WGSL mirror of `apply_coastal_shelf` in `src/downs/mod.rs`.
@@ -177,9 +179,11 @@ fn apply_coastal_shelf(p: vec2<f32>, base_h: f32) -> f32 {
 }
 
 fn mountain_height(world_xz: vec2<f32>) -> f32 {
-    if world_xz.y > 700.0 { return -12.0; }
-    if world_xz.y > 380.0 { return apply_coastal_shelf(world_xz, 0.0); }
-    return apply_coastal_shelf(world_xz, inland_height(world_xz));
+    if world_xz.y > 1600.0 || length(world_xz) >= 6200.0 { return -12.0; }
+    if world_xz.y > 290.0 && world_xz.y >= coastal_shore_z(world_xz.x)-34.0 && length(world_xz) < 5200.0 { return apply_coastal_shelf(world_xz, 0.0); }
+    let coast_height = apply_coastal_shelf(world_xz, inland_height(world_xz));
+    let edge_distance = length(world_xz) + 103.0*sin(world_xz.x*0.003+world_xz.y*0.002) + 43.0*cos(world_xz.y*0.009-world_xz.x*0.005);
+    return mix(coast_height, -12.0, smoothstep(5450.0, 6050.0, edge_distance));
 }
 
 fn inland_height(world_xz: vec2<f32>) -> f32 {
@@ -215,8 +219,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     let radius = 640.0 * pow(10.65, rt);
     let world_xz = focus.xz + vec2<f32>(cos(ang), sin(ang)) * radius;
     let base_y = mountain_height(world_xz);
-    let inner_skirt = (1.0 - smoothstep(640.0, 700.0, radius)) * 14.0;
-    let world_pos = vec3<f32>(world_xz.x, base_y - inner_skirt, world_xz.y);
+    let world_pos = vec3<f32>(world_xz.x, base_y, world_xz.y);
 
     var out: VertexOutput;
     out.world_position = vec4<f32>(world_pos, 1.0);

@@ -81,11 +81,7 @@ impl Surf {
                     self.cells[src.y as usize * N + src.x as usize]
                 } else {
                     let p = ((origin + xy).as_vec2() + Vec2::splat(0.5)) * DX;
-                    let bed = if p.y >= coastal_shore_z(p.x) - 34.0 {
-                        super::super::apply_coastal_shelf(p, 0.0)
-                    } else {
-                        terrain_height(p)
-                    };
+                    let bed = terrain_height(p);
                     let blocked =
                         bed >= -0.025 || rocks.iter().any(|(c, r2)| c.distance_squared(p) < *r2);
                     Cell {
@@ -234,7 +230,7 @@ impl Surf {
         wind: f32,
         rain: f32,
     ) -> Vec4 {
-        if cam.z < 300.0 || cam.y > 42.0 {
+        if (cam.z < 300.0 && cam.xz().length() < 5200.0) || cam.y > 42.0 {
             self.origin = None;
             self.last = None;
             return Vec4::ZERO;

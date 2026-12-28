@@ -148,13 +148,12 @@ pub fn coast_aerial_view() -> Transform {
     Transform::from_xyz(p.x, y, p.y).looking_at(target, Vec3::Y)
 }
 
-/// Subdivided `[u in -1..1, v in 0..1]` ocean grid warped in `downs_ocean.wgsl`
-/// to concentrate vertex resolution in the breaking surf zone while reaching the 6.6 km horizon.
+/// Subdivided `[-1..1]²` ocean grid warped in `downs_ocean.wgsl` to cover all island edges.
 fn build_ocean_grid(nx: usize, nz: usize) -> Mesh {
     let mut pos = Vec::with_capacity((nx + 1) * (nz + 1));
     let mut idx = Vec::with_capacity(nx * nz * 6);
     for j in 0..=nz {
-        let v = j as f32 / nz as f32;
+        let v = (j as f32 / nz as f32) * 2.0 - 1.0;
         for i in 0..=nx {
             let u = (i as f32 / nx as f32) * 2.0 - 1.0;
             pos.push([u, 0.0, v]);
@@ -178,6 +177,21 @@ fn build_ocean_grid(nx: usize, nz: usize) -> Mesh {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
     .with_inserted_indices(Indices::U32(idx))
+}
+
+#[cfg(test)]
+mod ocean_grid_tests {
+    use super::*;
+
+    #[test]
+    fn ocean_grid_covers_both_sides_of_the_camera() {
+        let mesh = build_ocean_grid(8, 8);
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let min_z = positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+        let max_z = positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(min_z, -1.0);
+        assert_eq!(max_z, 1.0);
+    }
 }
 
 /// Sculpted organic weathered coastal granite boulder mesh (non-uniform stratified rock form).

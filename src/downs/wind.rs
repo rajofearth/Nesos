@@ -2,6 +2,8 @@
 //! Combines traveling damped-spring gust fronts (gokayfem/glsl-studies harmonics),
 //! intersecting cross-wind bands, and terrain-deflected curl eddies into an Rgba16Float texture
 //! sampled once per grass blade in downs_grass.wgsl and per pixel on distant hills/puddles.
+//! Blade-scale broad gust fronts are evaluated in the shared grass/flora shader, adapted from
+//! corporateshark/lightweightvk_ai under MIT; see `docs/third-party/lightweightvk_ai-grass-attribution.md`.
 
 use bevy::{
     asset::RenderAssetUsages,
