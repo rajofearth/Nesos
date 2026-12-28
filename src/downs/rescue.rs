@@ -58,6 +58,14 @@ struct Objective;
 fn save_path() -> std::path::PathBuf {
     SavedSettings::path().with_file_name("last-signal-v1.txt")
 }
+fn save_stage(path: &std::path::Path, stage: usize) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, stage.to_string())?;
+    std::fs::rename(tmp, path)
+}
 fn parse(s: &str) -> usize {
     s.trim()
         .parse()
@@ -164,9 +172,7 @@ fn update(
         };
         if next != signal.stage || signal.failed {
             let path = save_path();
-            signal.failed = std::fs::create_dir_all(path.parent().unwrap())
-                .and_then(|_| std::fs::write(path, next.to_string()))
-                .is_err();
+            signal.failed = save_stage(&path, next).is_err();
             signal.stage = next;
         }
     }
@@ -208,6 +214,16 @@ fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checkpoints_replace_previous_stage_on_disk() {
+        let file =
+            std::env::temp_dir().join(format!("nesos-signal-test-{}.txt", std::process::id()));
+        for stage in [1, 2, 3, 0] {
+            save_stage(&file, stage).unwrap();
+            assert_eq!(parse(&std::fs::read_to_string(&file).unwrap()), stage);
+        }
+        std::fs::remove_file(file).unwrap();
+    }
     #[test]
     fn run_requires_each_stop_on_foot() {
         let mut stage = 0;

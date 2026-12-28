@@ -85,12 +85,12 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 }
                 parent.spawn((
                     Text::new(format!(
-                        "  {}      N ↑     |     White  You      Gold  Objective      [J] {}  ",
+                        "  {}   N ↑   |   White You   Gold Goal   [J] {}",
                         s.name,
                         if i == 0 { "Island" } else { "Close" }
                     )),
                     TextFont {
-                        font_size: 15.,
+                        font_size: 14.,
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.02, 0.05, 0.06, 0.96)),

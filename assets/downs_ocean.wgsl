@@ -358,6 +358,15 @@ fn vertex(v: Vertex) -> VertexOutput {
     let world_z = focus.z + uz * (42.0 + 6558.0 * pow(abs(uz), 5.0));
 
     let base_xz = vec2<f32>(world_x, world_z);
+    // Leave a guard band before both fragment cutoffs. Vertices deep inland
+    // still project to the plane, so no stretched triangles cross the inlet.
+    if world_z < 200.0 && dot(base_xz,base_xz) < 4600.0 * 4600.0 {
+        out.world_position = vec4<f32>(world_x, 0.0, world_z, 1.0);
+        out.position = position_world_to_clip(out.world_position.xyz);
+        out.world_normal = vec3<f32>(0.0);
+        out.uv = vec2<f32>(2.0, -180.0);
+        return out;
+    }
     let bed_y = terrain_height(base_xz);
     let water_depth = max(-bed_y, 0.0);
     let shore_z = coastal_shore_z(world_x);

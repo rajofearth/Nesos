@@ -2,7 +2,7 @@
 //! Combines traveling damped-spring gust fronts (gokayfem/glsl-studies harmonics),
 //! intersecting cross-wind bands, and terrain-deflected curl eddies into an Rgba16Float texture
 //! sampled once per grass blade in downs_grass.wgsl and per pixel on distant hills/puddles.
-//! Blade-scale broad gust fronts are evaluated in the shared grass/flora shader, adapted from
+//! Broad gust fronts are evaluated once per wind texel, adapted from
 //! corporateshark/lightweightvk_ai under MIT; see `docs/third-party/lightweightvk_ai-grass-attribution.md`.
 
 use bevy::{
@@ -309,12 +309,17 @@ pub fn simulate(
             let deflect = Vec2::new(-grad.y, grad.x) * (dir1.dot(grad) * 0.35);
 
             let gust_wave = (g1 * 0.68 + g2 * 0.32).clamp(0.0, 1.2);
+            // LightweightVK gust fronts. The terrain, reeds and grass sample
+            // one velocity field instead of hashing eight corners per vertex.
+            let fronts = smooth_noise((p - dir1 * (7.0 * t)) * 0.006 + Vec2::new(3.0,1.0))
+                + 0.5 * smooth_noise((p - dir1 * (9.0 * t)) * 0.017 + Vec2::new(1.0,8.0));
+            let gain = (1.2 * (0.6 + 0.8 * fronts)).clamp(0.12,1.55);
             let vel = (dir1 * (base_gain + g1 * gust_gain)
                 + dir2 * (g2 * gust_gain * 0.42)
                 + perp1 * (smooth_noise(p * 0.031 + Vec2::new(t * 0.11, -t * 0.07)) * 0.28)
                 + curl
                 + deflect)
-                * ridge_boost;
+                * ridge_boost * gain;
 
             let idx = (gz * WIND_GRID + gx) * 8;
             let vals = [

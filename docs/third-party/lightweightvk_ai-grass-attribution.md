@@ -2,7 +2,7 @@
 
 Downs adapts the broad traveling grass gust-front technique from `samples/001_GrassField.h` in [corporateshark/lightweightvk_ai](https://github.com/corporateshark/lightweightvk_ai/tree/2b26222b888826d355df19b61199a7478401cb4b/samples), revision `2b26222b888826d355df19b61199a7478401cb4b`.
 
-The adapted behavior is in `assets/downs_grass.wgsl`: two world-locked value-noise bands advect downwind and modulate the existing blade wind swells. `assets/downs_flora.wgsl` imports that shared helper, so nearby meadow plants and fescue respond to the same broad fronts. The hash interpolation is expressed with Downs' existing `hash21`; the upstream tree system and mesh-shader pipeline are not included.
+The adapted behavior is in `src/downs/wind.rs`: two world-locked value-noise bands advect downwind and modulate the existing blade wind swells. Grass and flora sample the resulting wind texture, so nearby meadow plants and fescue respond to the same broad fronts. The hash interpolation is expressed with Downs' existing `hash21`; the upstream tree system and mesh-shader pipeline are not included.
 
 Copyright (c) 2025 Sergey Kosarevsky. Used and adapted under the MIT License. The upstream license notice and permission terms follow:
 

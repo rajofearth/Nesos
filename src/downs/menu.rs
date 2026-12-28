@@ -1551,7 +1551,7 @@ fn menu_input(
         } else if args.iter().any(|a| a == "--world") {
             menu.open = true;
             menu.tab = MenuTab::World;
-            menu.focus_idx = 1; // Character (location is read-only)
+            menu.focus_idx = 2; // Character
             *smoke_opened = true;
         } else if args.iter().any(|a| a == "--controls") {
             menu.open = true;
