@@ -1,0 +1,14 @@
+{
+  "name": "nesos-island",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build": "python build.py"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "three": "^0.188.0"
+  }
+}
