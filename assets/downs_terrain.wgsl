@@ -343,8 +343,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         coast_sand_mask = clamp(coast_zone * max(beach_grass_to_sand, smoothstep(-28.0, -6.0, dz_coast)), 0.0, 1.0);
 
         // Multi-scale golden beach sand with subtle wind ripples & fine mineral speckle
-        let grain_fine = textureSample(soil_tex, linear_sampler, p.xz * 0.85).rgb;
-        let grain_rot = textureSample(soil_tex, linear_sampler, rot_xz * 0.18 + vec2<f32>(0.21, 0.47)).rgb;
+        let grain_fine = textureSampleLevel(soil_tex, linear_sampler, p.xz * 0.85, 0.0).rgb;
+        let grain_rot = textureSampleLevel(soil_tex, linear_sampler, rot_xz * 0.18 + vec2<f32>(0.21, 0.47), 0.0).rgb;
         let grain_lum = clamp(dot(mix(grain_fine, grain_rot, 0.45), vec3<f32>(0.333)), 0.15, 0.95);
         let sand_ripple = sin(dz_coast * 4.4 + snoise(p.xz * 0.24) * 2.8) * 0.5 + 0.5;
         let dry_sand_base = mix(vec3<f32>(0.42, 0.34, 0.21), vec3<f32>(0.54, 0.45, 0.29), grain_lum);
@@ -482,9 +482,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var tuft_shadow = 1.0;
     var micro_tuft_ao = 1.0;
     if grass_zone > 0.01 {
-        let clump_here = textureSample(clump_tex, linear_sampler, p.xz / 14.0).a;
-        let clump_near = textureSample(clump_tex, linear_sampler, (p.xz + sun_slope * 0.28) / 14.0).a;
-        let clump_far = textureSample(clump_tex, linear_sampler, (p.xz + sun_slope * 0.68) / 14.0).a;
+        let clump_here = textureSampleLevel(clump_tex, linear_sampler, p.xz / 14.0, 0.0).a;
+        let clump_near = textureSampleLevel(clump_tex, linear_sampler, (p.xz + sun_slope * 0.28) / 14.0, 0.0).a;
+        let clump_far = textureSampleLevel(clump_tex, linear_sampler, (p.xz + sun_slope * 0.68) / 14.0, 0.0).a;
         let clump_cast = max(clump_near, clump_far * 0.65);
         tuft_shadow = 1.0 - 0.34 * smoothstep(0.26, 0.88, clump_cast) * grass_zone;
         let micro_crevice = 0.88 + 0.12 * smoothstep(0.15, 0.65, turf_fine.g);

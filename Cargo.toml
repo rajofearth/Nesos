@@ -4,7 +4,24 @@ version = "0.6.1"
 edition = "2024"
 
 [dependencies]
-bevy = "0.17.3"
+bevy = { version = "0.17.3", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { version = "0.17.3", features = ["default"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+bevy = { version = "0.17.3", default-features = false, features = [
+    "std", "async_executor", "animation", "bevy_audio", "bevy_post_process",
+    "bevy_anti_alias", "bevy_gltf", "bevy_log", "bevy_pbr", "bevy_ui_render",
+    "bevy_winit", "default_font", "png", "tonemapping_luts", "zstd_rust",
+    "vorbis", "webgpu", "reflect_auto_register", "bevy_state", "bevy_input_focus",
+] }
+
+[profile.web]
+inherits = "release"
+opt-level = 2
+codegen-units = 64
 
 [features]
 portable = []

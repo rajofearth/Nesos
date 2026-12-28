@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,"><title>Nēsos · Rolling Downs</title>
+<style>
+  body { margin:0; background:#122323; color:#f5f2e4; font:16px/1.55 system-ui,sans-serif }
+  main,canvas { position:fixed; inset:0; margin:auto }
+  main { display:grid; place-content:center; padding:2rem; text-align:center; background:#122323 }
+  main[hidden] { display:none }
+  h1 { font:normal clamp(3rem,10vw,6rem) Georgia,serif; margin:0; letter-spacing:.04em }
+  p { margin:.4rem auto; max-width:36rem }
+  button { background:#e0d299; color:#122323; font:inherit; font-weight:600;
+           border:0; padding:.75rem 2rem; margin:1.6rem auto; border-radius:.25rem; cursor:pointer }
+  #status { color:#e0d299 }
+  canvas { width:var(--w) !important; height:var(--h) !important;
+           left:50%; top:50%; right:auto; bottom:auto;
+           transform:translate(-50%,-50%) scale(var(--zoom));
+           touch-action:none; outline:none }
+</style>
+<canvas id="game" tabindex="0" width="1280" height="800" aria-label="Rolling Downs"></canvas>
+<main>
+  <h1>Nēsos</h1>
+  <p>Rolling Downs</p>
+  <button hidden>Enter the island</button>
+  <p id="status" role="status">Checking WebGPU…</p>
+  <p>WASD to walk · Drag to look · Shift to run · Esc for settings<br>
+     2 river · 4 grove · 6 coast · P scenic walk · M mute</p>
+</main>
+<script type="module">
+const panel = document.querySelector('main')
+const button = document.querySelector('button')
+const status = document.querySelector('#status')
+const game = document.querySelector('#game')
+// Keep the drawing buffer at 1280 � 800 even on Retina displays.
+function fit() {
+  game.style.setProperty('--w', (1280 / devicePixelRatio) + 'px')
+  game.style.setProperty('--h', (800 / devicePixelRatio) + 'px')
+  game.style.setProperty('--zoom', devicePixelRatio * Math.min(innerWidth / 1280, innerHeight / 800))
+}
+fit()
+window.addEventListener('resize', fit)
+let failed = false
+function fail(message) {
+  failed = true
+  panel.hidden = button.hidden = false
+  status.textContent = message
+  button.textContent = 'Retry'
+  button.onclick = () => location.reload()
+}
+window.nesosReady = () => {
+  if (failed) return
+  panel.hidden = true
+  game.focus()
+}
+const crash = 'The game stopped. Reload or try Chrome with hardware acceleration enabled.'
+window.addEventListener('unhandledrejection', event => {
+  if (!String(event.reason).includes('Using exceptions for control flow')) fail(crash)
+})
+window.addEventListener('error', event => {
+  if (!event.message.includes('Using exceptions for control flow')) fail(crash)
+})
+async function prepare() {
+  if (!isSecureContext || location.protocol === 'file:') {
+    return fail('Open the HTTPS play link or run a local server on localhost.')
+  }
+  if (!await navigator.gpu?.requestAdapter()) {
+    return fail('WebGPU is unavailable. Try an updated Chrome with hardware acceleration on.')
+  }
+  status.textContent = 'Loading the island…'
+  const [{default: init}, module] = await Promise.all([
+    import('./downs.js'), WebAssembly.compileStreaming(fetch('./downs_bg.wasm'))
+  ])
+  status.textContent = 'Sound starts when you enter.'
+  button.hidden = false
+  button.onclick = () => {
+    button.hidden = true
+    status.textContent = 'Preparing terrain and shaders…'
+    // Create Bevy and its Web Audio context after the click.
+    init({module_or_path: module})
+  }
+}
+prepare().catch(error => {
+  console.error(error)
+  fail('Could not load the game. Check your connection and the server’s WebAssembly MIME type.')
+})
+</script>
+</html>

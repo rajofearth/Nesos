@@ -7,9 +7,12 @@
 }
 #import "downs_mountains.wgsl"::mountain_height
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> lighting: vec4<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(1) var<uniform> sky_state: vec4<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(2) var<uniform> focus: vec4<f32>;
+struct WaterView {
+    lighting: vec4<f32>,
+    sky_state: vec4<f32>,
+    focus: vec4<f32>,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> water_view: WaterView;
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var clouds_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var linear_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var pebbles_tex: texture_2d<f32>;
@@ -271,10 +274,10 @@ fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let raw = v.position.xz;
     let span = select(125.0, 165.0, view.world_position.y <= 0.0);
-    let xz = focus.xz + raw * (13.0 + span * dot(raw, raw));
+    let xz = water_view.focus.xz + raw * (13.0 + span * dot(raw, raw));
     let p = vec3<f32>(xz.x, terrain_height(xz), xz.y);
     out.world_position = vec4<f32>(p, 1.0);
-    out.position = position_world_to_clip(apparent_position(p, view.world_position, focus.y));
+    out.position = position_world_to_clip(apparent_position(p, view.world_position, water_view.focus.y));
     out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
     return out;
 }
@@ -286,19 +289,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if p.y > clip_y { discard; }
     let eye = view.world_position - p;
     let V = normalize(eye);
-    let day = lighting.w;
+    let day = water_view.lighting.w;
     // Short travelling wavelets refract the pebble detail more finely
     // than the shared geometric refraction of the bed and the fish.
-    let wave = swell(p.xz * 1.72 - focus.y * vec2<f32>(0.63, 1.46));
+    let wave = swell(p.xz * 1.72 - water_view.focus.y * vec2<f32>(0.63, 1.46));
     let refr_scale = select(0.006, 0.0, view.world_position.y <= 0.0);
     let uv = p.xz * 0.55 + wave.yz * min(1.0, -p.y) * refr_scale;
     let stones = textureSample(pebbles_tex, linear_sampler, uv).rgb;
     let shade = textureSampleLevel(woods, linear_sampler, fract(p.xz / 1024.0), 0.0).r;
     let sun = (1.0 - shade * 0.75) * (1.0 - 0.74 * weather_info.z);
     let diffuse = mix(vec3<f32>(0.055, 0.08, 0.14), vec3<f32>(0.32, 0.36, 0.39)
-        + vec3<f32>(1.55, 1.37, 1.08) * sun * max(lighting.y, 0.0), day);
+        + vec3<f32>(1.55, 1.37, 1.08) * sun * max(water_view.lighting.y, 0.0), day);
     let bed = stones * vec3<f32>(0.80, 0.77, 0.64) * diffuse;
-    return vec4<f32>(underwater(bed, p, view.world_position, V, focus.y, day, sun), 1.0);
+    return vec4<f32>(underwater(bed, p, view.world_position, V, water_view.focus.y, day, sun), 1.0);
 }
 #else
 // Front-to-back coverage along a reflected ray. The first samples follow the
@@ -359,8 +362,8 @@ fn vertex(v: Vertex) -> VertexOutput {
     // remains a continuous reflective ribbon even when viewing from y = 130 m.
     let lin_span = mix(28.0, 96.0, high_alt);
     let quad_span = mix(720.0, 1370.0, high_alt);
-    let world_xz = focus.xz + raw * (lin_span + quad_span * r * r);
-    let t = focus.y;
+    let world_xz = water_view.focus.xz + raw * (lin_span + quad_span * r * r);
+    let t = water_view.focus.y;
     let bed_y = terrain_height(world_xz);
     let dist_xz = length(world_xz - view.world_position.xz);
     let near = (1.0 - smoothstep(18.0, 75.0, dist_xz))
@@ -393,7 +396,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let eye = view.world_position - in.world_position.xyz;
     let dist = length(eye);
     let V = eye / max(dist, 0.001);
-    let t = focus.y;
+    let t = water_view.focus.y;
     let footprint = length(fwidth(p));
 
     // At high altitude, clip distant altitude-lifted corridor fragments cleanly to the exact
@@ -587,11 +590,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let N = normalize(vec3<f32>(slope.x, 1.0, slope.y));
-    let sun_dir = normalize(lighting.xyz);
-    let day = clamp(lighting.w, 0.0, 1.0);
-    let dusk = (1.0 - smoothstep(0.08, 0.36, lighting.y)) * day;
-    let cd = textureSampleLevel(clouds_tex, linear_sampler, p / 520.0 - sky_state.xy, 0.0).r;
-    let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
+    let sun_dir = normalize(water_view.lighting.xyz);
+    let day = clamp(water_view.lighting.w, 0.0, 1.0);
+    let dusk = (1.0 - smoothstep(0.08, 0.36, water_view.lighting.y)) * day;
+    let cd = textureSampleLevel(clouds_tex, linear_sampler, p / 520.0 - water_view.sky_state.xy, 0.0).r;
+    let csh = 1.0 - 0.36 * day * smoothstep(0.84 - water_view.sky_state.z, 1.12 - water_view.sky_state.z, cd);
     let sun_col = mix(vec3<f32>(0.32, 0.44, 0.68), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
     // === BlueprintBin Jerlov Optics: Smooth ~0.33 m waterline transition around wave height W ===

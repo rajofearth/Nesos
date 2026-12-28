@@ -108,10 +108,14 @@ impl Default for SavedSettings {
         Self {
             fullscreen: false,
             res_idx: 0,
-            quality: QualityPreset::High,
+            quality: if cfg!(target_arch = "wasm32") {
+                QualityPreset::Performance
+            } else {
+                QualityPreset::High
+            },
             aa: AntiAliasing::Fxaa,
             fov_idx: 2,
-            vsync: false,
+            vsync: cfg!(target_arch = "wasm32"),
             volume_idx: 4,
             hud_idx: 0,
             sens_idx: 1,
@@ -222,12 +226,18 @@ impl SavedSettings {
     }
 
     pub fn load_from_disk() -> Self {
+        if cfg!(target_arch = "wasm32") {
+            return Self::default();
+        }
         std::fs::read_to_string(Self::path())
             .map(|s| Self::parse(&s))
             .unwrap_or_default()
     }
 
     pub fn save_to_disk(self) {
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
         let path = Self::path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -266,11 +276,14 @@ impl RowId {
     fn rows_for(tab: MenuTab) -> &'static [Self] {
         match tab {
             MenuTab::Video => &[
+                #[cfg(not(target_arch = "wasm32"))]
                 Self::Fullscreen,
+                #[cfg(not(target_arch = "wasm32"))]
                 Self::Resolution,
                 Self::Quality,
                 Self::AntiAliasing,
                 Self::FieldOfView,
+                #[cfg(not(target_arch = "wasm32"))]
                 Self::VSync,
                 Self::Sound,
                 Self::MouseSpeed,
@@ -1263,13 +1276,29 @@ fn setup_ui(
                         },
                     ))
                     .with_children(|v| {
-                        spawn_toggle_row(v, &art, MenuTab::Video, 0, RowId::Fullscreen, "Fullscreen");
-                        spawn_stepper_row(v, &art, MenuTab::Video, 1, RowId::Resolution, "Resolution");
+                        #[cfg(not(target_arch = "wasm32"))]
+                        spawn_toggle_row(
+                            v,
+                            &art,
+                            MenuTab::Video,
+                            0,
+                            RowId::Fullscreen,
+                            "Fullscreen",
+                        );
+                        #[cfg(not(target_arch = "wasm32"))]
+                        spawn_stepper_row(
+                            v,
+                            &art,
+                            MenuTab::Video,
+                            1,
+                            RowId::Resolution,
+                            "Resolution",
+                        );
                         spawn_segmented_row(
                             v,
                             &art,
                             MenuTab::Video,
-                            2,
+                            video_index(2),
                             RowId::Quality,
                             "Quality",
                             &["High", "Balanced", "Low"],
@@ -1278,7 +1307,7 @@ fn setup_ui(
                             v,
                             &art,
                             MenuTab::Video,
-                            3,
+                            video_index(3),
                             RowId::AntiAliasing,
                             "Anti-aliasing",
                             &["FXAA", "4× MSAA", "TAA", "Off"],
@@ -1287,17 +1316,25 @@ fn setup_ui(
                             v,
                             &art,
                             MenuTab::Video,
-                            4,
+                            video_index(4),
                             RowId::FieldOfView,
                             "Field of view",
                         );
+                        #[cfg(not(target_arch = "wasm32"))]
                         spawn_toggle_row(v, &art, MenuTab::Video, 5, RowId::VSync, "VSync");
-                        spawn_slider_row(v, &art, MenuTab::Video, 6, RowId::Sound, "Sound");
+                        spawn_slider_row(
+                            v,
+                            &art,
+                            MenuTab::Video,
+                            video_index(6),
+                            RowId::Sound,
+                            "Sound",
+                        );
                         spawn_segmented_row(
                             v,
                             &art,
                             MenuTab::Video,
-                            7,
+                            video_index(7),
                             RowId::MouseSpeed,
                             "Mouse speed",
                             &["Slow", "Normal", "Fast"],
@@ -1306,7 +1343,7 @@ fn setup_ui(
                             v,
                             &art,
                             MenuTab::Video,
-                            8,
+                            video_index(8),
                             RowId::Hud,
                             "HUD",
                             &["Minimal", "Detailed", "Off"],
@@ -1395,6 +1432,7 @@ fn setup_ui(
                         control_row(c, &art, "Toggle camera view", "V");
                         control_row(c, &art, "Toggle torch", "F");
                         control_row(c, &art, "Scenic walk", "P");
+                        #[cfg(not(target_arch = "wasm32"))]
                         control_row(c, &art, "Fullscreen", "F11");
                         control_row(c, &art, "Settings", "Esc");
                     });
@@ -1461,9 +1499,11 @@ fn setup_ui(
                                 ..default()
                             })
                             .with_children(|right| {
-                                for (act, label) in
-                                    [(Action::Reset, "Reset"), (Action::Quit, "Quit game")]
-                                {
+                                for (act, label) in [
+                                    (Action::Reset, "Reset"),
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    (Action::Quit, "Quit game"),
+                                ] {
                                     right
                                         .spawn((
                                             Button,
@@ -1515,7 +1555,7 @@ fn menu_input(
         if args.iter().any(|a| a == "--settings" || a == "--menu") {
             menu.open = true;
             menu.tab = MenuTab::Video;
-            menu.focus_idx = 3; // Anti-aliasing
+            menu.focus_idx = video_index(3); // Anti-aliasing
             *smoke_opened = true;
         } else if args.iter().any(|a| a == "--world") {
             menu.open = true;
@@ -1530,7 +1570,7 @@ fn menu_input(
         }
     }
 
-    if !state.smoke && keys.just_pressed(KeyCode::F11) {
+    if !cfg!(target_arch = "wasm32") && !state.smoke && keys.just_pressed(KeyCode::F11) {
         menu.settings.fullscreen = !menu.settings.fullscreen;
         menu.dirty_save = true;
     }
@@ -1657,7 +1697,7 @@ fn apply_menu_changes(
         };
     }
 
-    if !menu.smoke {
+    if !menu.smoke && !cfg!(target_arch = "wasm32") {
         if menu.open {
             if !win.1.visible || win.1.grab_mode != CursorGrabMode::None {
                 win.1.visible = true;
@@ -2064,5 +2104,14 @@ mod tests {
         menu.settings.fullscreen = true;
         assert_eq!(menu.row_value_label(RowId::Resolution), "Windowed only");
         assert!(RowId::Resolution.note(true).contains("fullscreen"));
+    }
+}
+
+// Browser display mode, resolution and presentation are fixed by the page.
+fn video_index(index: usize) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        index - if index > 5 { 3 } else { 2 }
+    } else {
+        index
     }
 }

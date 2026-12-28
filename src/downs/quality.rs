@@ -166,6 +166,15 @@ impl QualityPreset {
                 flora_distance: 0.78,
                 blade_width_mul: 1.08,
             },
+            #[cfg(target_arch = "wasm32")]
+            Self::Performance => GrassQualityBudget {
+                fescue_density: 0.34,
+                flora_density: 0.32,
+                fescue_distance: 0.58,
+                flora_distance: 0.52,
+                blade_width_mul: 1.32,
+            },
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Performance => GrassQualityBudget {
                 fescue_density: 0.56,
                 flora_density: 0.48,
@@ -190,7 +199,9 @@ impl QualityPreset {
                 }
             }
             Self::Performance => {
-                if win_width > 1280 {
+                if cfg!(target_arch = "wasm32") {
+                    0.625
+                } else if win_width > 1280 {
                     0.67
                 } else {
                     0.85
@@ -761,6 +772,8 @@ fn init_hud_and_quality(
 fn hint_copy(tour_active: bool) -> &'static str {
     if tour_active {
         "Scenic walk  |  move or look to take control  |  Esc menu  |  P stop  |  H help"
+    } else if cfg!(target_arch = "wasm32") {
+        "Drag to look  |  WASD move  |  Esc menu  |  V camera  |  P scenic walk  |  M mute"
     } else {
         "Esc menu  |  WASD move  |  V camera  |  P scenic walk  |  F11 fullscreen  |  H help"
     }

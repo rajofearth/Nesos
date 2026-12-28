@@ -516,11 +516,12 @@ impl Material for DownsMountainsMat {
 pub struct DownsWaterMat {
     #[texture(12)]
     pub sky_radiance: Handle<Image>,
+    // Share one buffer so the river extension fits the WebGPU 12-buffer limit.
     #[uniform(0)]
     pub lighting: Vec4,
-    #[uniform(1)]
+    #[uniform(0)]
     pub sky_state: Vec4,
-    #[uniform(2)]
+    #[uniform(0)]
     pub focus: Vec4,
     #[texture(3)]
     #[sampler(4)]
@@ -1008,7 +1009,7 @@ pub fn setup(
             ));
         });
 
-    if !smoke {
+    if !smoke && !cfg!(target_arch = "wasm32") {
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;
     }

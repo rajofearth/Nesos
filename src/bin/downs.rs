@@ -7,6 +7,12 @@ mod downs;
 
 use bevy::prelude::*;
 
+#[cfg(target_arch = "wasm32")]
+fn resolve_asset_path() -> String {
+    "assets".into()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_asset_path() -> String {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -24,17 +30,25 @@ fn resolve_asset_path() -> String {
 
 fn main() {
     let launch = downs::quality::LaunchConfig::from_env();
-    App::new()
-        .insert_resource(launch)
+    let mut app = App::new();
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(PreUpdate, drag_look.after(bevy::input::InputSystems))
+        .add_systems(Last, report_ready);
+    app.insert_resource(launch)
         .insert_resource(ClearColor(Color::srgb(0.52, 0.68, 0.85)))
         .add_plugins((
             DefaultPlugins
                 .set(AssetPlugin {
+                    #[cfg(target_arch = "wasm32")]
+                    meta_check: bevy::asset::AssetMetaCheck::Never,
                     file_path: resolve_asset_path(),
                     ..default()
                 })
                 .set(bevy::render::RenderPlugin {
                     render_creation: bevy::render::settings::WgpuSettings {
+                        #[cfg(target_arch = "wasm32")]
+                        backends: Some(bevy::render::settings::Backends::BROWSER_WEBGPU),
+                        #[cfg(not(target_arch = "wasm32"))]
                         backends: Some(bevy::render::settings::Backends::from_env().unwrap_or(
                             bevy::render::settings::Backends::VULKAN
                                 | bevy::render::settings::Backends::DX12,
@@ -46,6 +60,8 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
+                        #[cfg(target_arch = "wasm32")]
+                        canvas: Some("#game".into()),
                         title: "Nēsos  /  Rolling Downs".into(),
                         mode: if launch.fullscreen {
                             bevy::window::WindowMode::BorderlessFullscreen(
@@ -59,8 +75,11 @@ fn main() {
                         } else {
                             bevy::window::PresentMode::AutoNoVsync
                         },
-                        resolution: bevy::window::WindowResolution::new(launch.width, launch.height)
-                            .with_scale_factor_override(1.0),
+                        resolution: bevy::window::WindowResolution::new(
+                            launch.width,
+                            launch.height,
+                        )
+                        .with_scale_factor_override(1.0),
                         ..default()
                     }),
                     ..default()
@@ -128,4 +147,29 @@ fn main() {
                 .chain(),
         )
         .run();
+}
+
+// Leave Escape and the cursor to the browser. Trackpads can drag in short strokes.
+#[cfg(target_arch = "wasm32")]
+fn drag_look(
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut motion: ResMut<bevy::input::mouse::AccumulatedMouseMotion>,
+) {
+    if !buttons.pressed(MouseButton::Left) {
+        motion.delta = Vec2::ZERO;
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn report_ready(mut frames: Local<u8>) {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name = nesosReady)]
+        fn ready();
+    }
+    if *frames == 5 {
+        ready();
+    }
+    *frames = frames.saturating_add(1);
 }
