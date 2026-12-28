@@ -16,6 +16,9 @@ use super::{
     weather::WeatherState, wind::WindField,
 };
 
+#[path = "surf.rs"]
+mod surf;
+
 const MAX_ROCK_COLLARS: usize = 16;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -35,6 +38,10 @@ pub struct DownsOceanMat {
     pub weather_info: Vec4,
     #[uniform(7)]
     pub rock_collars: [Vec4; MAX_ROCK_COLLARS],
+    #[texture(8)]
+    pub surf: Handle<Image>,
+    #[uniform(9)]
+    pub surf_map: Vec4,
 }
 
 impl Material for DownsOceanMat {
@@ -421,6 +428,7 @@ fn coastal_boulder_specs() -> &'static [CoastalBoulderSpec] {
 fn setup_coast(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut ocean_mats: ResMut<Assets<DownsOceanMat>>,
     mut rock_mats: ResMut<Assets<CoastRockMat>>,
     state: Res<SceneState>,
@@ -438,6 +446,10 @@ fn setup_coast(
         let rad = 0.5 * (s.scale.x + s.scale.z) * 0.92;
         rock_collars[idx] = Vec4::new(s.x, wz, rad, s.foam_strength);
     }
+
+    let patch = surf::Surf::new(&mut images);
+    let surf = patch.texture.clone();
+    commands.insert_resource(patch);
 
     // 1. Subdivided coastal ocean grid covering the bay out to the 6.6 km distant sea horizon.
     commands.spawn((
@@ -457,6 +469,8 @@ fn setup_coast(
             sky_radiance: state.sky_radiance.clone(),
             weather_info: initial_weather,
             rock_collars,
+            surf,
+            surf_map: Vec4::ZERO,
         })),
         bevy::camera::visibility::NoFrustumCulling,
         NotShadowCaster,
@@ -500,6 +514,11 @@ fn setup_coast(
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_coast(
+    mut patch: ResMut<surf::Surf>,
+    mut images: ResMut<Assets<Image>>,
+    player: Res<super::player::View>,
+    menu: Res<super::menu::MenuState>,
+    time: Res<Time>,
     state: Res<SceneState>,
     wind_field: Res<WindField>,
     weather: Res<WeatherState>,
@@ -519,7 +538,17 @@ fn update_coast(
     let snap_x = (cam_pos.x * 4.0).floor() * 0.25;
     let focus = Vec4::new(snap_x, wind_field.time, cam_pos.z, weather.wetness);
 
+    let contact = player.contact(cam_pos.xz());
+    let surf_map = patch.advance(
+        &mut images,
+        cam_pos,
+        if player.is_flying() { None } else { Some(contact) },
+        if menu.is_open() { 0.0 } else { time.delta_secs() },
+        wind_strength,
+        weather.rain_intensity,
+    );
     for (_, m) in ocean_mats.iter_mut() {
+        m.surf_map = surf_map;
         m.lighting = lighting;
         m.sky_state = sky_state;
         m.focus = focus;

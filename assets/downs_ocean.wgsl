@@ -34,6 +34,17 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var rock_tex: texture_2d<f32>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(7) var<uniform> rock_collars: array<vec4<f32>, 16>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(8) var surf_state: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(9) var<uniform> surf_map: vec4<f32>;
+
+fn local_surf(xz: vec2<f32>) -> vec4<f32> {
+    let uv = (xz - surf_map.xy) * surf_map.z;
+    let edge = 0.5 - max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    if edge <= 0.0 || surf_map.w <= 0.0 { return vec4<f32>(0.0); }
+    let data = textureSampleLevel(surf_state, linear_sampler, uv, 0.0);
+    let field = (255.0 * data.rgb - vec3<f32>(128.0)) / vec3<f32>(400.0, 200.0, 200.0);
+    return vec4<f32>(field, data.a) * smoothstep(0.0, 0.06, edge);
+}
 #endif
 
 const PI: f32 = 3.14159265359;
@@ -362,7 +373,7 @@ fn vertex(v: Vertex) -> VertexOutput {
 
     // Slightly lift thin shoreline swash sheet above the beach face to prevent Z-fighting on wet sand
     let swash_lift = select(0.0, 0.028 * (1.0 - smoothstep(0.0, 0.45, bed_y)), bed_y >= -0.05 && bed_y < 0.45 && dz > -16.0);
-    let world_pos = vec3<f32>(base_xz.x, w.disp.y * (0.27 + 0.73 * smoothstep(8.0, 30.0, cam_dist)) + swash_lift, base_xz.y);
+    let world_pos = vec3<f32>(base_xz.x, local_surf(base_xz).x + w.disp.y * (0.27 + 0.73 * smoothstep(8.0, 30.0, cam_dist)) + swash_lift, base_xz.y);
 
     out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
@@ -415,7 +426,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let w_a = swell(turn1 * p * vec2<f32>(0.34, 0.56) + vec2<f32>(0.22, 0.78) * t * wind_speed);
     let w_b = swell(turn2 * p * vec2<f32>(0.62, 0.84) + vec2<f32>(-0.46, 0.92) * t * wind_speed);
-    var slope = wave.slope
+    let response = local_surf(p);
+    var slope = wave.slope + response.yz
         + (transpose(turn1) * w_a.yz * 0.085 + transpose(turn2) * w_b.yz * 0.062) * (0.28 + 0.72 * mid_fade);
 
     var rip_h = w_a.x * 0.55 + w_b.x * 0.45;
@@ -574,8 +586,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Thin films transmit the colour below. Reserve white for dense, broken crests.
     // Use compression along the refracted wave direction to locate active foam.
     let compression = max(0.0, -dot(wave.slope, normalize(vec2<f32>(-coastal_shore_slope_x(p.x), 1.0))));
-    let foam = coverage * smoothstep(0.38, 0.84, web_raw + 0.15 * wave.breaker)
+    let background_foam = coverage * smoothstep(0.38, 0.84, web_raw + 0.15 * wave.breaker)
         * (0.4 + 0.6 * smoothstep(0.025, 0.17, compression));
+    let foam = max(background_foam, response.w * smoothstep(0.20, 0.68, web_raw));
     let foam_day = mix(vec3<f32>(0.90, 0.94, 0.96), vec3<f32>(0.98, 0.82, 0.68), dusk * 0.68);
     let foam_night = vec3<f32>(0.16, 0.24, 0.38);
     let foam_ndl = 0.48 + 0.52 * max(dot(N, sun_dir), 0.0);
