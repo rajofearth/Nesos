@@ -181,7 +181,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         beam::install(app);
         let smoke = std::env::args().any(|a| a == "--smoke");
-        let aerial = std::env::args().any(|a| a == "--coast-aerial" || a == "--north");
+        let aerial = super::deck_study::enabled() || std::env::args().any(|a| a == "--coast-aerial" || a == "--north");
         let saved_third = if smoke {
             false
         } else {

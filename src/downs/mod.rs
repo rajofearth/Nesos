@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod coast;
+pub mod deck_study;
 pub mod fauna;
 pub mod field;
 pub mod fireflies;
@@ -871,7 +872,9 @@ pub fn setup(
     grading.midtones.contrast = 1.07;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if smoke && std::env::args().any(|a| a == "--ferry") {
+    let initial_cam = if deck_study::enabled() {
+        deck_study::camera()
+    } else if smoke && std::env::args().any(|a| a == "--ferry") {
         Transform::from_xyz(76.,terrain_height(Vec2::new(76.,339.))+1.75,339.).looking_at(Vec3::new(62.,9.,388.),Vec3::Y)
     } else if smoke && std::env::args().any(|a| a == "--north") {
         Transform::from_xyz(0., 160., -6180.).looking_at(Vec3::new(0.,0.,-5800.), Vec3::Y)

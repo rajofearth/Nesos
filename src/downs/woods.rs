@@ -512,6 +512,17 @@ pub fn update(
             c.entity(e).despawn();
         }
         w.trees = stands(origin);
+        if super::deck_study::enabled() {
+            for (x,z,size,angle,kind) in [
+                (-94.,357.,2.1,0.2,1),(-98.,354.,1.65,2.4,2),
+                (-107.,348.,2.4,0.9,6),(-116.,348.,1.74,1.3,0),
+                (-88.,355.,1.57,3.4,6),(-81.,351.,2.32,1.5,1),
+                (-77.,348.,1.95,1.6,0),(-72.,344.,1.7,2.3,6),
+                (-65.,339.,1.93,0.2,2),(-56.,334.,2.32,1.4,1),
+            ] {
+                w.trees.push(Tree::new(Vec2::new(x,z),size,angle,1.12).species(kind));
+            }
+        }
         w.distant = Some(
             c.spawn((
                 Mesh3d(meshes.add(distant(&w.trees))),
