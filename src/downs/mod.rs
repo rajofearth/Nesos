@@ -872,7 +872,7 @@ pub fn setup(
     grading.highlights.gain = 1.00;
 
     let initial_cam = if smoke && std::env::args().any(|a| a == "--ferry") {
-        Transform::from_xyz(-78.,4.8,357.).looking_at(Vec3::new(-74.,2.,405.),Vec3::Y)
+        Transform::from_xyz(76.,terrain_height(Vec2::new(76.,339.))+1.75,339.).looking_at(Vec3::new(62.,2.,388.),Vec3::Y)
     } else if smoke && std::env::args().any(|a| a == "--north") {
         Transform::from_xyz(0., 160., -6180.).looking_at(Vec3::new(0.,0.,-5800.), Vec3::Y)
     } else if smoke && std::env::args().any(|a| a == "--signal") {

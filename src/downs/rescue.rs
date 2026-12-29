@@ -58,7 +58,7 @@ const SITES: [Site; 6] = [
         action: "Send call",
     },
     Site {
-        p: Vec2::new(-78., 357.),
+        p: Vec2::new(76., 339.),
         asset: "",
         task: "MARA   /   I see your light. Meet me on the sand.\nFollow the gold marker to the waterline.",
         action: "Light the landing",

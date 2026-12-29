@@ -150,14 +150,14 @@ pub fn sail(
     } else {
         Visibility::Hidden
     };
-    let target = if signal.stage >= 6 { 405. } else { 451. };
+    let target = if signal.stage >= 6 { 388. } else { 434. };
     let z = if pose.translation.z == 0. {
         target
     } else {
         pose.translation.z
             + (target - pose.translation.z) * (1. - (-time.delta_secs() * 0.125).exp())
     };
-    pose.translation = Vec3::new(-78. + 12. * (t * 0.07).sin(), 0.12 * (t * 1.3).sin(), z);
+    pose.translation = Vec3::new(62. + 3. * (t * 0.07).sin(), 0.12 * (t * 1.3).sin(), z);
     pose.rotation = Quat::from_euler(
         EulerRot::YXZ,
         0.18,
