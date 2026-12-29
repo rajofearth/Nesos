@@ -50,7 +50,8 @@ impl Plugin for PlayerPlugin {
             .insert_resource(View {
                 third: std::env::args().any(|a| a == "--third") || saved_third,
                 stride: smoke && std::env::args().any(|a| a == "--stride"),
-                grounded: true,
+                grounded: !super::deck_study::enabled(),
+                flying: super::deck_study::enabled(),
                 boom_clear: 1.0,
                 ..default()
             })

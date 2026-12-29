@@ -115,6 +115,7 @@ fn main() {
             )
                 .chain(),
         )
+        .add_systems(PostStartup, downs::deck_study::setup.run_if(downs::deck_study::enabled))
         .add_systems(
             Update,
             (
