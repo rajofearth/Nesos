@@ -1,6 +1,6 @@
 # Nēsos | The Crossing
 
-[Windows playtest](https://github.com/rajofearth/Nesos/releases/tag/v0.7.0-alpha.3) | [Controls and notes](docs/releases/v0.7.0-alpha.3.md)
+[Windows playtest](https://github.com/rajofearth/Nesos/releases/tag/v0.7.0-alpha.4) | [Controls and notes](docs/releases/v0.7.0-alpha.4.md)
 
 Run `cargo run --release --bin downs`. Choose a character in **Esc > World**, press **V** to see them, **J** for the map and **E** to interact. Start at the first aid kit in the meadow.
 
