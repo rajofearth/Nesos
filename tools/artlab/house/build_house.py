@@ -1,17 +1,26 @@
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import numpy as np, trimesh, math, random
+from courtyard import chipped_block,courtyard,skin
+from planting import bark_skin
+
 random.seed(21)
 OUT=Path(__file__).resolve().parents[3]/'assets/artlab/house/house.glb'
 scene=trimesh.Scene()
 def mat(name,color): return trimesh.visual.material.PBRMaterial(name=name,baseColorFactor=[*color,255],metallicFactor=0,roughnessFactor=.88)
 M={n:mat(n,c) for n,c in {
-'limestone':(207,174,126),'light_stone':(222,195,151),'shadow_stone':(174,139,99),'mortar':(133,111,83),'plaster':(224,201,162),'sunwash':(235,215,179),'green':(45,83,58),'green_hi':(72,111,70),'wood':(92,56,37),'wood_hi':(133,87,49),'tile':(154,72,43),'tile_hi':(187,96,57),'dark':(47,39,30),'glass':(24,49,74),'leaf':(50,91,44),'leaf_hi':(91,122,53),'flower':(222,112,91),'iron':(57,54,46)}.items()}
+'limestone':(207,174,126),'light_stone':(222,195,151),'shadow_stone':(174,139,99),'mortar':(133,111,83),'plaster':(224,201,162),'sunwash':(235,215,179),'green':(45,83,58),'green_hi':(72,111,70),'wood':(92,56,37),'wood_hi':(133,87,49),'tile':(152,77,52),'tile_hi':(174,92,62),'dark':(47,39,30),'glass':(24,49,74),'leaf':(50,91,44),'leaf_hi':(91,122,53),'flower':(222,112,91),'iron':(57,54,46)}.items()}
 painted=[]
+bark=[]
 def add(mesh,name,material):
- if name.startswith(('shutter_', 'door_leaf','door_vertical','door_cross','masonry_core','gable_','stone_plinth','window_box','threshold','step_','jamb','lintel','frame_','sill','paving','boundary','oak_')):
+ if name=='painted bark':
+  bark.append(mesh)
+  return
+ if name.startswith(('shutter_', 'door_leaf','door_vertical','door_cross','masonry_core','gable_','stone_plinth','window_box','threshold','step_','jamb','lintel','frame_','sill','paving','boundary','oak_','cut_stone_')):
   painted.append((mesh, name))
   return
- mesh.visual=trimesh.visual.ColorVisuals(mesh,face_colors=np.tile(M[material].baseColorFactor,(len(mesh.faces),1)))
+ if not mesh.visual.defined:
+  mesh.visual=trimesh.visual.ColorVisuals(mesh,face_colors=np.tile(M[material].baseColorFactor,(len(mesh.faces),1)))
  scene.add_geometry(mesh,geom_name=name,node_name=name)
 def box(name,loc,scale,material,bevel=0):
  m=trimesh.creation.box(extents=scale); m.apply_translation(loc)
@@ -92,11 +101,28 @@ for i in range(5): box(f'door_vertical_plank_{i}',(-.44+i*.22,1.53,2.67),(.215,2
 for x in (-.495,.495):
  box('oak_stile',(x,1.55,2.716),(.12,2.19,.05),'wood')
 for yy in (.52,1.25,2.54): box(f'door_crossbrace_{yy}',(0,yy,2.72),(1.08,.14,.08),'wood_hi')
-# carved arch ring made of voussoir blocks following semi-circle
+# Radial stone joints and chipped arrises follow the fanlight opening.
 for i in range(11):
- ang=math.pi*i/10
- x=.82*math.cos(ang); y=2.77+.82*math.sin(ang)
- b=trimesh.creation.box(extents=[.28,.28,.27]); b.apply_transform(trimesh.transformations.rotation_matrix(ang,[0,0,1])); b.apply_translation([x,y,2.45]); add(b,f'arched_voussoir_{i}','light_stone')
+ start=math.pi*i/11+.006
+ stop=math.pi*(i+1)/11-.006
+ angles=np.linspace(start,stop,4)
+ points=[]
+ for z,radii in [(2.525,(.716,.907)),(2.650,(.721,.903))]:
+  for radius in radii:
+   for j,a in enumerate(angles):
+    chip=.011 if (i+j)%9==0 else 0
+    r=radius-chip if radius>.8 else radius+chip
+    points.append([r*math.cos(a),2.765+r*math.sin(a),z])
+ faces=[]
+ for j in range(3):
+  for a,b,c,d in [(j,j+1,j+5,j+4),(j+8,j+12,j+13,j+9),
+                  (j,j+8,j+9,j+1),(j+4,j+5,j+13,j+12)]:
+   faces.extend([[a,b,c],[a,c,d]])
+ for a,b,c,d in [(0,4,12,8),(3,11,15,7)]:
+  faces.extend([[a,b,c],[a,c,d]])
+ voussoir=trimesh.Trimesh(vertices=points,faces=faces,process=False)
+ voussoir.fix_normals()
+ add(voussoir,f'cut_stone_arch_{i}','light_stone')
 # door hardware, limestone step, drain and small iron lantern
 box('threshold',(0,.33,2.58),(1.65,.18,.5),'light_stone')
 bar('door_pull',(0.36,1.55,2.77),(0.36,1.55,2.83),.07,'iron')
@@ -107,11 +133,6 @@ for y in (2.32,2.58):
  box('lantern_cap',(-1.05,y,2.72),(.24,.035,.24),'iron')
 for dx in (-.096,.096):
  bar('lantern_corner',(-1.05+dx,2.32,2.82),(-1.05+dx,2.58,2.82),.011,'iron')
-# vine trellis across upper lintels and down left facade; woody trained stems
-pts=[(-2.9,2.8,2.52),(-2.75,3.35,2.54),(-2.84,3.9,2.55),(-2.55,4.35,2.55),(-2.0,4.52,2.55),(-1.42,4.48,2.55),(-.85,4.54,2.55),(-.25,4.48,2.55),(.35,4.57,2.55),(.92,4.45,2.55),(1.5,4.5,2.55),(2.1,4.42,2.55),(2.75,4.5,2.55),(2.84,4.0,2.55)]
-pts=[(x,y+.48,2.81) for x,y,z in pts]
-for i in range(len(pts)-1): bar(f'vine_cane_{i}',pts[i],pts[i+1],.035,'wood_hi',6)
-# thinner tendrils, heart shaped stylized paired leaves with varied size and rotations
 # flower pots under windows, with brackets, tapered pot mesh and succulent leaves
 for wi,cx in enumerate((-1.48,1.48)):
  box(f'window_box_{wi}',(cx,3.23,2.67),(1.25,.25,.28),'tile')
@@ -121,9 +142,14 @@ for wi,cx in enumerate((-1.48,1.48)):
   for k in range(3): leaf(f'geranium_leaf_{wi}_{i}_{k}',(x+random.uniform(-.12,.12),3.34+h*.55+random.uniform(-.08,.08),2.74),.12,'leaf_hi',k*2.1)
 # stone corner stair-like plinth blocks + aged drain pipe on right return
 for i in range(4): box(f'foundation_course_{i}',(-2.4+i*1.6,.16,-2.55),(1.59,.31,.35),'light_stone')
-bar('rain_chain',(2.93,5.25,2.44),(2.93,.48,2.44),.035,'iron')
-for i in range(12):
- y=.7+i*.39; m=trimesh.creation.torus(major_radius=.075,minor_radius=.018,major_sections=8,minor_sections=5); m.apply_translation([2.93,y,2.44]); add(m,f'rain_chain_link_{i}','iron')
+for i in range(46):
+ y=.29+i*.107
+ link=trimesh.creation.torus(major_radius=.048,minor_radius=.010,major_sections=16,minor_sections=6)
+ link.apply_scale([.72,1.24,1])
+ link.apply_transform(trimesh.transformations.rotation_matrix(math.pi*i/2,[0,1,0]))
+ link.apply_translation([2.95+.018*math.sin(i*.36),y,2.54])
+ add(link,'rain chain link','iron')
+bar('eave collector',(2.95,5.13,2.54),(2.95,5.42,2.57),.034,'iron',10)
 for j in range(5):
  x=-.44+j*.22
  for y in (.52,1.25,2.54):bar('stud',(x,y,2.765),(x,y,2.78),.018,'iron')
@@ -132,27 +158,28 @@ for y in (.78,2.22):
 box('lock',(.37,1.47,2.709),(.105,.26,.037),'iron')
 for i in range(2):
  box(f'step_{i}',(0,.07+i*.14,2.95-i*.2),(1.85-i*.1,.14,.52),'limestone')
-for side in [-1,1]:
- box(f'frame_{side}',(.805*side,1.58,2.49),(.21,2.36,.27),'light_stone')
+for side in (-1,1):
+ heights=(.48,.60,.56,.728) if side==1 else (.55,.436,.61,.772)
+ y=.4
+ for i,height in enumerate(heights):
+  chipped_block(add,'door_jamb',(.815*side,y+height*.5,2.53),(.213,height-.008,.23),.013,i+3)
+  y+=height
 bar('arched_transom',(0,2.76,2.4),(0,2.76,2.51),.72,'dark',36)
 for i in range(7):
  a=math.pi*i/6
  bar(f'fan_{i}',(0,2.76,2.54),(.69*math.cos(a),2.76+.69*math.sin(a),2.54),.022,'wood_hi')
-# A cascade of bougainvillea at the sunny edge, tied to the downpipe.
-for k,(cx,cy,r) in enumerate([(-2.78,4.86,.56),(-2.96,4.3,.41),(-2.88,3.85,.38),(-2.92,3.5,.27),(-2.83,3.2,.2),(-2.32,5.05,.34),(-1.86,5.09,.31),(.61,5.03,.3)]):
- for j in range(52):
-  a=2.4*j; d=r*math.sqrt(j/52)
-  x,y=cx+d*math.cos(a),cy+d*math.sin(a)
-  z=2.72+.38*(r-d)+random.uniform(-.06,.06)
-  leaf(f'canopy_{k}_{j}',(x,y,z),random.uniform(.13,.24),random.choice(['leaf','leaf_hi']),a)
-  if j%3==0:
-   for l in range(3):
-    leaf(f'petal_{k}_{j}_{l}',(x+.04*math.cos(l*2),y+.04*math.sin(l*2),z+.075),.085,'flower',l*2)
-from courtyard import courtyard,skin
 courtyard(box,bar,add,M,mat)
 # Bake the stationary facade into a single draw.
 merged=trimesh.util.concatenate(tuple(scene.geometry.values()))
 scene=trimesh.Scene(merged)
-scene.add_geometry(skin(painted, OUT.with_name('atlas.png')),geom_name='Painted surfaces')
-scene.export(OUT,file_type='glb')
+atlas=OUT.with_name('atlas.png')
+scene.add_geometry(skin(painted, atlas),geom_name='Painted surfaces')
+scene.add_geometry(bark_skin(bark,atlas),geom_name='Olive bark')
+with NamedTemporaryFile(dir=OUT.parent, prefix=".house-", suffix=".glb", delete=False) as staged:
+ staged_path = Path(staged.name)
+try:
+ scene.export(staged_path,file_type='glb')
+ staged_path.replace(OUT)
+finally:
+ staged_path.unlink(missing_ok=True)
 print(f'wrote {OUT} with {len(scene.geometry)} authored meshes')
