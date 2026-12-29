@@ -25,6 +25,27 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     var s=pbr_input_from_standard_material(v,front);
     s.material.base_color=alpha_discard(s.material,s.material.base_color);
     let p=v.world_position.xyz;
+    // Actor materials do not inherit stationary pigment, window or lamp coordinates.
+    if sun.w > 1.5 {
+        let base=s.material.base_color.rgb;
+        let skin=smoothstep(0.035,0.19,base.r-base.b)*smoothstep(0.055,0.28,base.g);
+        let facing=dot(s.N,sun.xyz);
+        let fill=mix(vec3<f32>(0.14,0.13,0.145),vec3<f32>(0.22,0.17,0.16),skin);
+        let wrap=1.-smoothstep(-0.16,0.45,facing);
+        let edge=pow(1.-clamp(dot(s.N,s.V),0.,1.),3.);
+        let rim=edge*smoothstep(-0.35,0.6,facing);
+        let litActor=apply_pbr_lighting(s);
+        let bounce=base*fill*(0.48+wrap)+skin*wrap*vec3<f32>(0.041,0.009,0.006);
+        // The painted atlas already contains the planes of the face. Retain
+        // that value structure while lifting occluded eye sockets.
+        let late=1.-smoothstep(0.27,0.63,sun.y);
+        let key=mix(vec3<f32>(1.0,0.965,0.935),vec3<f32>(0.89,0.59,0.43),late);
+        let diffuse=base*key*(0.66+0.33*smoothstep(-0.52,0.86,facing));
+        let rgb=litActor.rgb*0.33+diffuse+bounce*0.43+rim*vec3<f32>(0.088,0.066,0.043);
+        var actor:FragmentOutput;
+        actor.color=main_pass_post_lighting_processing(s,vec4<f32>(rgb,litActor.a));
+        return actor;
+    }
     let tooth=vec3<f32>(p.x+0.25*p.z,p.y+0.19*p.x-0.11*p.z,p.z-0.27*p.x);
     let footprint=max(length(dpdx(p)),length(dpdy(p)));
     let strokes=wash(tooth*vec3<f32>(7.,32.,9.))*(1.-smoothstep(0.012,0.045,footprint));
