@@ -49,6 +49,26 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     let foliage=smoothstep(0.0,0.032,paint.g-max(paint.r,paint.b));
     let rim=foliage*max(0.,dot(-s.N,sun.xyz))*vec3<f32>(0.33,0.37,0.11);
     var color=lit.rgb*mix(shadow,warm,light*plane)*0.82+paint*(fill*(1.-light)+rim);
+    // Local contact shading for the fixed courtyard set.
+    if p.y < 0.09 && p.z > 2.3 {
+        let pots=array<vec3<f32>,5>(
+            vec3<f32>(-1.59,2.88,0.24), vec3<f32>(-1.13,3.16,0.13),
+            vec3<f32>(1.28,2.85,0.19), vec3<f32>(2.42,2.94,0.27),
+            vec3<f32>(2.04,3.24,0.14));
+        var visibility=1.;
+        for(var i=0;i<5;i++) {
+            let pot=pots[i];
+            visibility*=0.37+0.63*smoothstep(pot.z*0.45,pot.z*1.8,distance(p.xz,pot.xy));
+        }
+        let stepEdge=length(max(abs(p.xz-vec2<f32>(0.,2.69))-vec2<f32>(0.93,0.52),vec2<f32>(0.)));
+        visibility*=0.56+0.44*smoothstep(0.,0.17,stepEdge);
+        color*=visibility;
+    }
+    if abs(p.z-2.35)<0.02 && abs(p.x)<3.15 {
+        let lintel=length(max(abs(vec2<f32>(abs(p.x)-1.48,p.y-3.39))-vec2<f32>(0.74,0.12),vec2<f32>(0.)));
+        color*=0.53+0.47*smoothstep(0.,0.24,lintel);
+        color*=0.67+0.33*smoothstep(0.32,1.12,p.y);
+    }
     // The static study reserves the backdrop plane and a cool glass colour for sky and glass.
     let late=1.-smoothstep(0.27,0.63,sun.y);
     let lamp=distance(p,vec3<f32>(-1.05,2.45,2.82));
@@ -66,7 +86,14 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
             let reflectivity=0.065+0.08*smoothstep(3.5,5.0,p.y);
             let curtain=0.7+0.3*sin(p.x*22.+0.9*sin(p.y*2.));
             let interior=vec3<f32>(1.85,0.70,0.175)*curtain;
-            color=mix(vec3<f32>(0.02,0.038,0.05)+clear*reflectivity*0.41,interior,late);
+            let glassRay=reflect(direction,s.N);
+            let horizon=smoothstep(-0.12,0.38,glassRay.y+0.09*wash(glassRay*11.));
+            let reflection=mix(vec3<f32>(0.025,0.038,0.013),clear*reflectivity,horizon);
+            let drape=smoothstep(0.15,0.49,abs(abs(p.x)-1.48)+0.05*sin(p.y*3.));
+            let fabric=vec3<f32>(0.105,0.085,0.058)*curtain*drape;
+            let room=vec3<f32>(0.014,0.019,0.022)+fabric+reflection*0.55;
+            let glow=interior*(0.52+0.48*drape)*(0.88+0.12*sin(4.*p.y));
+            color=mix(room,glow,late);
         }
     }
     var out:FragmentOutput;
