@@ -10,10 +10,13 @@ use bevy::prelude::*;
 pub struct RescuePlugin;
 impl Plugin for RescuePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, setup).add_systems(
-            Update,
-            (update, score, beacon).chain().after(super::control),
-        );
+        app.add_systems(PostStartup, (setup, super::ferry::setup))
+            .add_systems(
+                Update,
+                (update, score, beacon, super::ferry::sail)
+                    .chain()
+                    .after(super::control),
+            );
     }
 }
 
@@ -23,7 +26,7 @@ struct Site {
     task: &'static str,
     action: &'static str,
 }
-const SITES: [Site; 4] = [
+const SITES: [Site; 6] = [
     Site {
         p: Vec2::new(-55., 39.),
         asset: "medical_box.glb#Scene0",
@@ -48,10 +51,24 @@ const SITES: [Site; 4] = [
         task: "MARA   /   Three clicks meant come home. Remember?\nI left your ticket under the tray in the first aid kit.",
         action: "Lift the tray",
     },
+    Site {
+        p: Vec2::new(-68., 330.),
+        asset: "",
+        task: "Two tickets. Mara kept Dad's window seat for the urn.\nThe ferry needs our call. Return to the radio.",
+        action: "Send call",
+    },
+    Site {
+        p: Vec2::new(-78., 357.),
+        asset: "",
+        task: "MARA   /   I see your light. Meet me on the sand.\nFollow the gold marker to the waterline.",
+        action: "Light the landing",
+    },
 ];
 #[derive(Resource)]
 pub(super) struct Signal {
-    stage: usize,
+    pub(super) stage: usize,
+    taps: usize,
+    wrong: bool,
     preview: bool,
     failed: bool,
 }
@@ -97,9 +114,10 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let ending = state.smoke && std::env::args().any(|a| a == "--ending");
-    let preview = ending || state.smoke && std::env::args().any(|a| a == "--signal");
-    let stage = if ending {
-        4
+    let ferry = state.smoke && std::env::args().any(|a| a == "--ferry");
+    let preview = ferry || ending || state.smoke && std::env::args().any(|a| a == "--signal");
+    let stage = if ending || ferry {
+        6
     } else if preview {
         2
     } else if state.smoke {
@@ -109,6 +127,8 @@ fn setup(
     };
     commands.insert_resource(Signal {
         stage,
+        taps: 0,
+        wrong: false,
         preview,
         failed: false,
     });
@@ -124,7 +144,8 @@ fn setup(
         metallic: 0.8,
         ..default()
     });
-    for (index, site) in SITES[..3].iter().enumerate() {
+    for index in [0, 1, 2, 5] {
+        let site = &SITES[index];
         let base = ground(site.p) + Vec3::new(-0.448, 0.782, 0.08);
         commands.spawn((
             Mesh3d(foot.clone()),
@@ -144,6 +165,14 @@ fn setup(
                 ..default()
             },
         ));
+        if index == 5 {
+            commands.spawn((
+                Mesh3d(meshes.add(Cylinder::new(0.04, 0.88))),
+                MeshMaterial3d(brass.clone()),
+                Transform::from_translation(base - Vec3::Y * 0.44),
+            ));
+            continue;
+        }
         let at = ground(site.p) - Vec3::Y * 0.07;
         for y in [0., 0.416] {
             commands.spawn((
@@ -208,8 +237,22 @@ fn update(
         return;
     }
     let pos = view.contact(cam.translation.xz()).xy();
-    if !state.smoke && keys.just_pressed(KeyCode::KeyE) {
-        let next = if signal.stage == SITES.len()
+    let near_radio = signal.stage == 4 && !view.is_flying() && pos.distance(SITES[4].p) <= 3.;
+    let short = keys.just_pressed(KeyCode::KeyE);
+    let long = keys.just_pressed(KeyCode::KeyL);
+    if !state.smoke && (short || (near_radio && long)) {
+        if near_radio && !signal.failed {
+            let (count, wrong) = pulse(signal.taps, long);
+            signal.taps = count;
+            signal.wrong = wrong;
+            if count < 3 {
+                return;
+            }
+            signal.taps = 0;
+        }
+        let next = if signal.failed {
+            signal.stage
+        } else if signal.stage == SITES.len()
             && !signal.failed
             && !view.is_flying()
             && pos.distance(SITES[0].p) <= 3.
@@ -226,7 +269,17 @@ fn update(
             }
         }
     }
-    let mut label = if let Some(site) = SITES.get(signal.stage) {
+    let mut label = if near_radio && !signal.failed {
+        format!(
+            "THE CROSSING    /    Call the ferry\nMARA   /   Short, long, short. Like Dad taught us.\n[E] Short    [L] Long     {} / 3    {}",
+            signal.taps,
+            if signal.wrong {
+                "Static. Try again."
+            } else {
+                ""
+            }
+        )
+    } else if let Some(site) = SITES.get(signal.stage) {
         let d = site.p - pos;
         let f = cam.forward().xz().normalize_or_zero();
         let bearing = d.dot(cam.right().xz()).atan2(d.dot(f)).to_degrees();
@@ -245,13 +298,13 @@ fn update(
             format!("{}   {:.0} m", direction, d.length())
         };
         format!(
-            "THREE CLICKS    {}/4    [J] Map    ·    {}\n{}",
+            "THREE CLICKS    {}/6    [J] Map    ·    {}\n{}",
             signal.stage + 1,
             hint,
             site.task
         )
     } else {
-        "THREE CLICKS    /    The last crossing\nTwo tickets. One for me, one in Dad's name.\nMara kept his window seat for the urn.\nI key the radio three times. I'm coming home.\n\nTHE END     [E] at the kit to replay".into()
+        "THE CROSSING    /    First light\nMara stands at the rail with two paper cups.\nFor the first time in a year, we take Dad home.\n\nTHE END     [E] at the meadow kit to replay".into()
     };
     if signal.failed {
         label.push_str("\nSave failed. Press E to retry.");
@@ -275,6 +328,17 @@ mod tests {
         std::fs::remove_file(file).unwrap();
     }
     #[test]
+    fn ferry_call_requires_correct_sequence() {
+        assert_eq!(pulse(0, true), (0, true));
+        assert_eq!(pulse(1, false), (0, true));
+        assert_eq!(
+            [false, true, false]
+                .into_iter()
+                .fold(0, |n, b| pulse(n, b).0),
+            3
+        );
+    }
+    #[test]
     fn run_requires_each_stop_on_foot() {
         let mut stage = 0;
         for site in &SITES {
@@ -284,7 +348,7 @@ mod tests {
             stage = advance(stage, site.p, false);
             assert_eq!(parse(&stage.to_string()), stage);
         }
-        assert_eq!(stage, 4);
+        assert_eq!(stage, 6);
         assert_eq!(parse("999"), 0);
     }
 }
@@ -314,7 +378,8 @@ fn score(
     }
     let (file, gain) = match signal.stage {
         0 | 3 => ("squelch.ogg", 0.42),
-        4 => ("homecoming.ogg", 0.58),
+        5 => ("squelch.ogg", 0.42),
+        6 => ("homecoming.ogg", 0.58),
         _ => return,
     };
     commands.spawn((
@@ -334,12 +399,20 @@ fn beacon(
     let phase = time.elapsed_secs() % 4.;
     let flash = phase < 1.2 && phase % 0.4 < 0.19;
     for (id, mut light, mut visible) in &mut lights {
-        let active = signal.target() == Some(SITES[id.0].p);
+        let active = signal.target() == Some(SITES[id.0].p) || (signal.stage == 6 && id.0 == 5);
         *visible = if active {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
         light.intensity = if active && flash { 1800. } else { 0. };
+    }
+}
+
+fn pulse(n: usize, long: bool) -> (usize, bool) {
+    if long == (n == 1) {
+        (n + 1, false)
+    } else {
+        (0, true)
     }
 }

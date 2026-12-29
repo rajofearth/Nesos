@@ -849,7 +849,14 @@ fn collect_cells_with_density(
     for z in 0..side as i32 {
         let row = origin.y + z as f32;
         let dz = (row + 0.5) * spacing - eye.z;
-        for x in 0..side as i32 {
+        // Bound each row by the padded visibility circle before scattering.
+        let span2 = max2 - dz * dz;
+        if span2 < 0. { continue; }
+        let span = span2.sqrt() / spacing;
+        let center = eye.x / spacing - origin.x - 0.5;
+        let first = ((center-span).floor() as i32).max(0);
+        let last = ((center+span).ceil() as i32 + 1).min(side as i32);
+        for x in first..last {
             let col = origin.x + x as f32;
             let delta = Vec2::new((col + 0.5) * spacing - eye.x, dz);
             let d2 = delta.length_squared();
