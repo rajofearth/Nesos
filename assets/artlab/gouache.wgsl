@@ -4,6 +4,7 @@
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> sun: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(101) var<uniform> gaze: vec4<f32>;
 
 // Stagger overlapping dabs along the plane of a static surface.
 fn pigment(p: vec3<f32>) -> f32 {
@@ -22,7 +23,20 @@ fn wash(p: vec3<f32>) -> f32 {
 }
 @fragment
 fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
-    var s=pbr_input_from_standard_material(v,front);
+    var surface=v;
+#ifdef VERTEX_UVS_A
+    // Invert the head's cylindrical atlas only inside the eye openings.
+    // Keep the lashes and the skin at the canthi fixed as the iris travels.
+    if sun.w > 2.5 && v.uv.y < 0.5 {
+        let x=104.*sin((v.uv.x-0.5)*6.2831853);
+        let y=v.uv.y*626.+166.;
+        let eye=(abs(x)-49.)/24.;
+        let h=y-320.+2.6*eye;
+        let mask=(1.-smoothstep(0.52,0.98,eye*eye+h*h/78.))*step(abs(v.uv.x-0.5),0.2);
+        surface.uv=v.uv-gaze.xy*vec2<f32>(0.00173,0.00160)*mask*(1.-gaze.z);
+    }
+#endif
+    var s=pbr_input_from_standard_material(surface,front);
     s.material.base_color=alpha_discard(s.material,s.material.base_color);
     let p=v.world_position.xyz;
     // Actor materials do not inherit stationary pigment, window or lamp coordinates.

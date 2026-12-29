@@ -12,6 +12,8 @@ use bevy::{
 struct Gouache {
     #[uniform(100)]
     sun: Vec4,
+    #[uniform(101)]
+    gaze: Vec4,
 }
 impl MaterialExtension for Gouache {
     fn fragment_shader() -> ShaderRef {
@@ -122,27 +124,72 @@ fn setup(
             .unwrap_or(default)
     };
     let joined = flag("--together");
-    let d = num("--distance", if joined { 0.49 } else { 12. });
+    let full = flag("--figure");
+    let d = num(
+        "--distance",
+        if full {
+            2.28
+        } else if joined {
+            0.49
+        } else {
+            12.
+        },
+    );
     let at = Vec3::new(
         num("--x", if joined { 0.68 } else { 0. }),
-        num("--height", if joined { 1.447 } else { 3. }),
+        num(
+            "--height",
+            if full {
+                0.80
+            } else if joined {
+                1.447
+            } else {
+                3.
+            },
+        ),
         num("--z", if joined { 6.2 } else { 0. }),
     );
+    let offset = d * Vec3::new(
+        num(
+            "--angle",
+            if full {
+                0.
+            } else if joined {
+                0.25
+            } else {
+                0.36
+            },
+        ),
+        num("--rise", if full { 0.025 } else { 0.09 }),
+        1.,
+    );
+    // A constant lens and orbit radius make silhouettes comparable across views.
+    let offset = if arg("--yaw").is_some() {
+        Quat::from_rotation_y(num("--yaw", 0.).to_radians())
+            * Vec3::new(0., d * num("--rise", 0.), d)
+    } else {
+        offset
+    };
+    let camera_distance = offset.length();
     let mut camera = c.spawn((
         Camera3d::default(),
         bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
-        Transform::from_translation(
-            at + Vec3::new(
-                d * num("--angle", if joined { 0.25 } else { 0.36 }),
-                d * num("--rise", 0.09),
-                d,
-            ),
-        )
-        .looking_at(at, Vec3::Y),
+        Transform::from_translation(at + offset).looking_at(at, Vec3::Y),
     ));
+    if let Some(span) = arg("--span")
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| *v > 0.)
+    {
+        camera.insert(Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical {
+                viewport_height: span,
+            },
+            ..OrthographicProjection::default_3d()
+        }));
+    }
     if flag("--focus") {
         camera.insert(bevy::post_process::dof::DepthOfField {
-            focal_distance: num("--focus-distance", d * 1.05),
+            focal_distance: num("--focus-distance", camera_distance),
             aperture_f_stops: num("--aperture", 1.25),
             max_circle_of_confusion_diameter: 12.,
             ..default()
@@ -154,9 +201,10 @@ fn convert(
     q: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
     parents: Query<&ChildOf>,
     actors: Query<(), With<Portrait>>,
+    names: Query<&Name>,
     src: Res<Assets<StandardMaterial>>,
     mut dst: ResMut<Assets<Paint>>,
-    mut cache: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool), Handle<Paint>>>,
+    mut cache: Local<std::collections::HashMap<(AssetId<StandardMaterial>, u8), Handle<Paint>>>,
 ) {
     if std::env::args().any(|a| a == "--plain") {
         return;
@@ -166,11 +214,17 @@ fn convert(
             let face = parents
                 .iter_ancestors(e)
                 .any(|parent| actors.contains(parent));
-            let h = cache.entry((m.id(), face)).or_insert_with(|| {
+            let head = face
+                && parents
+                    .iter_ancestors(e)
+                    .any(|a| names.get(a).is_ok_and(|n| n.as_str() == "MiraHead"));
+            let mode = 1 + face as u8 + head as u8;
+            let h = cache.entry((m.id(), mode)).or_insert_with(|| {
                 dst.add(ExtendedMaterial {
                     base: base.clone(),
                     extension: Gouache {
-                        sun: sun().extend(if face { 2. } else { 1. }),
+                        sun: sun().extend(mode as f32),
+                        gaze: Vec4::ZERO,
                     },
                 })
             });
@@ -209,13 +263,13 @@ fn capture(
         }
     }
     *frame += 1;
-    if *frame == 65 {
+    if *frame == 130 {
         assert!(q.iter().count() > 1, "model missing");
         c.spawn(Screenshot::primary_window()).observe(save_to_disk(
             arg("--out").unwrap_or("target/pigment.png".into()),
         ));
     }
-    if *frame > 90 {
+    if *frame > 160 {
         exit.write(AppExit::Success);
     }
 }
@@ -227,7 +281,7 @@ fn inspect(
     mut lamp: Single<(&mut DirectionalLight, &mut Transform), Without<Camera3d>>,
     mut paint: ResMut<Assets<Paint>>,
     mut focus: Query<&mut bevy::post_process::dof::DepthOfField>,
-    mut initial: Local<Option<Transform>>,
+    mut initial: Local<Option<(Transform, bool)>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !std::env::args().any(|a| a == "--inspect") {
@@ -239,12 +293,21 @@ fn inspect(
     }
     let axis = |a, b| keys.pressed(a) as i32 as f32 - keys.pressed(b) as i32 as f32;
     let dt = time.delta_secs().min(0.05);
-    let home = initial.get_or_insert(**cam);
+    let (home, full) = initial.get_or_insert_with(|| (**cam, flag("--figure")));
     if keys.just_pressed(KeyR) {
         **cam = *home;
+        *full = flag("--figure");
     }
     let portrait = flag("--together");
-    let target = Vec3::new(0.68, 1.447, 6.2);
+    let toggle = portrait && keys.just_pressed(KeyF);
+    if toggle {
+        *full = !*full;
+    }
+    let target = Vec3::new(0.68, if *full { 0.80 } else { 1.447 }, 6.2);
+    if toggle {
+        let distance = if *full { 2.28 } else { 0.49 };
+        cam.translation = target - cam.forward() * distance;
+    }
     if portrait {
         let yaw = axis(ArrowLeft, ArrowRight) * dt;
         let pitch = axis(ArrowDown, ArrowUp) * dt;
@@ -257,7 +320,15 @@ fn inspect(
     }
     let step = cam.rotation * Vec3::new(axis(KeyD, KeyA), 0., axis(KeyS, KeyW))
         + Vec3::Y * axis(KeyE, KeyQ);
-    cam.translation += step * dt * if portrait { 0.34 } else { 3. };
+    cam.translation += step
+        * dt
+        * if portrait && *full {
+            1.5
+        } else if portrait {
+            0.34
+        } else {
+            3.
+        };
     if portrait {
         for mut lens in &mut focus {
             lens.focal_distance = cam.translation.distance(target).max(0.1);
@@ -288,33 +359,44 @@ fn inspect(
 #[derive(Default)]
 struct Smile {
     mesh: Option<Handle<Mesh>>,
-    deltas: Vec<(usize, Vec3, Vec3)>,
+    deltas: Vec<(usize, Vec3, Vec3, f32)>,
+    blink: f32,
     weight: f32,
     wanted: bool,
 }
 fn expression(
     mut state: Local<Smile>,
-    actors: Query<(), With<Portrait>>,
+    mut paint: ResMut<Assets<Paint>>,
+    mut pivots: Query<(Entity, &Name, &mut Transform)>,
     parents: Query<&ChildOf>,
     objects: Query<(Entity, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
 ) {
-    use bevy::mesh::VertexAttributeValues::Float32x3;
+    use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3};
     if state.mesh.is_none() {
-        if !flag("--together") || arg("--actor").is_some() {
+        if !flag("--together") && !arg("--model").is_some_and(|p| p.contains("mira/")) {
             return;
         }
-        let Some((_, handle)) = objects
-            .iter()
-            .find(|(e, _)| parents.iter_ancestors(*e).any(|a| actors.contains(a)))
-        else {
+        let Some((_, handle)) = objects.iter().find(|(e, _)| {
+            parents.iter_ancestors(*e).any(|a| {
+                pivots
+                    .get(a)
+                    .is_ok_and(|(_, n, _)| n.as_str() == "MiraHead")
+            })
+        }) else {
             return;
         };
         let Some(Float32x3(points)) = meshes
             .get(&handle.0)
             .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        else {
+            return;
+        };
+        let Some(Float32x2(uv)) = meshes
+            .get(&handle.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_UV_0))
         else {
             return;
         };
@@ -328,16 +410,33 @@ fn expression(
             let g = |a: f32, b: f32, w: f32, h: f32| {
                 (-((x.abs() - a) / w).powi(2) - ((y - b) / h).powi(2)).exp()
             };
-            let corner = g(39., 404., 27., 23.) * (1. + 0.13 * (x / 18.).tanh());
+            let corner = g(38., 414., 25., 21.) * (1. + 0.13 * (x / 18.).tanh());
             let cheek = g(55., 357., 30., 29.);
             let lid = g(49., 330., 26., 8.);
+            // The two lip rims share a position at rest. The recessed
+            // mouth strip interpolates their motion through its own UVs.
+            let [u, v] = uv[i];
+            let seam = 415. - 1.5 * (-((x.abs() - 10.) / 6.).powi(2)).exp() + 0.8 * (x / 14.).sin();
+            let lower = if u > 0.84 && (0.75..0.83).contains(&v) {
+                ((v * 1536. - 1160.) / 110.).clamp(0., 1.)
+            } else {
+                (v * 626. + 166. > seam) as u8 as f32
+            };
+            let open = (1. - (x / 37.).powi(2)).max(0.).powf(1.3)
+                * (-((y - seam) / if lower > 0.5 { 34. } else { 12. }).powi(2)).exp();
             let delta = Vec3::new(
                 (x / 18.).tanh() * 3.6 * corner,
-                10.2 * corner + 4.9 * cheek + 1.6 * lid + 1.6 * g(0., 404., 18., 16.),
+                9.8 * corner + 5.6 * cheek + 1.8 * lid + (4.0 - 12.0 * lower) * open,
                 3. * cheek - 1.7 * corner,
             ) / 1500.;
-            if delta.length_squared() > 1e-12 {
-                state.deltas.push((i, pos, delta));
+            let t = ((x.abs() - 49.) / 26.).clamp(-1., 1.);
+            let arch = (1. - t * t).powf(0.72);
+            let seam = 324.5 - 3. * t;
+            let falloff = 1. - (((y - seam).abs() - 10.) / 19.).clamp(0., 1.);
+            let falloff = falloff * falloff * (3. - 2. * falloff);
+            let lid_delta = (y - seam) * falloff * (arch * 3.).min(1.) / 1500.;
+            if delta.length_squared() > 1e-12 || lid_delta != 0. {
+                state.deltas.push((i, pos, delta, lid_delta));
             }
         }
         state.mesh = Some(handle.0.clone());
@@ -347,10 +446,51 @@ fn expression(
         state.wanted = !state.wanted;
     }
     let target = if state.wanted { 1. } else { 0. };
-    if target == state.weight {
+    let live = flag("--inspect");
+    let seconds = if live {
+        time.elapsed_secs()
+    } else {
+        arg("--phase").and_then(|s| s.parse().ok()).unwrap_or(0.)
+    };
+    let pulse = |start: f32| {
+        let phase = seconds % 9.7 - start;
+        let v = if phase < 0.085 {
+            phase / 0.085
+        } else {
+            1. - (phase - 0.085) / 0.145
+        };
+        let k = v.clamp(0., 1.);
+        k * k * (3. - 2. * k)
+    };
+    let blink = pulse(2.12).max(pulse(5.49)).max(pulse(8.91));
+    let ease = |at: f32| {
+        let t = ((seconds % 9.7 - at) / 0.12).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let glance = ease(2.14) - ease(3.23) - 0.58 * (ease(6.76) - ease(7.22));
+    // The eyes lead a smaller turn around the base of the neck.
+    let breath = (seconds * 1.58).sin();
+    let follow = ease(2.26) - ease(3.37) - 0.58 * (ease(6.87) - ease(7.35));
+    for (_, name, mut pivot) in &mut pivots {
+        if name.as_str() == "MiraHead" {
+            pivot.rotation = Quat::from_euler(
+                EulerRot::YXZ,
+                0.104 * follow,
+                0.012 * breath + 0.02 * follow,
+                -0.026 * follow,
+            );
+        }
+    }
+    for (_, mat) in paint.iter_mut() {
+        if mat.extension.sun.w > 2.5 {
+            mat.extension.gaze = Vec4::new(glance * 5.4, glance.abs() * 1.4, blink, 0.);
+        }
+    }
+    if target == state.weight && state.blink == blink {
         return;
     }
-    state.weight = if flag("--inspect") {
+    state.blink = blink;
+    state.weight = if live {
         state.weight
             + (target - state.weight).clamp(-time.delta_secs() * 2.2, time.delta_secs() * 2.2)
     } else {
@@ -361,8 +501,8 @@ fn expression(
         .get_mut(state.mesh.as_ref().unwrap())
         .and_then(|m| m.attribute_mut(Mesh::ATTRIBUTE_POSITION))
     {
-        for &(i, p, d) in &state.deltas {
-            points[i] = (p + d * t).to_array();
+        for &(i, p, d, dy) in &state.deltas {
+            points[i] = (p + d * t + Vec3::Y * dy * blink).to_array();
         }
     }
 }
