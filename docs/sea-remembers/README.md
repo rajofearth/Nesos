@@ -1,6 +1,6 @@
 # Nēsos | The Sea Remembers
 
-Working design for a 3–5 hour first-person island mystery. Start with the [visual decision](direction.md) and [comparison board](review.html). See the [original production brief](production.md) and [opening script and playtest](opening.md). The Rust downs build is a technology reference. The Crossing, its cast, objectives and ship are retired for this direction. Preserve the old build and saves.
+Working design for a 3–5 hour first-person island mystery. See the [playable blockout and Downs camera study](benchmark.md) for implementation status. Start with the [visual decision](direction.md) and [comparison board](review.html). See the [original production brief](production.md) and [opening script and playtest](opening.md). The Rust downs build is a technology reference. The Crossing, its cast, objectives and ship are retired for this direction. Preserve the old build and saves.
 
 ## What the player cares about
 
