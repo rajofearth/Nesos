@@ -53,7 +53,7 @@ fn main() {
         )
         .add_plugins(MaterialPlugin::<Paint>::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, (convert, capture).chain())
+        .add_systems(Update, (convert, inspect, capture).chain())
         .run();
 }
 fn setup(
@@ -147,6 +147,9 @@ fn capture(
     mut exit: MessageWriter<AppExit>,
     q: Query<&Mesh3d>,
 ) {
+    if std::env::args().any(|a| a == "--inspect") {
+        return;
+    }
     *frame += 1;
     if *frame == 65 {
         assert!(q.iter().count() > 1, "model missing");
@@ -156,5 +159,48 @@ fn capture(
     }
     if *frame > 90 {
         exit.write(AppExit::Success);
+    }
+}
+
+fn inspect(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut cam: Single<&mut Transform, (With<Camera3d>, Without<DirectionalLight>)>,
+    mut lamp: Single<(&mut DirectionalLight, &mut Transform), Without<Camera3d>>,
+    mut paint: ResMut<Assets<Paint>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if !std::env::args().any(|a| a == "--inspect") {
+        return;
+    }
+    use KeyCode::*;
+    if keys.just_pressed(Escape) {
+        exit.write(AppExit::Success);
+    }
+    let axis = |a, b| keys.pressed(a) as i32 as f32 - keys.pressed(b) as i32 as f32;
+    let dt = time.delta_secs().min(0.05);
+    cam.rotate_y(axis(ArrowLeft, ArrowRight) * dt);
+    cam.rotate_local_x(axis(ArrowUp, ArrowDown) * dt);
+    let step = cam.rotation * Vec3::new(axis(KeyD, KeyA), 0., axis(KeyS, KeyW))
+        + Vec3::Y * axis(KeyE, KeyQ);
+    cam.translation += step * dt * 3.;
+    let dusk = keys.just_pressed(Digit2);
+    if dusk || keys.just_pressed(Digit1) {
+        let direction = if dusk {
+            Vec3::new(5., 1.4, 1.)
+        } else {
+            Vec3::new(-4., 6., 3.)
+        }
+        .normalize();
+        *lamp.1 = Transform::from_translation(direction * 20.).looking_at(Vec3::ZERO, Vec3::Y);
+        lamp.0.illuminance = if dusk { 6000. } else { 11500. };
+        lamp.0.color = if dusk {
+            Color::srgb(1., 0.59, 0.32)
+        } else {
+            Color::srgb(1., 0.91, 0.77)
+        };
+        for (_, m) in paint.iter_mut() {
+            m.extension.sun = direction.extend(1.);
+        }
     }
 }

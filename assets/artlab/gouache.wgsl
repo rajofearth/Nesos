@@ -42,7 +42,33 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     let plane=smoothstep(-0.14,0.42,dot(s.N,sun.xyz)+0.09*tint);
     let shadow=vec3<f32>(0.71,0.88,1.24);
     let warm=vec3<f32>(1.10,1.03,0.94);
-    let color=lit.rgb*mix(shadow,warm,light*plane)+paint*vec3<f32>(0.055,0.074,0.135)*(1.-light);
+    // Cool sky fill and light bounced from the limestone square.
+    let sky=vec3<f32>(0.18,0.22,0.32);
+    let bounce=vec3<f32>(0.25,0.17,0.12);
+    let fill=mix(bounce,sky,smoothstep(-0.7,0.6,s.N.y));
+    let foliage=smoothstep(0.0,0.032,paint.g-max(paint.r,paint.b));
+    let rim=foliage*max(0.,dot(-s.N,sun.xyz))*vec3<f32>(0.33,0.37,0.11);
+    var color=lit.rgb*mix(shadow,warm,light*plane)*0.82+paint*(fill*(1.-light)+rim);
+    // The static study reserves the backdrop plane and a cool glass colour for sky and glass.
+    let late=1.-smoothstep(0.27,0.63,sun.y);
+    let lamp=distance(p,vec3<f32>(-1.05,2.45,2.82));
+    color+=paint*vec3<f32>(1.55,0.55,0.12)*late/(1.+lamp*lamp*8.);
+    let glass=distance(albedo,vec3<f32>(24.,49.,74.)/255.)<0.002;
+    if p.z < -39.8 || glass {
+        let direction=normalize(-s.V);
+        let h=smoothstep(-0.04,0.79,direction.y);
+        let q=vec3<f32>(direction.x, direction.y, direction.z);
+        let cloud=wash(q*vec3<f32>(5.,12.,4.))+0.6*wash(q*vec3<f32>(13.,31.,11.))+0.22*wash(q*vec3<f32>(34.,64.,18.));
+        let clear=mix(vec3<f32>(0.93,1.34,1.86),vec3<f32>(0.058,0.28,0.75),h);
+        let sunset=mix(vec3<f32>(2.2,0.77,0.3),vec3<f32>(0.18,0.21,0.47),h);
+        color=mix(mix(clear,sunset,late),mix(vec3<f32>(1.8,1.84,1.93),vec3<f32>(1.68,0.66,0.48),late),0.68*smoothstep(0.19,0.67,cloud));
+        if glass {
+            let reflectivity=0.065+0.08*smoothstep(3.5,5.0,p.y);
+            let curtain=0.7+0.3*sin(p.x*22.+0.9*sin(p.y*2.));
+            let interior=vec3<f32>(1.85,0.70,0.175)*curtain;
+            color=mix(vec3<f32>(0.02,0.038,0.05)+clear*reflectivity*0.41,interior,late);
+        }
+    }
     var out:FragmentOutput;
     out.color=main_pass_post_lighting_processing(s,vec4<f32>(color,lit.a));
     return out;
