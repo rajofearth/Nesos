@@ -20,6 +20,13 @@ def pack(*a):return np.stack(np.broadcast_arrays(*a),-1)
 def unit(a):return a/np.maximum(1e-9,np.linalg.norm(a,axis=-1,keepdims=True))
 parts=[]
 def mesh(x,y,z,u,v,flip=False):
+    # Change the continuous facial envelope before deriving normals.
+    front=smooth((z+80)/65)
+    cheek=exp(-((y-392)/60)**2)*front
+    eye=exp(-((abs(x)-49)/33)**4-((y-320)/21)**4)*front
+    x=x*(1+.064*cheek)+.09*eye*(x-49*np.sign(x))
+    y=y-15*smooth((y-323)/158)*front+.24*(y-320)*eye
+    z=z-5*exp(-((y-361)/22)**2-(x/22)**2)*front+4*cheek
     p=pack(x,320-y,z)/1500+[0,1.48,0]
     n=unit(np.cross(np.gradient(p,axis=1),np.gradient(p,axis=0)))
     for row in (0,-1):
@@ -53,8 +60,13 @@ x,y,z,c=skull(u,v)
 r=abs(x)
 fade=smooth((np.interp(y,[166,209,225,260,290,320,365,417,450,470,479],[0,4,32,58,82,90,95,86,53,25,0])-r)/15)*smooth((c-.12)*3)*smooth((474-y)/9)
 orbit=exp(-((r-48)/29)**4-((y-320)/14)**4)
-skin=sample(238.5+x,y+(y-320)*.16*orbit)
+skin=sample(238.5+x,y+((y-320)*.10-2.15)*orbit+3.1*exp(-((r-26)/22)**2-((y-294)/11)**2))
 skin+=orbit[...,None]*[19,18,17]
+# Lower contrast in the brows, soften the baked cheek shadow.
+brow=exp(-((r-48)/35)**4-((y-292)/11)**2)
+skin+=(np.array([190,116,85])-skin)*brow[...,None]*.36
+skin+=(np.array([230,152,130])-skin)*exp(-((r-64)/39)**2-((y-369)/40)**2)[...,None]*.23
+skin+=exp(-((x+3-47*np.sign(x))/2.1)**2-((y-320)/1.65)**2)[...,None]*[145,152,155]
 skin+=exp(-((y-376)/6)**2-(r/25)**4)[...,None]*[13,10,9]
 base=sample(230+21*sin(u*35),249+11*sin(v*48+u*45))
 base=base*.03+[203,132,101]
@@ -163,17 +175,17 @@ for garment in range(3):
     a=(u-.5)*2*pi
     c=cos(a)
     if garment==0:
-        w,d,mid=profile(v,[(0,67,67,-119),(.36,71,65,-120),(.57,78,73,-116),(.8,110,94,-109),(1,138,107,-105)])
+        w,d,mid=profile(v,[(0,67,67,-119),(.36,63,61,-120),(.57,70,70,-116),(.8,110,94,-109),(1,138,107,-105)])
         y=385+(220+64*np.maximum(c,0)**2)*v
         d+=2*exp(-((abs(a)-.49-.36*v)/.12)**2)
     else:
         w,d,mid=profile(v,[(0,108,93,-109),(.2,184,113,-105),(.42,243,132,-99),(.65,271,145,-97),(1,286,158,-93)])
-        y=551+68*np.maximum(c,0)**2+v*(229-68*np.maximum(c,0)**2)
+        y=522+68*np.maximum(c,0)**2+v*(258-68*np.maximum(c,0)**2)
         d+=sqrt(v)*(8*sin(18*a+3*v)+2*sin(33*a-v*7)+4*sin(10*a))
         if garment==2:
             w=102+46*v+3*sin(pi*v)
             d=92+19*v+2*sin(pi*v)+1.25*cos(4*pi*v)
-            y=546+68*np.maximum(c,0)**2+25*v
+            y=517+68*np.maximum(c,0)**2+25*v
             mid=-109+3*v
     uv=((258+1018*u)/1536,(1154+123*v)/1536) if not garment else ((u,(1282+250*v)/1536) if garment==1 else sw(4,u,v))
     mesh(w*sin(a),y,mid+d*c,*uv,True)
@@ -266,6 +278,21 @@ for j in range(7):
     p[:,2]-=j*10
     p+=rng.normal(0,5,p.shape)
     lock(p,16,.75,rng.choice([0,1,2]),(-.62,0,.78))
+# Fine wisps on the fringe break the solid part and tuck behind the ear.
+for side in (-1,1):
+    for j in range(14):
+        points=np.array([(8,192,0),(25,172,19),(61,185,23),(86,226,14),(104,254,2),(111,293,-8),(101,319,-4)],float)
+        points[:,0]*=side
+        points[:,0]+=side*(j-7)*1.8
+        points[:,1]+=rng.normal(0,6,7)+j*.8
+        points[:,2]+=rng.normal(0,3,7)
+        if side>0: points[-3:,0]+=np.array([4,11,22])
+        strand(points,[.32,.65,.87,.76,.54,.33,.025],.38,j%3,steps=36,sides=5)
+    for j in range(19):
+        pts=np.array([(89,207,-96),(145,258,-97),(147,310,-60),(174,359,-66),(171,410,-86),(148,450,-90),(125,438,-75)],float)
+        pts+=rng.normal(0,11,pts.shape)
+        pts[:,0]*=side
+        strand(pts,[.33,.68,.85,.81,.65,.35,.03],.48,j%3,steps=44,sides=5)
 # One atlas, one material, one draw.
 positions,normals,uv,faces=zip(*parts)
 faces=np.concatenate([f+k for f,k in zip(faces,np.cumsum([0]+list(map(len,positions))))])

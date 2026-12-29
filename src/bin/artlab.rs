@@ -104,7 +104,7 @@ fn setup(
         c.spawn((
             Portrait,
             SceneRoot(a.load(GltfAssetLabel::Scene(0).from_asset(actor))),
-            Transform::from_xyz(0.68, 0., 6.2).with_rotation(Quat::from_rotation_y(-0.18)),
+            Transform::from_xyz(0.68, 0., 6.2).with_rotation(Quat::from_rotation_y(0.08)),
         ));
     }
     c.spawn((
@@ -328,12 +328,12 @@ fn expression(
             let g = |a: f32, b: f32, w: f32, h: f32| {
                 (-((x.abs() - a) / w).powi(2) - ((y - b) / h).powi(2)).exp()
             };
-            let corner = g(40., 415., 28., 25.) * (1. + 0.13 * (x / 18.).tanh());
-            let cheek = g(52., 360., 27., 30.);
-            let lid = g(48., 328., 27., 7.);
+            let corner = g(39., 404., 27., 23.) * (1. + 0.13 * (x / 18.).tanh());
+            let cheek = g(55., 357., 30., 29.);
+            let lid = g(49., 330., 26., 8.);
             let delta = Vec3::new(
                 (x / 18.).tanh() * 3.6 * corner,
-                8.2 * corner + 3.8 * cheek + 0.75 * lid + 1.4 * g(0., 415., 17., 15.),
+                10.2 * corner + 4.9 * cheek + 1.6 * lid + 1.6 * g(0., 404., 18., 16.),
                 3. * cheek - 1.7 * corner,
             ) / 1500.;
             if delta.length_squared() > 1e-12 {
