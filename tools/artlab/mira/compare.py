@@ -25,9 +25,17 @@ for kind in ("face","body"):
             x=width*cell
             y=(row*2+n)*(height+26)
             half=round(im.height*width/height/2)
-            mid=im.width//2 if n else ([251,224,214,223,230,220,216,215][i] if kind=='face'
-                                       else [247,202,172,128,245,202,167,132][i])
-            mid=max(half,min(im.width-half,mid))
+            if n:
+                mid=im.width//2
+            elif kind=="face":
+                # A square crop inside a square cell used to clamp every
+                # requested center to the middle, offsetting the front by 30px.
+                mid=[251,224,227,223,242,220,216,215][i]
+                im=ref.crop((0,y0,ref.width,y0+ref.height//2))
+                mid+=x0
+            else:
+                mid=[247,202,172,128,245,202,167,132][i]
+                mid=max(half,min(im.width-half,mid))
             tile=im.crop((mid-half,0,mid+half,im.height)).resize((width,height),Image.Resampling.LANCZOS)
             board.paste(tile,(x,y+26))
             pen=ImageDraw.Draw(board,'RGBA')

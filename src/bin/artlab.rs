@@ -41,6 +41,11 @@ fn main() {
     App::new()
         .add_plugins(
             DefaultPlugins
+                .set(bevy::render::RenderPlugin {
+                    // A cold pipeline can finish after a timed screenshot.
+                    synchronous_pipeline_compilation: !flag("--inspect"),
+                    ..default()
+                })
                 .set(AssetPlugin {
                     file_path: std::env::current_dir()
                         .unwrap()
@@ -221,7 +226,11 @@ fn convert(
                 && parents
                     .iter_ancestors(e)
                     .any(|a| names.get(a).is_ok_and(|n| n.as_str() == "MiraHead"));
-            let mode = 1 + face as u8 + head as u8;
+            let eye = face
+                && parents
+                    .iter_ancestors(e)
+                    .any(|a| names.get(a).is_ok_and(|n| n.starts_with("MiraEye")));
+            let mode = if eye { 4 } else { 1 + face as u8 + head as u8 };
             let h = cache.entry((m.id(), mode)).or_insert_with(|| {
                 dst.add(ExtendedMaterial {
                     base: base.clone(),
@@ -281,6 +290,7 @@ fn inspect(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     mut cam: Single<&mut Transform, (With<Camera3d>, Without<DirectionalLight>)>,
+    mut lens: Single<&mut Projection, With<Camera3d>>,
     mut lamp: Single<(&mut DirectionalLight, &mut Transform), Without<Camera3d>>,
     mut paint: ResMut<Assets<Paint>>,
     mut focus: Query<&mut bevy::post_process::dof::DepthOfField>,
@@ -309,10 +319,23 @@ fn inspect(
     let target = if flag("--together") {
         Vec3::new(0.68, if *full { 0.80 } else { 1.447 }, 6.2)
     } else {
-        Vec3::new(0., if *full { 0.8 } else { 1.46 }, 0.)
+        Vec3::new(0., if *full { 0.8 } else { 1.443 }, 0.)
     };
+    if portrait && (toggle || keys.just_pressed(KeyR)) {
+        if let Projection::Orthographic(ortho) = &mut **lens {
+            ortho.scaling_mode = bevy::camera::ScalingMode::FixedVertical {
+                viewport_height: if *full { 1.81 } else { 0.382 },
+            };
+        }
+    }
     if toggle {
-        let distance = if *full { 2.28 } else { 0.49 };
+        let distance = if matches!(&**lens, Projection::Orthographic(_)) {
+            3.
+        } else if *full {
+            2.28
+        } else {
+            0.49
+        };
         cam.translation = target - cam.forward() * distance;
     }
     if portrait {
@@ -580,7 +603,8 @@ fn fitted_expression(
         let Ok(name) = names.get(parent.parent()) else {
             continue;
         };
-        let Some(rows) = state.parts.get(name.as_str()) else {
+        let part = name.as_str().replace("MiraEye", "MiraMorph");
+        let Some(rows) = state.parts.get(&part) else {
             continue;
         };
         let Some(mesh) = meshes.get_mut(&handle.0) else {

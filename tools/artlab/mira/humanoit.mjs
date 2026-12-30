@@ -49,7 +49,7 @@ try {
     { timeout: 240000 },
   )
   const root = join(homedir(), 'Humanoit', 'Mira')
-  const version = process.argv[2] || 'Pearl'
+  const version = process.argv[2] || 'Tide'
   if (!/^[a-z0-9_-]+$/i.test(version))
     throw Error('Use a project name without a path or extension')
   await mkdir(root, { recursive: true })
@@ -77,19 +77,19 @@ async function fit(p, root, version) {
     const { addGarmentPreset } = await import('/src/clothing/atelier.js')
     ctx.edit(
       (s) => {
-        s.name = 'Mira pearl'
+        s.name = 'Mira tide'
         s.globalScale = 0.926
         s.pose = 'contrapposto'
         s.head.scale = 1.218
         Object.assign(s.head.values, {
-          eyeSpace: -4,
-          eyeOpen: -8,
-          eyeSize: 20,
+          eyeSpace: -14,
+          eyeOpen: -19,
+          eyeSize: 9,
           eyeTilt: 6,
-          browArch: 9,
-          browHeight: -7,
+          browArch: -15,
+          browHeight: 14,
           noseLength: -32,
-          noseWidth: -12,
+          noseWidth: -24,
           noseDepth: -17,
           bridge: -20,
           tipAngle: 9,
@@ -97,22 +97,23 @@ async function fit(p, root, version) {
           cheekbone: 13,
           chinLength: -57,
           chinWidth: -53,
-          faceWidth: 10,
+          faceWidth: 22,
           forehead: 14,
-          jawWidth: -77,
+          jawWidth: -65,
           jawHeight: 52,
-          cornerLift: 30,
+          cornerLift: 17,
           cheekHeight: 14,
           mouthWidth: 4,
           lowerLip: 5,
         })
         Object.assign(s.look, {
           skin: '#cc8866',
-          skinFreckles: 84,
-          skinFlush: 50,
+          skinFreckles: 100,
+          skinFlush: 68,
           eyeColor: '#60371e',
           browColor: '#34241e',
-          browDensity: 98,
+          browDensity: 100,
+          browLength: 32,
           hairColor: '#38231d',
           showHair: true,
           clothing: true,
@@ -149,26 +150,26 @@ async function fit(p, root, version) {
     )
     const design = {
       family: 'bob',
-      part: 17,
+      part: 30,
       fringe: 'open',
       tuck: 'right',
-      ends: [-140, -130],
-      backEnd: -149,
-      lift: 25,
-      wave: 27,
-      period: 99,
-      spread: 32,
+      ends: [-151, -142],
+      backEnd: -161,
+      lift: 34,
+      wave: 20,
+      period: 123,
+      spread: 39,
       variation: 0.78,
       turnIn: 7,
       curl: {
         preset: 'beach',
-        radius: 12,
-        pitch: 96,
+        radius: 10,
+        pitch: 122,
         start: 0.17,
         variation: 0.55,
-        roll: 9,
+        roll: 16,
       },
-      frizz: 17,
+      frizz: 31,
       gloss: 26,
       color: '#39251e',
       rootColor: '#281916',
@@ -182,6 +183,9 @@ async function fit(p, root, version) {
     }
     const { proposal } = await call('design_hair', { design })
     await call('apply_hair_design', { proposal })
+    ctx.edit((s) => {
+      Object.assign(s.look.groom, { density: 11500, width: 98 })
+    }, 'commit', { panel: true })
     const { bundle } = await import('/src/app/storage.js')
     const bytes = await bundle(ctx.snapshot(true))
     const data = await new Promise((resolve) => {

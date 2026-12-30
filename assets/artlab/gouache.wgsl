@@ -27,7 +27,7 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
 #ifdef VERTEX_UVS_A
     // Invert the head's cylindrical atlas only inside the eye openings.
     // Keep the lashes and the skin at the canthi fixed as the iris travels.
-    if sun.w > 2.5 && v.uv.y < 0.5 {
+    if sun.w > 2.5 && sun.w < 3.5 && v.uv.y < 0.5 {
         let x=104.*sin((v.uv.x-0.5)*6.2831853);
         let y=v.uv.y*626.+166.;
         let eye=(abs(x)-49.)/24.;
@@ -55,7 +55,13 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
         let late=1.-smoothstep(0.27,0.63,sun.y);
         let key=mix(vec3<f32>(1.0,0.965,0.935),vec3<f32>(0.89,0.59,0.43),late);
         let diffuse=base*key*(0.66+0.33*smoothstep(-0.52,0.86,facing));
-        let rgb=litActor.rgb*0.33+diffuse+bounce*0.43+rim*vec3<f32>(0.088,0.066,0.043);
+        var rgb=litActor.rgb*0.33+diffuse+bounce*0.43+rim*vec3<f32>(0.088,0.066,0.043);
+        if sun.w > 3.5 {
+            // Corneal reflection of the broad key and a smaller window.
+            let half_vector=normalize(s.V+normalize(vec3<f32>(-0.42,0.52,1.0)));
+            let gloss=max(dot(s.N,half_vector),0.);
+            rgb+=vec3<f32>(1.,0.94,0.83)*(1.65*pow(gloss,430.)+0.10*pow(gloss,32.));
+        }
         var actor:FragmentOutput;
         actor.color=main_pass_post_lighting_processing(s,vec4<f32>(rgb,litActor.a));
         return actor;
