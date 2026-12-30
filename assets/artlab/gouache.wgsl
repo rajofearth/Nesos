@@ -25,6 +25,10 @@ fn wash(p: vec3<f32>) -> f32 {
 fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     var surface=v;
 #ifdef VERTEX_UVS_A
+    if sun.w > 3.5 && sun.w < 4.5 {
+        let center=vec2<f32>(.514,.455);
+        surface.uv=center+.905*(v.uv-center);
+    }
     // Invert the head's cylindrical atlas only inside the eye openings.
     // Keep the lashes and the skin at the canthi fixed as the iris travels.
     if sun.w > 2.5 && sun.w < 3.5 && v.uv.y < 0.5 {
@@ -56,11 +60,33 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
         let key=mix(vec3<f32>(1.0,0.965,0.935),vec3<f32>(0.89,0.59,0.43),late);
         let diffuse=base*key*(0.66+0.33*smoothstep(-0.52,0.86,facing));
         var rgb=litActor.rgb*0.33+diffuse+bounce*0.43+rim*vec3<f32>(0.088,0.066,0.043);
-        if sun.w > 3.5 {
+        if sun.w > 3.5 && sun.w < 4.5 {
             // Corneal reflection of the broad key and a smaller window.
+            let iris=1.-smoothstep(.12,.42,base.g);
+            rgb=rgb*mix(vec3<f32>(.76,.71,.63),vec3<f32>(1.44,1.56,1.26),iris);
             let half_vector=normalize(s.V+normalize(vec3<f32>(-0.42,0.52,1.0)));
             let gloss=max(dot(s.N,half_vector),0.);
-            rgb+=vec3<f32>(1.,0.94,0.83)*(1.65*pow(gloss,430.)+0.10*pow(gloss,32.));
+            rgb+=vec3<f32>(1.,0.94,0.83)*(.85*pow(gloss,620.)+0.10*pow(gloss,32.));
+        }
+        if sun.w > 4.5 && sun.w < 5.5 {
+            // A broad highlight follows each combed bundle. Keep amber enamel
+            // bright where the double slide crosses the dark curls.
+            let sheen=pow(max(0.,dot(s.N,normalize(s.V+sun.xyz))),7.);
+            rgb=base*key*(0.96+0.34*facing+0.55*sheen)+litActor.rgb*.08+
+                vec3<f32>(0.031,0.022,0.018)*(0.41+rim+sheen*.57);
+        }
+        if sun.w > 5.5 {
+            // Layer short, crossing strokes over the warm planes of the face.
+            let q=vec3<f32>(p.x+p.y*.83,p.y-p.x*.61,p.z);
+            let broad=wash(q*vec3<f32>(56.,142.,85.));
+            let dry=wash(q*vec3<f32>(150.,530.,280.)+broad*.78);
+            let fleck=wash(vec3<f32>(q.y,q.x,q.z)*vec3<f32>(75.,256.,140.));
+            let value=1.+.066*broad+.074*dry+.048*fleck;
+            let plane=smoothstep(-.28,.71,facing+.14*broad);
+            let warm=vec3<f32>(1.05,1.04,1.005);
+            let cool=vec3<f32>(.96,.93,.96);
+            rgb=(base*key*mix(cool,warm,plane)*(.83+.29*plane)
+                +litActor.rgb*.23+bounce*.38)*value;
         }
         var actor:FragmentOutput;
         actor.color=main_pass_post_lighting_processing(s,vec4<f32>(rgb,litActor.a));

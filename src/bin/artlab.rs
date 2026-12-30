@@ -67,7 +67,15 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (convert, expression, fitted_expression, inspect, capture).chain(),
+            (
+                convert,
+                expression,
+                fitted_expression,
+                fitted_pose,
+                inspect,
+                capture,
+            )
+                .chain(),
         )
         .run();
 }
@@ -80,6 +88,8 @@ fn setup(
     let dusk = arg("--light").as_deref() == Some("dusk");
     c.insert_resource(ClearColor(if dusk {
         Color::srgb(0.93, 0.68, 0.53)
+    } else if flag("--paper") {
+        Color::srgb(0.995, 0.969, 0.924)
     } else {
         Color::srgb(0.55, 0.75, 0.88)
     }));
@@ -230,7 +240,23 @@ fn convert(
                 && parents
                     .iter_ancestors(e)
                     .any(|a| names.get(a).is_ok_and(|n| n.starts_with("MiraEye")));
-            let mode = if eye { 4 } else { 1 + face as u8 + head as u8 };
+            let hair = face
+                && parents
+                    .iter_ancestors(e)
+                    .any(|a| names.get(a).is_ok_and(|n| n.as_str() == "Hair strands"));
+            let complexion = face
+                && parents
+                    .iter_ancestors(e)
+                    .any(|a| names.get(a).is_ok_and(|n| n.as_str() == "MiraSkin"));
+            let mode = if eye {
+                4
+            } else if hair {
+                5
+            } else if complexion {
+                6
+            } else {
+                1 + face as u8 + head as u8
+            };
             let h = cache.entry((m.id(), mode)).or_insert_with(|| {
                 dst.add(ExtendedMaterial {
                     base: base.clone(),
@@ -275,13 +301,14 @@ fn capture(
         }
     }
     *frame += 1;
-    if *frame == 130 {
+    let shot = if flag("--proof") { 28 } else { 130 };
+    if *frame == shot {
         assert!(q.iter().count() > 1, "model missing");
         c.spawn(Screenshot::primary_window()).observe(save_to_disk(
             arg("--out").unwrap_or("target/pigment.png".into()),
         ));
     }
-    if *frame > 160 {
+    if *frame > shot + 20 {
         exit.write(AppExit::Success);
     }
 }
@@ -585,7 +612,7 @@ fn fitted_expression(
     } else {
         arg("--phase").and_then(|v| v.parse().ok()).unwrap_or(0.)
     };
-    let target = if state.smile { 0.55 } else { 0.13 };
+    let target = if state.smile { 0.62 } else { 0.025 };
     state.weight = if live {
         state.weight + (target - state.weight) * (1. - (-7. * time.delta_secs()).exp())
     } else {
@@ -603,7 +630,10 @@ fn fitted_expression(
         let Ok(name) = names.get(parent.parent()) else {
             continue;
         };
-        let part = name.as_str().replace("MiraEye", "MiraMorph");
+        let part = name
+            .as_str()
+            .replace("MiraEye", "MiraMorph")
+            .replace("MiraSkin", "MiraMorph0");
         let Some(rows) = state.parts.get(&part) else {
             continue;
         };
@@ -620,5 +650,47 @@ fn fitted_expression(
                 *point = (rest + lid * blink + smile * state.weight + gaze * glance).to_array();
             }
         }
+    }
+}
+
+// The Tide rig uses X along the bone. Rotate from the imported bind frame
+// each update so inspect mode and fixed-time review shots use the same pose.
+fn fitted_pose(
+    mut joints: Query<(Entity, &Name, &mut Transform)>,
+    mut bind: Local<std::collections::HashMap<Entity, Quat>>,
+    time: Res<Time>,
+) {
+    if !flag("--shapes") || flag("--bind") {
+        return;
+    }
+    let live = flag("--inspect");
+    let phase = arg("--phase").and_then(|s| s.parse::<f32>().ok());
+    let t = if live {
+        time.elapsed_secs()
+    } else {
+        phase.unwrap_or(0.)
+    };
+    let breath = (t * 1.7).sin();
+    let follow = ((t - 0.52) * 1.43).sin().max(0.).powi(2);
+    let moving = live || phase.is_some();
+    for (e, name, mut tr) in &mut joints {
+        let Some(bone) = name.strip_prefix("mixamorig") else {
+            continue;
+        };
+        let turn = match bone {
+            "LeftArm" => Quat::from_rotation_y(0.265 + 0.012 * breath),
+            "RightArm" => Quat::from_rotation_y(0.225 - 0.008 * breath),
+            "LeftForeArm" => Quat::from_rotation_z(0.395),
+            "RightForeArm" => Quat::from_rotation_z(0.345),
+            "Head" if moving => {
+                Quat::from_rotation_x(-0.14 * follow)
+                    * Quat::from_rotation_y(0.045 * follow)
+                    * Quat::from_rotation_z(0.023 * breath)
+            }
+            "Neck" if moving => Quat::from_rotation_x(-0.057 * follow),
+            "Spine2" if moving => Quat::from_rotation_z(0.008 * breath),
+            _ => continue,
+        };
+        tr.rotation = *bind.entry(e).or_insert(tr.rotation) * turn;
     }
 }

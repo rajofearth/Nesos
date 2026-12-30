@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from likeness import sculpt, lids
 
 source, destination = map(Path, sys.argv[1:])
 if source.resolve() == destination.resolve():
@@ -82,7 +83,7 @@ def hair_slide(mesh):
     axis = np.cross(across,out)
     for offset in [-.0022,.0022]:
         for j, u in enumerate(np.linspace(-1,1,17)):
-            center = [.115,1.635,.047] + across*u*.014 + axis*offset - out*.006*u*u
+            center = [.115,1.635,.061] + across*u*.014 + axis*offset - out*.006*u*u
             for k, angle in enumerate(np.linspace(0,2*np.pi,10,endpoint=False)):
                 n = axis*np.cos(angle)+out*np.sin(angle)
                 i = len(points)
@@ -106,89 +107,10 @@ def dress_strands(primitive):
     index = primitive["attributes"]["POSITION"]
     points = positions(index)
     strips = points.reshape(-1,24,2,3)
-    rng = np.random.default_rng(1701)
+    from groom import groom
+    color, normals = groom(strips)
     count = len(strips)
-    t = np.linspace(0,1,24)[None,:,None]
-    phase = rng.uniform(0,2*np.pi,(count,1,1))
-    loose = (rng.random((count,1,1)) < .018)
-    spread = rng.normal(0,.001,(count,1,1)) + loose*.015
-    center = strips.mean(axis=2,keepdims=True)
-    thickness = rng.uniform(4.5,9,(count,1,1))*(1-.8*loose)
-    strips[:] = center+(strips-center)*thickness[:,:,:,None]
-    x,y,z = strips.transpose(3,0,1,2)
-    # Preserve the parting. Fan out the ends and lift occasional flyaways.
-    flow = np.sin(np.pi*t*.82)
-    x += np.tanh(x*24)*flow*(.018+spread) + .001*t*np.sin(phase+t*10)
-    y += flow*(spread+.014) + .001*t*np.sin(phase+t*8)
-    z += flow*(spread+.006)*np.tanh(z*25)
-    # Bend neighboring strands together into loose locks. Vary the timing
-    # across the depth of the bob to keep the gaps visible in profile.
-    # Group by the path, not only the root. Opposite sides of the part
-    # can start millimetres apart and finish on different shoulders.
-    path = center[:,[4,10,16,22]].reshape(count,-1)
-    guides = rng.choice(count, 148, replace=False)
-    distance = (path**2).sum(1)[:,None] - 2*path@path[guides].T + (path[guides]**2).sum(1)
-    nearest = guides[distance.argmin(axis=1)]
-    group = rng.uniform(0,12,count)[nearest,None,None]
-    mid = center[nearest]
-    strips += (mid-center)*(.51*flow*(1-loose))[:,:,:,None]
-    wave = group*2.37 + t*14.5
-    x += (.006+.009*t)*flow*np.sin(wave)
-    z += .009*flow*np.cos(wave)
-    y += .013*t*np.cos(group*1.7+t*7) + .011*flow*np.sin(group)
-    edge = np.clip((z-.05)/.04,0,1)
-    sweep = edge*np.exp(-((y-1.695)/.04)**2)
-    y -= .018*sweep*np.exp(-((x+.038)/.042)**2)
-    z += .012*sweep
-    # Pull the temple lock back above the ear.
-    tuck = np.clip((x-.05)/.023,0,1)*edge*np.exp(-((y-1.58)/.08)**2)
-    x += .026*tuck
-    z -= .056*tuck
-    # Pin the upper right lock at a point above the temple.
-    pin = np.clip((x-.052)/.02,0,1)*np.clip((z-.008)/.045,0,1)*np.exp(-((y-1.633)/.025)**2)
-    x += (.093-x)*pin*.84
-    z += (.064-z)*pin*.69
-    # Sweep the entire lock around the ear before smoothing its centerline.
-    lock = (center[:,12:13,:,0]>.035) & (center[:,12:13,:,2]>.036)
-    behind = lock*np.clip((t-.43)/.31,0,1)
-    z -= behind*.081
-    x += behind*.012
-    y += .031*t**3 + .009*t*np.sin(group*2)
-    x += .011*np.tanh(x*32)*t**2
-    x += np.exp(-((y-1.636)/.05)**2-((x+.101)/.05)**2)*.015
-    # Sweep layered bangs down from the part, with shorter strands near
-    # the brow. Lift the roots and tuck the left side clear of the ear.
-    crest = np.exp(-((x+.035)/.065)**2-((y-1.715)/.038)**2)
-    y += .014*crest
-    fringe = np.clip((z-.044)/.04,0,1)*np.exp(-((x+.051)/.041)**2-((y-1.684)/.037)**2)
-    y -= (.017+.009*np.sin(group))*fringe
-    z += .012*fringe
-    # A few of the long front locks bridge the part above the left brow.
-    left = (center[:,11:12,:,0]<-.031) & (center[:,11:12,:,2]>.042)
-    fill = left*(rng.random((count,1,1))<.39)*np.sin(np.minimum(1,t*1.6)*np.pi)
-    y -= fill*.018
-    z += fill*.013
-    x -= .012*np.exp(-((x+.077)/.032)**2-((y-1.566)/.055)**2)
-    y += .014*t**2*np.sin(18*t+group)
-    for _ in range(2):
-        mid = strips.mean(axis=2, keepdims=True)
-        strips[:,1:-1] += .25*(mid[:,:-2]+mid[:,2:]-2*mid[:,1:-1])
-    # Roll the ends away from the neck in small groups. Retain separated tips.
-    ends = np.clip((t-.59)/.41,0,1)
-    ends = ends*ends*(3-2*ends)
-    angle = ends*3.7+group
-    x += ends*np.tanh(x*24)*(.023+.010*np.cos(angle))
-    y += ends*(.013+.010*np.sin(angle))
-    z += ends*.013*np.sin(angle+.8)
-    mid = strips.mean(axis=2,keepdims=True)
-    strips += (mid[nearest]-mid)*(.30*ends*(1-loose))[:,:,:,None]
-    for _ in range(5):
-        mid = strips.mean(axis=2,keepdims=True)
-        strips[:,1:-1] += .26*(mid[:,:-2]+mid[:,2:]-2*mid[:,1:-1])
-    color = np.ones((count,24,2,4),dtype="<f4")
-    level = np.clip(rng.lognormal(-.12,.43,(count,1,1)),.42,2.7)
-    light = level*(.53+.29*t+.21*np.sin(t*9+phase)**2)*(.89+.57*np.cos(group+t*9))
-    color[:,:,:,:3] = light[:,:,:,None]*[.35,.162,.084]
+    update_positions(primitive["attributes"]["NORMAL"], normals.reshape(-1,3))
     mat = doc["materials"][primitive["material"]]
     mat["pbrMetallicRoughness"].update(baseColorFactor=[.23,.20,.18,1],roughnessFactor=.85)
     update_positions(index, points)
@@ -217,6 +139,32 @@ for node in doc["nodes"]:
         z += .016*crown*np.clip(z/.068, 0, 1)
         y += crown*(.019+.006*np.sin(62*x)) - outer*.009
         update_positions(index, hair)
+    if node["name"] in ("Tour tee","Sand track shorts"):
+        # Fit all panels with the same deformation so seams stay welded.
+        seen = {}
+        for panel in mesh["primitives"]:
+            idx=panel["attributes"]["POSITION"]
+            if idx in seen:
+                panel["attributes"]["COLOR_0"] = seen[idx]
+                continue
+            points=positions(idx)
+            x,y,z=points.T
+            tint=np.ones((len(points),4),dtype="<f4")
+            if node["name"]=="Tour tee":
+                hem=np.clip((1.19-y)/.19,0,1)
+                x *= 1+.075*hem
+                z += .013*hem*np.tanh(z*35)
+                y -= hem*(.022+.039*np.clip((z+.025)/.14,0,1))
+                tint[:,:3] *= [.76,.73,.82]
+            else:
+                lower = np.clip((.84-y)/.14,0,1)
+                y -= .012*lower
+                band = np.clip((.719-y)*420,0,1)
+                tint[:,:3] *= [.93,.81,.72]
+                tint[:,:3] += band[:,None]*[.63,.52,.38]
+            update_positions(idx,points)
+            recolor(panel,tint)
+            seen[idx]=panel["attributes"]["COLOR_0"]
     if not mesh["primitives"][0].get("targets"):
         continue
     assert len(mesh["primitives"]) == 1
@@ -237,9 +185,10 @@ for node in doc["nodes"]:
     if node.get("name") == "Individual brow hairs":
         x,y,z = rest.T
         arc = np.polyval(np.polyfit(abs(x),y,3),abs(x))
-        y += 1.02*(y-arc) + .0015 - .004*np.exp(-((abs(x)-.019)/.011)**2)
+        y += 1.13*(y-arc) + .0015 - .001*np.exp(-((abs(x)-.019)/.011)**2)
         z += .0008
         update_positions(primitive["attributes"]["POSITION"],rest)
+    sculpt(node["name"], rest)
     if node.get("name") == "Fitted body":
         # The editor supplies a root shadow under the groom. Restore it as
         # vertex pigment on the scalp, leaving ears and facial UVs intact.
@@ -251,12 +200,24 @@ for node in doc["nodes"]:
         color = np.ones((len(rest),4), dtype="<f4")
         color[:,:3] -= coverage[:,None]*[.941,.938,.93]
         blush = np.exp(-((y-1.574)/.021)**2-((abs(x)-.041)/.033)**2)*np.clip((z-.06)/.03,0,1)
-        color[:,1] *= 1-.13*blush
-        color[:,2] *= 1-.08*blush
+        color[:,1] *= 1-.066*blush
+        color[:,2] *= 1-.055*blush
         stipple = np.random.default_rng(58).random(len(rest))
         freckles = np.where(stipple>.884,.55,.04)*np.exp(-((y-1.573)/.019)**2)
         freckles *= np.clip((z-.076)/.022,0,1)*np.clip((.079-abs(x))/.026,0,1)
         color[:,:3] *= 1-freckles[:,None]*[.65,.90,.86]
+        # The face sheet emphasizes the nasal tip, chin and lower lip with
+        # small warm highlights. Bake them in object space so they follow the rig.
+        tip = np.exp(-(x/.006)**2-((y-1.561)/.0038)**2)*np.clip((z-.139)/.009,0,1)
+        chin = np.exp(-(x/.021)**2-((y-1.489)/.016)**2)*np.clip((z-.094)/.026,0,1)
+        lower = np.exp(-(x/.018)**2-((y-1.513)/.004)**2)*np.clip((z-.120)/.010,0,1)
+        mouth = np.exp(-(x/.029)**4-((y-1.523)/.012)**4)*np.clip((z-.120)/.010,0,1)
+        color[:,:3] *= 1 + (tip*1.5+chin*.26+lower*.23)[:,None]*[.77,1.,1.]
+        color[:,1] *= 1+.15*mouth
+        color[:,0] *= 1-.075*mouth
+        orbit = np.exp(-((abs(x)-.036)/.023)**2-((y-1.589)/.005)**2)*np.clip((z-.074)/.025,0,1)
+        line = np.exp(-((abs(x)-.013)/.006)**2-((y-1.548)/.0035)**2)*np.clip((z-.121)/.01,0,1)
+        color[:,:3] *= (1-.15*orbit-.31*line)[:,None]
         recolor(primitive,color)
     targets = dict(zip(mesh["extras"].pop("targetNames"), primitive.pop("targets"), strict=True))
 
@@ -266,12 +227,21 @@ for node in doc["nodes"]:
 
     blink = delta("eyeBlinkLeft") + delta("eyeBlinkRight")
     smile = delta("mouthSmileLeft") + delta("mouthSmileRight")
-    smile += .37*(delta("cheekSquintLeft") + delta("cheekSquintRight"))
+    smile += .125*delta("jawOpen") + .09*(delta("mouthUpperUpLeft")+delta("mouthUpperUpRight"))
+    smile += .20*(delta("eyeSquintLeft")+delta("eyeSquintRight"))
+    smile += .48*(delta("cheekSquintLeft") + delta("cheekSquintRight"))
     gaze = delta("eyeLookInLeft") + delta("eyeLookOutRight")
+    for displacement in (blink,smile,gaze):
+        displacement += rest
+        lids(displacement)
+    lids(rest)
+    for displacement in (blink,smile,gaze):
+        displacement -= rest
+    update_positions(primitive["attributes"]["POSITION"],rest)
     active = np.flatnonzero(np.any((blink != 0) | (smile != 0) | (gaze != 0), axis=1))
     for i in active:
         records.extend(struct.pack("<II12f", part, i, *rest[i], *blink[i], *smile[i], *gaze[i]))
-    node["name"] = f"MiraMorph{part}"
+    node["name"] = "MiraSkin" if part==0 else f"MiraMorph{part}"
     if doc["materials"][primitive["material"]]["name"] == "Cornea and iris":
         node["name"] = f"MiraEye{part}"
     node.pop("weights", None)
@@ -280,6 +250,8 @@ for node in doc["nodes"]:
 if not records:
     raise ValueError("Expected the Game GLB with facial morphs")
 for m in doc["materials"]:
+    if m.get("name") == "Enamel and gums":
+        m["pbrMetallicRoughness"]["baseColorFactor"] = [.36,.28,.23,1.]
     if m.get("alphaMode") == "BLEND":
         m.update(alphaMode="MASK", alphaCutoff=.24, doubleSided=True)
     if m.get("name") == "Fitted cards":

@@ -1,0 +1,74 @@
+"""Small, symmetric bind-space likeness pass for the game Mira mesh.
+
+The control points are in the same metres and +Z-forward space as
+``game_fit.py``.  They encode the shared landmarks visible in the concept's
+front, three-quarter and profile panels: cheek width, jaw-to-chin transition,
+bridge projection, and eye aperture.  Compact C2 falloffs keep each edit local
+and make the joins vanish smoothly into the existing fitted mesh.
+"""
+
+import numpy as np
+
+
+def _bump(points, center, radius):
+    """Compact smooth radial weight, exactly zero outside its support."""
+    q = (points - np.asarray(center, dtype=np.float32)) / np.asarray(
+        radius, dtype=np.float32
+    )
+    r2 = np.einsum("ij,ij->i", q, q)
+    t = np.clip(1.0 - r2, 0.0, 1.0)
+    return t * t * t * (1.0 + 3.0 * r2)
+
+
+def sculpt(name, rest):
+    """Mutate Nx3 float32 bind positions for one named Mira face mesh."""
+    if not isinstance(rest, np.ndarray) or rest.ndim != 2 or rest.shape[1] != 3:
+        raise ValueError("rest must be a writable Nx3 numpy array")
+    if rest.dtype != np.float32 or not rest.flags.writeable:
+        raise ValueError("rest must be a writable float32 array")
+
+    if name == "Fitted body":
+        p = rest.copy()
+        x, y, z = p.T
+
+        # The frontal and three-quarter panels carry more cheek mass than the
+        # game base.  Expand both malar pads and the back edge of each jaw.
+        dx = np.zeros_like(x)
+        dz = np.zeros_like(x)
+        for side in (-1.0, 1.0):
+            cheek = _bump(p, (side * .047, 1.563, .111), (.030, .030, .052))
+            jaw = _bump(p, (side * .035, 1.526, .101), (.027, .025, .047))
+            dx += side * (.0019 * cheek + .0010 * jaw)
+            dz += .0018 * cheek + .0008 * jaw
+
+        # Lift the soft central chin and give its profile a touch more round
+        # projection.  The narrow y support avoids pulling the mouth seam.
+        chin = _bump(p, (0.0, 1.482, .117), (.034, .026, .052))
+        dy = .0021 * chin
+        dz += .0014 * chin
+
+        # Slight bridge definition, strongest between the eyes and tip.  Keep
+        # the tip itself restrained so the profile remains youthful.
+        bridge = _bump(p, (0.0, 1.567, .151), (.014, .035, .052))
+        tip = _bump(p, (0.0, 1.558, .151), (.018, .019, .041))
+        dz += -.0013 * bridge - .0035 * tip
+
+        rest[:, 0] += dx
+        rest[:, 1] += dy
+        rest[:, 2] += dz
+        return
+
+    if name == "Individual brow hairs":
+        # Round off the high arch and level the inner end.
+        x, y, z = rest.T
+        center = np.exp(-((abs(x)-.018)/.010)**2)
+        rest[:,1] -= .0005*center - .00025*np.exp(-((abs(x)-.044)/.014)**2)
+
+
+def lids(points):
+    """One field for the eyeballs, sockets, lashes and their animated targets."""
+    x,y,z = points.T
+    width = np.clip((.029-abs(abs(x)-.036))/.010, 0., 1.)
+    edge = np.clip((.023-abs(y-1.597))/.012, 0., 1.)
+    w = width*edge*np.clip((z-.073)/.024,0.,1.)
+    points[:,1] += w*((y-1.597)*.041-.00023)
