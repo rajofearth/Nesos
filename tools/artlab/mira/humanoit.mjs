@@ -49,7 +49,7 @@ try {
     { timeout: 240000 },
   )
   const root = join(homedir(), 'Humanoit', 'Mira')
-  const version = process.argv[2] || 'Cove'
+  const version = process.argv[2] || 'Pearl'
   if (!/^[a-z0-9_-]+$/i.test(version))
     throw Error('Use a project name without a path or extension')
   await mkdir(root, { recursive: true })
@@ -77,14 +77,14 @@ async function fit(p, root, version) {
     const { addGarmentPreset } = await import('/src/clothing/atelier.js')
     ctx.edit(
       (s) => {
-        s.name = 'Mira cove'
+        s.name = 'Mira pearl'
         s.globalScale = 0.926
         s.pose = 'contrapposto'
         s.head.scale = 1.218
         Object.assign(s.head.values, {
           eyeSpace: -4,
-          eyeOpen: -15,
-          eyeSize: 12,
+          eyeOpen: -8,
+          eyeSize: 20,
           eyeTilt: 6,
           browArch: 9,
           browHeight: -7,
@@ -93,13 +93,16 @@ async function fit(p, root, version) {
           noseDepth: -17,
           bridge: -20,
           tipAngle: 9,
-          cheekVolume: 52,
-          cheekbone: 6,
-          chinLength: -32,
-          chinWidth: -21,
-          faceWidth: 14,
+          cheekVolume: 71,
+          cheekbone: 13,
+          chinLength: -57,
+          chinWidth: -53,
+          faceWidth: 10,
           forehead: 14,
-          jawWidth: -7,
+          jawWidth: -77,
+          jawHeight: 52,
+          cornerLift: 30,
+          cheekHeight: 14,
           mouthWidth: 4,
           lowerLip: 5,
         })

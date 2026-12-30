@@ -60,7 +60,10 @@ fn main() {
         )
         .add_plugins(MaterialPlugin::<Paint>::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, (convert, expression, inspect, capture).chain())
+        .add_systems(
+            Update,
+            (convert, expression, fitted_expression, inspect, capture).chain(),
+        )
         .run();
 }
 fn setup(
@@ -298,12 +301,16 @@ fn inspect(
         **cam = *home;
         *full = flag("--figure");
     }
-    let portrait = flag("--together");
+    let portrait = flag("--together") || flag("--portrait");
     let toggle = portrait && keys.just_pressed(KeyF);
     if toggle {
         *full = !*full;
     }
-    let target = Vec3::new(0.68, if *full { 0.80 } else { 1.447 }, 6.2);
+    let target = if flag("--together") {
+        Vec3::new(0.68, if *full { 0.80 } else { 1.447 }, 6.2)
+    } else {
+        Vec3::new(0., if *full { 0.8 } else { 1.46 }, 0.)
+    };
     if toggle {
         let distance = if *full { 2.28 } else { 0.49 };
         cam.translation = target - cam.forward() * distance;
@@ -503,6 +510,91 @@ fn expression(
     {
         for &(i, p, d, dy) in &state.deltas {
             points[i] = (p + d * t + Vec3::Y * dy * blink).to_array();
+        }
+    }
+}
+
+// Humanoit review builds use sparse CPU shapes on adapters where skinned
+// morph draws disappear. The source GLB retains the complete expression set.
+#[derive(Default)]
+struct FittedFace {
+    parts: std::collections::HashMap<String, Vec<(usize, [Vec3; 4])>>,
+    smile: bool,
+    weight: f32,
+}
+
+fn fitted_expression(
+    mut state: Local<FittedFace>,
+    objects: Query<(&Mesh3d, &ChildOf)>,
+    names: Query<&Name>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut loaded: Local<bool>,
+) {
+    if !*loaded {
+        *loaded = true;
+        let Some(path) = arg("--shapes") else { return };
+        let bytes = std::fs::read(path).expect("read fitted face shapes");
+        assert_eq!(bytes.len() % 56, 0);
+        for row in bytes.chunks_exact(56) {
+            let word = |i: usize| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap());
+            let vectors = std::array::from_fn(|i| {
+                Vec3::from_array(std::array::from_fn(|j| f32::from_bits(word(2 + i * 3 + j))))
+            });
+            state
+                .parts
+                .entry(format!("MiraMorph{}", word(0)))
+                .or_default()
+                .push((word(1) as usize, vectors));
+        }
+        state.smile = flag("--smile");
+    }
+    if state.parts.is_empty() {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        state.smile = !state.smile;
+    }
+    let live = flag("--inspect");
+    let t = if live {
+        time.elapsed_secs()
+    } else {
+        arg("--phase").and_then(|v| v.parse().ok()).unwrap_or(0.)
+    };
+    let target = if state.smile { 0.55 } else { 0.13 };
+    state.weight = if live {
+        state.weight + (target - state.weight) * (1. - (-7. * time.delta_secs()).exp())
+    } else {
+        target
+    };
+    let phase = t.rem_euclid(4.8) - 1.6;
+    let blink = if phase < 0.085 {
+        phase / 0.085
+    } else {
+        1. - (phase - 0.085) / 0.145
+    }
+    .clamp(0., 1.);
+    let glance = (t * 1.7).sin().max(0.) * 0.28;
+    for (handle, parent) in &objects {
+        let Ok(name) = names.get(parent.parent()) else {
+            continue;
+        };
+        let Some(rows) = state.parts.get(name.as_str()) else {
+            continue;
+        };
+        let Some(mesh) = meshes.get_mut(&handle.0) else {
+            continue;
+        };
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        else {
+            continue;
+        };
+        for &(i, [rest, lid, smile, gaze]) in rows {
+            if let Some(point) = points.get_mut(i) {
+                *point = (rest + lid * blink + smile * state.weight + gaze * glance).to_array();
+            }
         }
     }
 }

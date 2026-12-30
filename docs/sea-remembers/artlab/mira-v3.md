@@ -44,9 +44,9 @@ npm run dev:petite -- --port 5848
 From the Nēsos root, use Node and Edge to fit a fresh project or reopen one for the turntable. The fit command refuses to replace an existing project. The next command refreshes the review PNGs in the named project's views directory.
 
 ~~~powershell
-node tools/artlab/mira/humanoit.mjs Cove --fit
-node tools/artlab/mira/humanoit.mjs Cove --plain
-$views = "$HOME/Humanoit/Mira/Cove-plain-views"
+node tools/artlab/mira/humanoit.mjs Pearl --fit
+node tools/artlab/mira/humanoit.mjs Pearl --plain
+$views = "$HOME/Humanoit/Mira/Pearl-plain-views"
 python tools/artlab/mira/compare.py $views $views HUMANOIT
 ~~~
 
@@ -57,3 +57,19 @@ The first fitted bob covered the brows and the first shirt clipped the shorts at
 The Cove pass increases head scale from 1.105 to 1.218 and extends the curls at the nape. Use `--fit --orbit --plain` to save and reopen in one run. The `--plain` flag disables the ink layer in the local review shader only. Opening the project normally still shows the graphic. Check the material again when importing into Bevy.
 
 Keep private character files, Humanoit projects and covered exports outside the repository. The viewer in artlab-mira-v3 uses the earlier MakeHuman checkpoint.
+
+## Pearl in Bevy
+
+Pearl raises and narrows the jaw angle, shortens and tapers the chin, adds cheek volume and lifts the mouth corners. The original Cove project stays available locally for comparison. The editor uses a relaxed weight shift. The Game GLB uses the exported A pose.
+
+Export a textured Game GLB from the fitted project in Humanoit. Use the original English mesh names. Keep the source and its derived review files in a private working directory alongside the ARM64 viewer and assets/artlab/gouache.wgsl. The adapter needs Python with NumPy. Run these commands in that directory with game_fit.py from tools/artlab/mira.
+
+~~~powershell
+New-Item -ItemType Directory -Force assets/artlab/mira
+python game_fit.py pearl-game.glb assets/artlab/mira/pearl.glb
+.\artlab.exe --model artlab/mira/pearl.glb --shapes assets/artlab/mira/pearl.shapes --portrait --height 1.475 --distance 0.50 --yaw 0 --inspect --smile
+~~~
+
+Use F to switch framing, arrows to orbit, Space for the smile, and 1 or 2 for day or dusk. For repeatable screenshots omit --inspect and set --out with --phase 1.685 for closed eyes. For the grids use --distance 3 with --span 0.41 --height 1.475 for portraits or --span 1.81 --height 0.8 for figures. Set --yaw from 0 to 315 in steps of 45.
+
+The original 52-joint export has 51 facial shapes. On the tested Adreno Vulkan adapter the meshes with morph targets disappeared while clothing rendered. Removing the targets from the draw fixed the missing surfaces. The adapter retains the skeleton and writes sparse rest positions plus blink, smile and glance displacements to a companion file. Artlab updates positions on the CPU. Normals stay at rest and the hair cards are static. The adapter also widens the bob and adds vertex color under the part. Hair edges remain angular, especially in profile. The public tools archive excludes the character, textures and expression data.
