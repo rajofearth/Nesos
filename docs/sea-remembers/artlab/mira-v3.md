@@ -31,3 +31,29 @@ python tools/artlab/mira/capture.py
 ~~~
 
 F switches between head and full figure in the courtyard. Space opens the smile. The eye movement follows the atlas, and the head turns around a separate pivot. The skin has 32 joints. The viewer does not play a walk cycle. The profile shows a shallow mouth, a narrow neck, stiff hair ends and collar intersection. The hands rest closer to the shorts than the concept pose. Use the grids as the baseline for the Humanoit fit.
+
+## Humanoit fitting
+
+The [editor recipe](../../../tools/artlab/mira/humanoit.mjs) uses the local Petite runtime from [Humanoit](https://github.com/azakhary/humanoit/tree/c4ebe8837b0713fc2cd6ee58fae908f007265278). Follow the [local setup](https://github.com/azakhary/humanoit/blob/c4ebe8837b0713fc2cd6ee58fae908f007265278/docs/local-setup.md) in target/ref-humanoit, with the publisher files outside Git. Start the development editor from that checkout. Keep it on the loopback address.
+
+~~~powershell
+$env:HUMANOIT_HOME = "$HOME/Humanoit"
+npm run dev:petite -- --port 5848
+~~~
+
+From the Nēsos root, use Node and Edge to fit a fresh project or reopen one for the turntable. The fit command refuses to replace an existing project. The next command refreshes the review PNGs in the named project's views directory.
+
+~~~powershell
+node tools/artlab/mira/humanoit.mjs Cove --fit
+node tools/artlab/mira/humanoit.mjs Cove --plain
+$views = "$HOME/Humanoit/Mira/Cove-plain-views"
+python tools/artlab/mira/compare.py $views $views HUMANOIT
+~~~
+
+The fitted project lives in ~/Humanoit/Mira. The editor uses the built-in hair design commands to generate a bob from a part, tip heights, curl settings and front silhouette measurements. The face stays editable through the native head controls. The camera rotates in 45 degree increments around a fixed target for each crop. The grid lines help compare landmarks. The concept views are illustrations, so a small difference between views may come from the drawing itself.
+
+The first fitted bob covered the brows and the first shirt clipped the shorts at both hips. The Harbour pass opens the fringe, softens the jaw, widens the hair around the cheeks, replaces the fitted top with a loose tour tee and adds canvas shoes. The tee has a built-in print. The original concept has a plain tee.
+
+The Cove pass increases head scale from 1.105 to 1.218 and extends the curls at the nape. Use `--fit --orbit --plain` to save and reopen in one run. The `--plain` flag disables the ink layer in the local review shader only. Opening the project normally still shows the graphic. Check the material again when importing into Bevy.
+
+Keep private character files, Humanoit projects and covered exports outside the repository. The viewer in artlab-mira-v3 uses the earlier MakeHuman checkpoint.
