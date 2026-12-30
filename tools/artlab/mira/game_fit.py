@@ -5,9 +5,14 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from likeness import sculpt, lids
+iona = "--iona" in sys.argv[3:]
+if iona:
+    from iona import sculpt, lids, groom
+else:
+    from likeness import sculpt, lids
+    from groom import groom
 
-source, destination = map(Path, sys.argv[1:])
+source, destination = map(Path, sys.argv[1:3])
 if source.resolve() == destination.resolve():
     raise ValueError("Keep the original Game GLB")
 data = source.read_bytes()
@@ -39,14 +44,14 @@ def positions(index):
     return result
 
 
-def recolor(primitive, color):
+def write_vec4(primitive, attribute, values):
     global binary
-    primitive["attributes"]["COLOR_0"] = len(doc["accessors"])
+    primitive["attributes"][attribute] = len(doc["accessors"])
     doc["accessors"].append(dict(bufferView=len(doc["bufferViews"]),
-                                 componentType=5126, count=len(color), type="VEC4"))
+                                 componentType=5126, count=len(values), type="VEC4"))
     doc["bufferViews"].append(dict(buffer=0, byteOffset=len(binary),
-                                  byteLength=color.nbytes, target=34962))
-    binary += color.tobytes()
+                                  byteLength=values.nbytes, target=34962))
+    binary += values.tobytes()
     doc["buffers"][0]["byteLength"] = len(binary)
 
 
@@ -107,15 +112,54 @@ def dress_strands(primitive):
     index = primitive["attributes"]["POSITION"]
     points = positions(index)
     strips = points.reshape(-1,24,2,3)
-    from groom import groom
     color, normals = groom(strips)
     count = len(strips)
     update_positions(primitive["attributes"]["NORMAL"], normals.reshape(-1,3))
     mat = doc["materials"][primitive["material"]]
     mat["pbrMetallicRoughness"].update(baseColorFactor=[.23,.20,.18,1],roughnessFactor=.85)
     update_positions(index, points)
-    recolor(primitive,color.reshape(-1,4))
+    write_vec4(primitive, "COLOR_0", color.reshape(-1,4))
+    # Both ribbon edges use the same root-to-tip direction, including at curls.
+    direction = np.gradient(strips.mean(axis=2), axis=1)
+    length = np.linalg.norm(direction, axis=-1, keepdims=True)
+    tangent = np.ones((*strips.shape[:-1], 4), dtype="<f4")
+    tangent[..., :3] = np.where(length > 1e-7, direction / np.maximum(length, 1e-7),
+                                [0., -1., 0.])[:, :, None, :]
+    write_vec4(primitive, "TANGENT", tangent.reshape(-1, 4))
     print(count, "hair strands")
+
+
+def skin_ends(node,primitive):
+    """Weight the free lengths to a second pivot in the head rest frame."""
+    global binary
+    skin=doc["skins"][node["skin"]]
+    head=next(i for i in skin["joints"] if doc["nodes"][i]["name"]=="mixamorigHead")
+    bind=doc["accessors"][skin["inverseBindMatrices"]]
+    matrices=array(bind,bind["count"],"<f4",16)
+    mats=np.vstack([matrices,matrices[skin["joints"].index(head)]])
+    doc["nodes"][head].setdefault("children",[]).append(len(doc["nodes"]))
+    child=len(skin["joints"])
+    skin["joints"].append(len(doc["nodes"]))
+    doc["nodes"].append({"name":"mixamorigHairSwing"})
+    skin["inverseBindMatrices"]=len(doc["accessors"])
+    doc["accessors"].append(dict(bufferView=len(doc["bufferViews"]),componentType=5126,
+                                 count=len(mats),type="MAT4"))
+    doc["bufferViews"].append(dict(buffer=0,byteOffset=len(binary),byteLength=mats.nbytes))
+    binary+=mats.tobytes()
+    doc["buffers"][0]["byteLength"]=len(binary)
+    attrs=primitive["attributes"]
+    h=positions(attrs["POSITION"])[:,1]
+    w=np.clip((1.551-h)/.153,0,1)
+    w=w*w*(3-2*w)
+    for key,dtype in (("JOINTS_0","<u2"),("WEIGHTS_0","<f4")):
+        a=doc["accessors"][attrs[key]]
+        values=array(a,len(h),dtype,4).copy()
+        if key=="JOINTS_0":
+            values[:,1]=child
+        else:
+            values[:,0]=1-w
+            values[:,1]=w
+        update_positions(attrs[key],values)
 
 
 records = bytearray()
@@ -126,7 +170,9 @@ for node in doc["nodes"]:
     mesh = doc["meshes"][part]
     if node.get("name") == "Hair strands":
         dress_strands(mesh["primitives"][0])
-        hair_slide(mesh)
+        if not iona:
+            hair_slide(mesh)
+        skin_ends(node,mesh["primitives"][0])
     if node.get("name") == "Baked hair cards":
         # Broaden the bob and lift the part. Keep the roots at the temples.
         index = mesh["primitives"][0]["attributes"]["POSITION"]
@@ -151,11 +197,22 @@ for node in doc["nodes"]:
             x,y,z=points.T
             tint=np.ones((len(points),4),dtype="<f4")
             if node["name"]=="Tour tee":
+                # Smooth out the built-in lower-front belly bulge so the tee
+                # drapes straight from the chest instead of ballooning 7+ cm out.
+                front_mask=np.clip((z-.02)/.09,0,1)*np.clip((1.24-y)/.18,0,1)*np.clip((y-.92)/.08,0,1)
+                belly=np.exp(-((y-1.075)/.095)**2)*np.exp(-(x/.155)**2)
+                z -= .056*belly*front_mask
                 hem=np.clip((1.19-y)/.19,0,1)
-                x *= 1+.075*hem
-                z += .013*hem*np.tanh(z*35)
-                y -= hem*(.022+.039*np.clip((z+.025)/.14,0,1))
-                tint[:,:3] *= [.76,.73,.82]
+                x *= 1+.050*hem
+                z += .008*hem*np.tanh(z*35)*(1-front_mask)
+                y -= hem*(.018+.020*np.clip((z+.025)/.14,0,1))
+                # Soften the back lower hem flare slightly.
+                back_hem=np.clip((-.05-z)/.06,0,1)*np.exp(-((y-1.01)/.06)**2)
+                z += .016*back_hem
+                # Ease just the last fold inward by up to 5 mm.
+                lip = np.clip((1.034-y)/.038, 0, 1)
+                z += .005*lip*lip*(3-2*lip)*np.clip((-.060-z)/.045, 0, 1)
+                tint[:,:3] *= [.06,.48,1.05] if iona else [.76,.73,.82]
             else:
                 lower = np.clip((.84-y)/.14,0,1)
                 y -= .012*lower
@@ -163,14 +220,14 @@ for node in doc["nodes"]:
                 tint[:,:3] *= [.93,.81,.72]
                 tint[:,:3] += band[:,None]*[.63,.52,.38]
             update_positions(idx,points)
-            recolor(panel,tint)
+            write_vec4(panel, "COLOR_0", tint)
             seen[idx]=panel["attributes"]["COLOR_0"]
     if not mesh["primitives"][0].get("targets"):
         continue
     assert len(mesh["primitives"]) == 1
     primitive = mesh["primitives"][0]
     rest = positions(primitive["attributes"]["POSITION"])
-    if node.get("name") in ("Fitted body", "Teeth"):
+    if not iona and node.get("name") in ("Fitted body", "Teeth"):
         # In the front study the chin sits 134 pixels below the eyes at
         # 77 px pupil separation. Taper the correction away into the neck.
         x,y,z = rest.T
@@ -182,7 +239,9 @@ for node in doc["nodes"]:
         y += lip*((y-1.523)*.36 + .00065*np.exp(-((abs(x)-.008)/.006)**2))
         z += .0016*lip
         update_positions(primitive["attributes"]["POSITION"],rest)
-    if node.get("name") == "Individual brow hairs":
+    if not iona and node.get("name") == "Individual brow hairs":
+        brow = doc["materials"][primitive["material"]]["pbrMetallicRoughness"]
+        brow.update(baseColorFactor=[.078, .039, .025, 1.], roughnessFactor=.88)
         x,y,z = rest.T
         arc = np.polyval(np.polyfit(abs(x),y,3),abs(x))
         y += 1.13*(y-arc) + .0015 - .001*np.exp(-((abs(x)-.019)/.011)**2)
@@ -191,19 +250,26 @@ for node in doc["nodes"]:
     sculpt(node["name"], rest)
     if node.get("name") == "Fitted body":
         # The editor supplies a root shadow under the groom. Restore it as
-        # vertex pigment on the scalp, leaving ears and facial UVs intact.
+        # vertex pigment on the scalp, filling naturally into the temples
+        # while leaving ears and facial UVs intact.
         x, y, z = rest.T
-        side = np.clip((.09-z)/.068, 0, 1)
-        hairline = 1.674 - .050*side - .085*np.clip((-.005-z)/.063, 0, 1)
-        hairline += .004*np.sin(118*x) - .007*np.exp(-(x/.025)**2)
-        coverage = np.clip((y-hairline+.003)/.012, 0, 1)
+        side = np.clip((.102-z)/.064, 0, 1)
+        hairline = 1.668 - .064*side - .080*np.clip((-.005-z)/.063, 0, 1)
+        # Keep the center forehead clean (no dark widow's peak smudge).
+        hairline += .003*np.sin(110*x) + .004*np.exp(-(x/.022)**2)
+        # Recede above the ear. Leave sideburns to the strands alone.
+        hairline += .012*np.exp(-((z-.031)/.032)**2)*np.clip((abs(x)-.052)/.023, 0, 1)
+        root = np.clip((y-hairline-.006)/.032, 0, 1)
+        coverage = root*root*(3-2*root)
         color = np.ones((len(rest),4), dtype="<f4")
-        color[:,:3] -= coverage[:,None]*[.941,.938,.93]
+        color[:,:3] -= coverage[:,None]*[.62,.66,.68]
         blush = np.exp(-((y-1.574)/.021)**2-((abs(x)-.041)/.033)**2)*np.clip((z-.06)/.03,0,1)
-        color[:,1] *= 1-.066*blush
-        color[:,2] *= 1-.055*blush
+        color[:,1] *= 1-.036*blush
+        color[:,2] *= 1-.031*blush
         stipple = np.random.default_rng(58).random(len(rest))
-        freckles = np.where(stipple>.884,.55,.04)*np.exp(-((y-1.573)/.019)**2)
+        bridge = np.exp(-(x/.018)**2)
+        freckles = np.clip((stipple-.89)/.11, 0, 1)*.39
+        freckles *= np.exp(-((y-1.573-.007*bridge)/.014)**2)
         freckles *= np.clip((z-.076)/.022,0,1)*np.clip((.079-abs(x))/.026,0,1)
         color[:,:3] *= 1-freckles[:,None]*[.65,.90,.86]
         # The face sheet emphasizes the nasal tip, chin and lower lip with
@@ -217,8 +283,14 @@ for node in doc["nodes"]:
         color[:,0] *= 1-.075*mouth
         orbit = np.exp(-((abs(x)-.036)/.023)**2-((y-1.589)/.005)**2)*np.clip((z-.074)/.025,0,1)
         line = np.exp(-((abs(x)-.013)/.006)**2-((y-1.548)/.0035)**2)*np.clip((z-.121)/.01,0,1)
-        color[:,:3] *= (1-.15*orbit-.31*line)[:,None]
-        recolor(primitive,color)
+        color[:,:3] *= (1-.10*orbit-.31*line)[:,None]
+        if iona:
+            color[:,:3] = 1-coverage[:,None]*np.array([.65,.68,.70])
+            color[:,:3] *= [1.,1.14,1.22]
+            color[:,:3] *= 1-.09*orbit[:,None] + .095*chin[:,None]
+            color[:,1] *= 1+.08*mouth
+            color[:,2] *= 1+.14*mouth
+        write_vec4(primitive, "COLOR_0", color)
     targets = dict(zip(mesh["extras"].pop("targetNames"), primitive.pop("targets"), strict=True))
 
     def delta(name):

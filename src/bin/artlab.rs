@@ -1,3 +1,28 @@
+#[path = "artlab/walk.rs"]
+mod walk;
+
+#[derive(Resource, Default)]
+struct Review {
+    sample: u32,
+    walking: bool,
+    elapsed: f32,
+}
+
+fn review_clock(mut review: ResMut<Review>, keys: Res<ButtonInput<KeyCode>>, time: Res<Time>) {
+    if keys.just_pressed(KeyCode::KeyG) {
+        review.walking = !review.walking;
+    }
+    review.elapsed = if flag("--turntable") {
+        0.
+    } else if flag("--reel") {
+        review.sample as f32 / 24.
+    } else if flag("--inspect") {
+        time.elapsed_secs()
+    } else {
+        arg("--phase").and_then(|s| s.parse().ok()).unwrap_or(0.)
+    };
+}
+
 use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
@@ -64,10 +89,16 @@ fn main() {
                 }),
         )
         .add_plugins(MaterialPlugin::<Paint>::default())
+        .insert_resource(Review {
+            walking: flag("--walk"),
+            ..default()
+        })
         .add_systems(Startup, setup)
         .add_systems(
             Update,
             (
+                review_clock,
+                orbit_proof,
                 convert,
                 expression,
                 fitted_expression,
@@ -88,6 +119,8 @@ fn setup(
     let dusk = arg("--light").as_deref() == Some("dusk");
     c.insert_resource(ClearColor(if dusk {
         Color::srgb(0.93, 0.68, 0.53)
+    } else if flag("--studio") {
+        Color::srgb(0.862, 0.883, 0.875)
     } else if flag("--paper") {
         Color::srgb(0.995, 0.969, 0.924)
     } else {
@@ -252,6 +285,8 @@ fn convert(
                 4
             } else if hair {
                 5
+            } else if complexion && flag("--studio") {
+                7
             } else if complexion {
                 6
             } else {
@@ -275,6 +310,7 @@ fn convert(
 fn capture(
     mut c: Commands,
     mut frame: Local<u32>,
+    mut review: ResMut<Review>,
     mut exit: MessageWriter<AppExit>,
     q: Query<&Mesh3d>,
     roots: Query<&SceneRoot>,
@@ -302,6 +338,20 @@ fn capture(
     }
     *frame += 1;
     let shot = if flag("--proof") { 28 } else { 130 };
+    if let Some(folder) = arg("--reel") {
+        let count = arg("--frames")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(96u32);
+        if *frame >= shot && review.sample < count {
+            c.spawn(Screenshot::primary_window())
+                .observe(save_to_disk(format!("{folder}/{:04}.png", review.sample)));
+            review.sample += 1;
+        }
+        if *frame > shot + count + 18 {
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
     if *frame == shot {
         assert!(q.iter().count() > 1, "model missing");
         c.spawn(Screenshot::primary_window()).observe(save_to_disk(
@@ -575,6 +625,7 @@ struct FittedFace {
 
 fn fitted_expression(
     mut state: Local<FittedFace>,
+    review: Res<Review>,
     objects: Query<(&Mesh3d, &ChildOf)>,
     names: Query<&Name>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -607,12 +658,14 @@ fn fitted_expression(
         state.smile = !state.smile;
     }
     let live = flag("--inspect");
-    let t = if live {
-        time.elapsed_secs()
+    let t = review.elapsed;
+    let target = if flag("--performance") {
+        0.10 + 0.52 * (0.5 - 0.5 * (t * std::f32::consts::FRAC_PI_2).cos())
+    } else if state.smile {
+        0.62
     } else {
-        arg("--phase").and_then(|v| v.parse().ok()).unwrap_or(0.)
+        0.025
     };
-    let target = if state.smile { 0.62 } else { 0.025 };
     state.weight = if live {
         state.weight + (target - state.weight) * (1. - (-7. * time.delta_secs()).exp())
     } else {
@@ -630,6 +683,9 @@ fn fitted_expression(
         let Ok(name) = names.get(parent.parent()) else {
             continue;
         };
+        if !name.starts_with("Mira") {
+            continue;
+        }
         let part = name
             .as_str()
             .replace("MiraEye", "MiraMorph")
@@ -657,40 +713,84 @@ fn fitted_expression(
 // each update so inspect mode and fixed-time review shots use the same pose.
 fn fitted_pose(
     mut joints: Query<(Entity, &Name, &mut Transform)>,
-    mut bind: Local<std::collections::HashMap<Entity, Quat>>,
-    time: Res<Time>,
+    mut bind: Local<std::collections::HashMap<Entity, Transform>>,
+    review: Res<Review>,
 ) {
     if !flag("--shapes") || flag("--bind") {
         return;
     }
-    let live = flag("--inspect");
-    let phase = arg("--phase").and_then(|s| s.parse::<f32>().ok());
-    let t = if live {
-        time.elapsed_secs()
-    } else {
-        phase.unwrap_or(0.)
-    };
+    let t = review.elapsed;
+    let moving =
+        !flag("--turntable") && (flag("--inspect") || flag("--reel") || arg("--phase").is_some());
     let breath = (t * 1.7).sin();
-    let follow = ((t - 0.52) * 1.43).sin().max(0.).powi(2);
-    let moving = live || phase.is_some();
+    let w = std::f32::consts::FRAC_PI_2;
+    let follow = (t * w).sin();
+    // Steady-state response of the free hair lengths to sinusoidal skull yaw.
+    // Subtract the parent motion because this joint is already under the head.
+    let lag = |frequency: f32| {
+        let ratio = frequency / 9.8;
+        let real = 1. - ratio * ratio;
+        let imag = 2. * 0.64 * ratio;
+        (frequency * t - imag.atan2(real)).sin() / real.hypot(imag) - (frequency * t).sin()
+    };
+
     for (e, name, mut tr) in &mut joints {
         let Some(bone) = name.strip_prefix("mixamorig") else {
             continue;
         };
         let turn = match bone {
-            "LeftArm" => Quat::from_rotation_y(0.265 + 0.012 * breath),
-            "RightArm" => Quat::from_rotation_y(0.225 - 0.008 * breath),
+            "LeftArm" => Quat::from_rotation_y(0.373 + 0.012 * breath),
+            "RightArm" => Quat::from_rotation_y(0.338 - 0.008 * breath),
             "LeftForeArm" => Quat::from_rotation_z(0.395),
             "RightForeArm" => Quat::from_rotation_z(0.345),
             "Head" if moving => {
-                Quat::from_rotation_x(-0.14 * follow)
+                Quat::from_rotation_x(-0.215 * follow)
                     * Quat::from_rotation_y(0.045 * follow)
                     * Quat::from_rotation_z(0.023 * breath)
             }
-            "Neck" if moving => Quat::from_rotation_x(-0.057 * follow),
+            "Neck" if moving => Quat::from_rotation_x(-0.091 * follow),
             "Spine2" if moving => Quat::from_rotation_z(0.008 * breath),
-            _ => continue,
+            "HairSwing" if moving => {
+                let sway = if review.walking {
+                    0.06 * lag(5.325)
+                } else {
+                    0.
+                };
+                Quat::from_rotation_x(-0.306 * lag(w) + sway)
+                    * Quat::from_rotation_y(0.018 * breath)
+            }
+            _ if bone.contains("Hand") && !bone.contains("Thumb") && bone.ends_with('2') => {
+                Quat::from_rotation_z(0.12 + 0.025 * breath)
+            }
+            _ => Quat::IDENTITY,
         };
-        tr.rotation = *bind.entry(e).or_insert(tr.rotation) * turn;
+        let home = bind.entry(e).or_insert(*tr);
+        let (swing, shift) = if review.walking {
+            walk::offset(bone, t)
+        } else {
+            (Quat::IDENTITY, Vec3::ZERO)
+        };
+        tr.rotation = home.rotation * turn * swing;
+        tr.translation = home.translation + shift;
     }
+}
+
+fn orbit_proof(
+    review: Res<Review>,
+    mut camera: Single<&mut Transform, With<Camera3d>>,
+    mut start: Local<Option<Transform>>,
+) {
+    if !flag("--turntable") {
+        return;
+    }
+    let home = *start.get_or_insert(**camera);
+    let height = arg("--height")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.443);
+    let target = Vec3::Y * height;
+    **camera = home;
+    camera.rotate_around(
+        target,
+        Quat::from_rotation_y(review.sample as f32 * std::f32::consts::FRAC_PI_4),
+    );
 }

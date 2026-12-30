@@ -21,6 +21,11 @@ fn wash(p: vec3<f32>) -> f32 {
     return mix(mix(mix(pigment(i),pigment(i+x),t.x),mix(pigment(i+y),pigment(i+y+x),t.x),t.y),
         mix(mix(pigment(i+z),pigment(i+z+x),t.x),mix(pigment(i+y+z),pigment(i+y+x+z),t.x),t.y),t.z)-0.5;
 }
+// Red light travels farther across the terminator than green or blue.
+fn skin_scatter(albedo: vec3<f32>, nl: f32) -> vec3<f32> {
+    let band=smoothstep(-.55,.03,nl)*(1.-smoothstep(.03,.52,nl));
+    return albedo*vec3<f32>(.074,.039,.024)*band;
+}
 @fragment
 fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     var surface=v;
@@ -69,13 +74,36 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
             rgb+=vec3<f32>(1.,0.94,0.83)*(.85*pow(gloss,620.)+0.10*pow(gloss,32.));
         }
         if sun.w > 4.5 && sun.w < 5.5 {
-            // A broad highlight follows each combed bundle. Keep amber enamel
-            // bright where the double slide crosses the dark curls.
-            let sheen=pow(max(0.,dot(s.N,normalize(s.V+sun.xyz))),7.);
-            rgb=base*key*(0.96+0.34*facing+0.55*sheen)+litActor.rgb*.08+
-                vec3<f32>(0.031,0.022,0.018)*(0.41+rim+sheen*.57);
+            let h=s.V+sun.xyz;
+            let halfDir=h*inverseSqrt(max(dot(h,h),1e-6));
+            let nh=clamp(dot(s.N,halfDir),0.,1.);
+            if base.r>.55 && base.r>base.b*2.5 && base.g>.20 {
+                // Amber enamel shares the hair node but has no fibres.
+                rgb=base*key*(.98+.32*facing)+litActor.rgb*.12+
+                    vec3<f32>(.48,.34,.16)*pow(nh,32.);
+            } else {
+                // Older exports lack tangents. Project gravity onto the lock.
+                var strand=vec3<f32>(0.,-1.,0.)+s.N*s.N.y;
+#ifdef VERTEX_TANGENTS
+                strand=v.world_tangent.xyz;
+#endif
+                strand*=inverseSqrt(max(dot(strand,strand),1e-5));
+                // Shift the two longitudinal lobes along the combed ribbon.
+                let sh=dot(strand,halfDir);
+                let secondary=(sh-.11)/.25;
+                let primary=(sh+.05)/.115;
+                let wrapped=clamp(.40+.60*facing,0.,1.);
+                let visibility=smoothstep(-.32,.46,facing)*nh;
+                let silk=exp(-secondary*secondary)*visibility;
+                let crest=exp(-primary*primary)*visibility;
+                let through=edge*smoothstep(.05,.82,-dot(s.V,sun.xyz));
+                let tint=base*(.71+.56*wrapped+.52*silk);
+                rgb=key*(tint+vec3<f32>(.042,.032,.024)*crest+
+                    vec3<f32>(.055,.026,.014)*through)+litActor.rgb*.08+
+                    vec3<f32>(.012,.008,.006)*(.8+rim);
+            }
         }
-        if sun.w > 5.5 {
+        if sun.w > 5.5 && sun.w < 6.5 {
             // Layer short, crossing strokes over the warm planes of the face.
             let q=vec3<f32>(p.x+p.y*.83,p.y-p.x*.61,p.z);
             let broad=wash(q*vec3<f32>(56.,142.,85.));
@@ -86,7 +114,17 @@ fn fragment(v:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
             let warm=vec3<f32>(1.05,1.04,1.005);
             let cool=vec3<f32>(.96,.93,.96);
             rgb=(base*key*mix(cool,warm,plane)*(.83+.29*plane)
-                +litActor.rgb*.23+bounce*.38)*value;
+                +litActor.rgb*.23+bounce*.38+skin_scatter(base,facing))*value;
+        }
+        if sun.w > 6.5 {
+            // Studio portrait. Broad softbox, cool return and a warm edge.
+            let lightDir=normalize(vec3<f32>(-.48,.68,.72));
+            let soft=clamp(.58*dot(s.N,lightDir)+.55,0.,1.);
+            let broad=pow(max(dot(s.N,normalize(lightDir+s.V)),0.),38.);
+            let velvet=vec3<f32>(.76,.78,.87)+vec3<f32>(.48,.47,.44)*soft;
+            let shade=base*velvet*mix(vec3<f32>(1.),key,.67);
+            rgb=shade*.95+litActor.rgb*.18+vec3<f32>(.066,.057,.054)*broad+
+                edge*vec3<f32>(.04,.035,.03)+skin_scatter(base,dot(s.N,lightDir));
         }
         var actor:FragmentOutput;
         actor.color=main_pass_post_lighting_processing(s,vec4<f32>(rgb,litActor.a));

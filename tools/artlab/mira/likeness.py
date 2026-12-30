@@ -38,8 +38,8 @@ def sculpt(name, rest):
         for side in (-1.0, 1.0):
             cheek = _bump(p, (side * .047, 1.563, .111), (.030, .030, .052))
             jaw = _bump(p, (side * .035, 1.526, .101), (.027, .025, .047))
-            dx += side * (.0019 * cheek + .0010 * jaw)
-            dz += .0018 * cheek + .0008 * jaw
+            dx += side * (.0026 * cheek + .0014 * jaw)
+            dz += .0022 * cheek + .0009 * jaw
 
         # Lift the soft central chin and give its profile a touch more round
         # projection.  The narrow y support avoids pulling the mouth seam.
@@ -51,7 +51,13 @@ def sculpt(name, rest):
         # the tip itself restrained so the profile remains youthful.
         bridge = _bump(p, (0.0, 1.567, .151), (.014, .035, .052))
         tip = _bump(p, (0.0, 1.558, .151), (.018, .019, .041))
-        dz += -.0013 * bridge - .0035 * tip
+        dz += -.0011 * bridge - .0031 * tip
+
+        # Keep the seam closed. Add volume to the vermilion, fading out
+        # before the mouth corners and the crease below the lower lip.
+        lips = _bump(p, (0., 1.522, .138), (.031, .019, .019))
+        dy += .105 * (y - 1.522) * lips
+        dz += .0009 * lips
 
         rest[:, 0] += dx
         rest[:, 1] += dy
@@ -59,16 +65,19 @@ def sculpt(name, rest):
         return
 
     if name == "Individual brow hairs":
-        # Round off the high arch and level the inner end.
-        x, y, z = rest.T
-        center = np.exp(-((abs(x)-.018)/.010)**2)
-        rest[:,1] -= .0005*center - .00025*np.exp(-((abs(x)-.044)/.014)**2)
+        # Follow the fitted brow ridge, retaining the taper at the tail.
+        x, y, _ = rest.T
+        u = abs(x)
+        ridge = np.polyval(np.polyfit(u, y, 3), u)
+        arch = (1 - np.clip(((u-.040)/.030)**2, 0., 1.))**3
+        inner = (1 - np.clip(((u-.026)/.039)**2, 0., 1.))**3
+        y += (.16 + .22*inner)*(y-ridge) - .0009 - .0022*arch
 
 
 def lids(points):
     """One field for the eyeballs, sockets, lashes and their animated targets."""
-    x,y,z = points.T
-    width = np.clip((.029-abs(abs(x)-.036))/.010, 0., 1.)
-    edge = np.clip((.023-abs(y-1.597))/.012, 0., 1.)
-    w = width*edge*np.clip((z-.073)/.024,0.,1.)
-    points[:,1] += w*((y-1.597)*.041-.00023)
+    x,y,_ = points.T
+    # Keep the corners and lower rim nearly fixed as the upper arc settles.
+    for side in (-1., 1.):
+        upper = _bump(points, (side*.035, 1.605, .124), (.025, .017, .043))
+        y -= .00135 * upper
