@@ -8,6 +8,7 @@ pub mod fauna;
 pub mod field;
 pub mod fireflies;
 pub mod grass;
+pub mod lens_flare;
 pub mod menu;
 pub mod menu_art;
 pub mod player;
@@ -87,6 +88,11 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 #[inline]
+fn fbm2(p: Vec2) -> f32 {
+    0.65 * snoise(p) + 0.35 * snoise(p * 2.07 + Vec2::new(7.1, -3.4))
+}
+
+#[inline]
 pub fn river_center(z: f32) -> f32 {
     44.0 * (z * 0.0068 + 0.35).sin() + 19.0 * (z * 0.0155 - 0.8).sin()
 }
@@ -96,8 +102,8 @@ pub fn river_half_width(z: f32) -> f32 {
     14.0 + 4.2 * (z * 0.011 + 1.2).sin()
 }
 
-/// Exact Rust mirror of `terrain_height` in `downs_terrain.wgsl` and `downs_water.wgsl`.
-pub fn terrain_height(p: Vec2) -> f32 {
+/// Inner valley rolling downs + river channel + puddles (exact mirror of `downs_base_height` in WGSL).
+fn downs_base_height(p: Vec2) -> f32 {
     let warp = Vec2::new(
         snoise(p * 0.0028 + Vec2::new(3.1, 7.4)),
         snoise(p * 0.0028 + Vec2::new(19.7, 11.2)),
@@ -123,6 +129,69 @@ pub fn terrain_height(p: Vec2) -> f32 {
     let puddle_dip = smoothstep(0.24, 0.72, puddle_n) * bench;
     y -= puddle_dip * 0.72;
     y
+}
+
+/// Exact Rust mirror of `mountain_relief` in `downs_mountains.wgsl` (`0.0` everywhere within 560 m).
+pub fn mountain_relief(world_xz: Vec2) -> f32 {
+    let dist = world_xz.length();
+    if dist <= 560.0 {
+        return 0.0;
+    }
+    let dir = world_xz / dist;
+
+    let open_gap = smoothstep(-0.35, 0.85, dir.dot(Vec2::new(0.35, 0.94).normalize()));
+    let az_var = 0.55 + 0.55 * fbm2(dir * 2.4 + Vec2::new(1.7, -2.3));
+    let massif_env = 1.0_f32.lerp(0.32, open_gap) * az_var;
+
+    let foothills = smoothstep(560.0, 1450.0, dist) * 155.0;
+    let escarpment = smoothstep(1150.0, 3000.0, dist) * 460.0;
+    let spine = smoothstep(2500.0, 5600.0, dist) * 560.0;
+
+    let p_in = world_xz * 0.00078;
+    // Matches WGSL column-major mat2x2(vec2(0.82, -0.57), vec2(0.57, 0.82)) * p_in
+    let strike = Vec2::new(
+        0.82 * p_in.x + 0.57 * p_in.y,
+        -0.57 * p_in.x + 0.82 * p_in.y,
+    );
+    let mut p = strike * Vec2::new(0.78, 1.32);
+    p += Vec2::new(fbm2(p * 0.52), fbm2(p * 0.52 + Vec2::new(5.2, 1.3))) * 0.46;
+
+    let mut sum = 0.0f32;
+    let mut amp = 0.52f32;
+    let mut freq = 1.0f32;
+    let mut weight = 1.0f32;
+    for _ in 0..5 {
+        let mut n = 1.0 - snoise(p * freq).abs();
+        n = n * n * weight;
+        weight = (n * 1.95).clamp(0.0, 1.0);
+        sum += n * amp;
+        freq *= 2.08;
+        amp *= 0.48;
+    }
+
+    let v = snoise(p_in * 0.72 + Vec2::new(11.3, -4.7)).abs();
+    let carve = (-v * 4.2).exp() * 0.38;
+    let ridge = (sum - carve).max(0.0);
+
+    ridge * (foothills + escarpment + spine) * massif_env
+}
+
+/// Exact Rust mirror of `mountain_height` in `downs_mountains.wgsl` (unified valley + mountains).
+pub fn mountain_height(world_xz: Vec2) -> f32 {
+    let dist = world_xz.length();
+    let relief = mountain_relief(world_xz);
+    if dist >= 1500.0 {
+        return 4.0 + relief;
+    }
+    let base = downs_base_height(world_xz);
+    let downs_fade = 1.0 - smoothstep(650.0, 1500.0, dist);
+    4.0_f32.lerp(base, downs_fade) + relief
+}
+
+/// Unified world-locked heightfield matching `downs_terrain.wgsl` and `downs_mountains.wgsl` bit-for-bit.
+/// Identical to the rolling downs valley within 560 m of origin, then rises seamlessly into the highlands.
+pub fn terrain_height(p: Vec2) -> f32 {
+    mountain_height(p)
 }
 
 /// Signed puddle water depth (>0 inside standing rainwater, <0 dry).
@@ -1278,5 +1347,57 @@ mod tests {
         }
         assert_eq!(smoke_day.day_phase, PHASE_MORNING);
         assert_eq!(smoke_night.day_phase, PHASE_NIGHT);
+    }
+
+    #[test]
+    fn terrain_and_mountain_heights_are_unified_finite_and_continuous_past_2000m() {
+        // Inside 560 m valley, terrain_height == downs_base_height identically.
+        for &(x, z) in &[
+            (0.0, 0.0),
+            (-58.0, 42.0),
+            (-94.0, 68.0),
+            (240.0, -310.0),
+            (-380.0, 390.0),
+        ] {
+            let p = Vec2::new(x, z);
+            assert!(p.length() <= 560.0);
+            assert_eq!(mountain_relief(p), 0.0);
+            assert_eq!(terrain_height(p), downs_base_height(p));
+            assert_eq!(terrain_height(p), mountain_height(p));
+        }
+
+        // Sweep radially out to 2500 m along 8 compass directions: finite, bounded, continuous (no seam jumps).
+        for k in 0..8 {
+            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            let mut prev_h = terrain_height(Vec2::ZERO);
+            for step in 1..=250 {
+                let r = step as f32 * 10.0; // 10 m .. 2500 m
+                let p = dir * r;
+                let h = terrain_height(p);
+                let mh = mountain_height(p);
+                assert!(h.is_finite(), "non-finite terrain height at {p:?}");
+                assert_eq!(h, mh, "terrain_height and mountain_height must stay unified");
+                assert!(
+                    (-10.0..=1400.0).contains(&h),
+                    "unexpected height {h} at {p:?}"
+                );
+                let jump = (h - prev_h).abs();
+                assert!(
+                    jump < 22.0,
+                    "discontinuity jump {jump:.2}m over 10m step at r={r}m dir={dir:?}"
+                );
+                prev_h = h;
+            }
+        }
+
+        // Confirm highlands actually rise noticeably by 2000 m to the north/west/east.
+        let north_peak_max = (0..20)
+            .map(|i| terrain_height(Vec2::new(-400.0 + i as f32 * 40.0, -2000.0)))
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            north_peak_max > 60.0,
+            "expected substantial highland mountains at 2000 m north, got max {north_peak_max:.1}m"
+        );
     }
 }
