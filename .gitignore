@@ -7,5 +7,11 @@
 
 /settings-v1.txt
 /pause.png
-/src/firstone/
-/src/hiker.glb
+/stories/island/src/firstone/
+/stories/island/src/hiker.glb
+
+/stories/*/target/
+/stories/*/logs/
+/stories/*/capture.png
+/stories/*/settings-v1.txt
+__pycache__/

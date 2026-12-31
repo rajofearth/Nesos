@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "nesos"
-version = "0.7.0-alpha.4"
+version = "0.7.0-alpha.5"
 dependencies = [
  "bevy",
 ]
@@ -4102,6 +4102,13 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit",
  "tiny-skia",
+]
+
+[[package]]
+name = "sea-remembers"
+version = "0.1.0"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]

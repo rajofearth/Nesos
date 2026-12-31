@@ -1,0 +1,12 @@
+[package]
+name = "nesos"
+version = "0.7.0-alpha.5"
+edition = "2024"
+default-run = "downs"
+
+[dependencies]
+bevy = "0.17.3"
+
+[features]
+portable = []
+firstone = []

@@ -2,7 +2,7 @@ name: Downs Windows checkpoint
 on:
   push:
     tags: ['v*-alpha.*']
-    branches: [feat/island-checkpoint]
+    branches: [main]
     paths: ['.github/workflows/downs.yml']
   workflow_dispatch:
 
@@ -46,7 +46,7 @@ jobs:
       - name: Build Downs
         run: cargo +stable build --locked --release --target ${{ matrix.triple }} --bin downs
       - name: Package and check archive
-        run: python tools/package_downs.py ${{ matrix.arch }}
+        run: python stories/island/tools/package_downs.py ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: downs-${{ matrix.arch }}
@@ -79,4 +79,4 @@ jobs:
             test -s "Nesos-Downs-${TAG#v}-win-$arch.zip"
           done
           sha256sum *.zip > SHA256SUMS.txt
-          gh release create "$TAG" --verify-tag --prerelease --title "Nēsos $TAG" --notes-file "../docs/releases/$TAG.md" *.zip SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --prerelease --title "Nēsos $TAG" --notes-file "../stories/island/docs/releases/$TAG.md" *.zip SHA256SUMS.txt
