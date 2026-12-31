@@ -495,54 +495,94 @@ fn build_ground_bloom_mesh() -> Mesh {
     finish_mesh(pos, extra, idx)
 }
 
-/// Species 5: Riverside Tall Reeds, Sedges & Velvet Brown Cattails (normalized unit height ~1.0).
-/// 3 stiff sword reed blades + 1 cattail stalk + 4-sided velvet brown cigar head (26 tris!).
+/// Species 5: Riverside Tall Reeds, Sedges & Sculpted 3D Velvet Brown Cattails (unit height ~1.0).
+/// - 4 sleek 5-segment arched companion reed blades (`part_id = 0`, 36 tris) evaluated along
+///   per-strand Cubic Bezier arcs in the vertex shader
+/// - 4-sided thin cylindrical stalk (`part_id = 1`, 24 tris) + protruding dry tip spike (`part_id = 2`, 16 tris)
+/// - 6-sided sculpted rounded velvet brown cattail cylinder (`part_id = 3`, 60 tris) with outward
+///   CCW winding and smooth radial + hemispherical cap normals (`extra.x = ny`, `extra.z = head_v`).
 fn build_reed_cattail_mesh() -> Mesh {
     let mut pos = Vec::new();
     let mut extra = Vec::new();
     let mut idx = Vec::new();
 
-    for k in 0..3 {
-        let a = k as f32 * (TAU / 3.0) + 0.35;
-        let dir = Vec3::new(a.cos(), 0.0, a.sin());
-        let side = Vec3::new(-dir.z, 0.0, dir.x);
-        let root = dir * 0.055;
-        let h = 0.80 + (k as f32 * 0.09);
-        let pts = [
-            (root, side * 0.025, 0.0),
-            (root + Vec3::Y * (h * 0.52) + dir * 0.05, side * 0.019, 0.52),
-            (root + Vec3::Y * h + dir * 0.18, side * 0.002, 1.0),
-        ];
-        push_strip(&mut pos, &mut extra, &mut idx, &pts, 0.0);
+    // 1. 4 sleek 5-segment companion reed/sedge blades (part_id = 0.0).
+    for strand_i in 0..4usize {
+        let strand_id = strand_i as f32;
+        let segments = 5usize;
+        let base = pos.len() as u32;
+        for s in 0..segments {
+            let u = s as f32 / segments as f32;
+            let t = u * (0.86 + 0.14 * u);
+            pos.push([-1.0, t, strand_id]);
+            extra.push([-1.0, t, strand_id, 0.0]);
+            pos.push([1.0, t, strand_id]);
+            extra.push([1.0, t, strand_id, 0.0]);
+        }
+        pos.push([0.0, 1.0, strand_id]);
+        extra.push([0.0, 1.0, strand_id, 0.0]);
+        for s in 0..segments - 1 {
+            let a = base + (s * 2) as u32;
+            idx.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+        }
+        let l = base + ((segments - 1) * 2) as u32;
+        let tip = base + (segments * 2) as u32;
+        idx.extend([l, l + 1, tip]);
     }
 
-    let side = Vec3::X;
-    push_strip(
-        &mut pos,
-        &mut extra,
-        &mut idx,
-        &[(Vec3::ZERO, side * 0.010, 0.0), (Vec3::Y * 1.02, side * 0.004, 1.0)],
-        0.0,
-    );
+    // Helper: append an outward CCW tapered 3D cylinder with smooth radial + vertical normals.
+    let push_cylinder = |pos: &mut Vec<[f32; 3]>,
+                         extra: &mut Vec<[f32; 4]>,
+                         idx: &mut Vec<u32>,
+                         sides: usize,
+                         rings: &[(f32, f32, f32, f32)],
+                         part_id: f32| {
+        let base = pos.len() as u32;
+        for &(ry, rad, ny, v_param) in rings {
+            for s in 0..sides {
+                let a = s as f32 * (TAU / sides as f32);
+                pos.push([a.cos() * rad, ry, a.sin() * rad]);
+                extra.push([ny, ry.clamp(0.0, 1.0), v_param, part_id]);
+            }
+        }
+        for r in 0..rings.len() - 1 {
+            let row0 = base + (r * sides) as u32;
+            let row1 = row0 + sides as u32;
+            for s in 0..sides as u32 {
+                let sn = (s + 1) % sides as u32;
+                // Outward CCW winding so front faces point radially outward.
+                idx.extend([row0 + s, row1 + s, row0 + sn, row0 + sn, row1 + s, row1 + sn]);
+            }
+        }
+    };
 
-    const SIDES: usize = 4;
-    let rings = [(0.74f32, 0.008f32), (0.77, 0.024), (0.91, 0.024), (0.94, 0.007)];
-    let base = pos.len() as u32;
-    for &(ry, rad) in &rings {
-        for s in 0..SIDES {
-            let a = s as f32 * (TAU / SIDES as f32);
-            pos.push([a.cos() * rad, ry, a.sin() * rad]);
-            extra.push([0.0, ry, 0.0, 3.0]);
-        }
-    }
-    for r in 0..rings.len() - 1 {
-        let row0 = base + (r * SIDES) as u32;
-        let row1 = row0 + SIDES as u32;
-        for s in 0..SIDES as u32 {
-            let sn = (s + 1) % SIDES as u32;
-            idx.extend([row0 + s, row0 + sn, row1 + s, row0 + sn, row1 + sn, row1 + s]);
-        }
-    }
+    // 2. Thin 4-sided cylindrical cattail stem from base up into the velvet head (part_id = 1.0).
+    let stem_rings = [
+        (0.000f32, 0.0052f32, 0.0f32, 0.00f32),
+        (0.250, 0.0046, 0.0, 0.34),
+        (0.500, 0.0040, 0.0, 0.68),
+        (0.746, 0.0034, 0.0, 1.00),
+    ];
+    push_cylinder(&mut pos, &mut extra, &mut idx, 4, &stem_rings, 1.0);
+
+    // 3. Protruding slender dry tip spike above the cattail head (part_id = 2.0).
+    let spike_rings = [
+        (0.896f32, 0.0030f32, 0.04f32, 0.00f32),
+        (0.956, 0.0020, 0.12, 0.50),
+        (1.020, 0.0006, 0.78, 1.00),
+    ];
+    push_cylinder(&mut pos, &mut extra, &mut idx, 4, &spike_rings, 2.0);
+
+    // 4. Sculpted 6-sided rounded velvet brown cattail cylinder head (part_id = 3.0).
+    let head_rings = [
+        (0.740f32, 0.0036f32, -0.86f32, 0.00f32), // bottom collar tucked onto stem
+        (0.752, 0.0138, -0.54, 0.07),             // lower rounded cap shoulder
+        (0.778, 0.0172, -0.10, 0.23),             // lower cylindrical velvet body
+        (0.862, 0.0166, 0.10, 0.75),              // upper cylindrical velvet body
+        (0.888, 0.0128, 0.56, 0.91),              // upper rounded cap shoulder
+        (0.902, 0.0032, 0.88, 1.00),              // top collar meeting tip spike
+    ];
+    push_cylinder(&mut pos, &mut extra, &mut idx, 6, &head_rings, 3.0);
 
     finish_mesh(pos, extra, idx)
 }
@@ -1386,5 +1426,55 @@ mod tests {
             counts[0] > counts[1] && counts[1] > counts[2],
             "expected strictly decreasing cell budget across High/Balanced/Perf, got {counts:?}"
         );
+    }
+
+    #[test]
+    fn reed_cattail_mesh_has_sculpted_6_sided_head_stem_spike_and_arched_blades() {
+        use bevy::mesh::VertexAttributeValues;
+
+        let mesh = build_reed_cattail_mesh();
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing position attribute");
+        };
+        let Some(VertexAttributeValues::Float32x4(extra)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing extra attribute");
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("missing u32 indices");
+        };
+
+        // Lean triangle budget for 1-draw-call instancing.
+        let tris = idx.len() / 3;
+        assert!(
+            (100..=160).contains(&tris),
+            "unexpected cattail+reed triangle count: {tris}"
+        );
+
+        let blade_verts = extra.iter().filter(|e| e[3] == 0.0).count();
+        let stem_verts = extra.iter().filter(|e| e[3] == 1.0).count();
+        let spike_verts = extra.iter().filter(|e| e[3] == 2.0).count();
+        let head_verts = extra.iter().filter(|e| e[3] == 3.0).count();
+        assert_eq!(blade_verts, 4 * 11, "4 five-segment reed blades");
+        assert_eq!(stem_verts, 4 * 4, "4-sided cylindrical stem");
+        assert_eq!(spike_verts, 3 * 4, "4-sided protruding tip spike");
+        assert_eq!(head_verts, 6 * 6, "6-sided 6-ring sculpted cattail cylinder");
+
+        // Verify outward CCW triangle winding on the 6-sided cattail cylinder body.
+        for tri in idx.chunks_exact(3) {
+            let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+            if extra[a][3] == 3.0 && extra[b][3] == 3.0 && extra[c][3] == 3.0 {
+                let pa = Vec3::from_array(pos[a]);
+                let pb = Vec3::from_array(pos[b]);
+                let pc = Vec3::from_array(pos[c]);
+                let n = (pb - pa).cross(pc - pa);
+                let center_xz = Vec3::new((pa.x + pb.x + pc.x) / 3.0, 0.0, (pa.z + pb.z + pc.z) / 3.0);
+                assert!(
+                    n.dot(center_xz) > 0.0,
+                    "cattail cylinder triangle must face outward CCW"
+                );
+            }
+        }
     }
 }

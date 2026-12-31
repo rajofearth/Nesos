@@ -535,30 +535,154 @@ fn vertex(v: Vertex) -> VertexOutput {
         translucency = 0.66;
 
     } else {
-        // === MODE 5: RIVERSIDE TALL SEDGE, REEDS & VELVET BROWN CATTAILS (EnglandRPG #2 pond bank!) ===
-        let H = (1.10 + 0.65 * rand2.y) * scale_fade * grass.style.y;
-        let local_gust = local_wind_gust(tuft_xz, time + 0.15 * (rand3 - 0.5), wind_vec, gust);
-        let arc = eval_blade_arc(H, t, blade_dir * 0.05, blade_dir * (0.24 + 0.14 * rand2.y), local_gust * 0.48, wake * 0.45, 1.35);
-        let flutter = blade_side * (sin(time * 1.9 + dot(tuft_xz, vec2<f32>(0.7, 1.0)) + rand2.x * TAU) * (0.008 + 0.014 * gust) * t * t);
-
-        let rot_c = cos(base_yaw);
-        let rot_s = sin(base_yaw);
-        let lp = v.position * H;
-        let rx = lp.x * rot_c - lp.z * rot_s;
-        let rz = lp.x * rot_s + lp.z * rot_c;
-        let local_dy = lp.y - H * t;
-        world_pos = vec3<f32>(tuft_xz.x + rx + arc[0].x + flutter.x, ground_y - 0.08 + arc[0].y + local_dy, tuft_xz.y + rz + arc[0].z + flutter.y);
-        world_n = normalize(mix(hill_n, vec3<f32>(arc[1].x * 0.4 + blade_dir.x * 0.25, max(arc[1].y, 0.45), arc[1].z * 0.4 + blade_dir.y * 0.25), 0.48));
-
-        if part_id > 2.5 {
-            base_col = mix(vec3<f32>(0.10, 0.052, 0.024), vec3<f32>(0.17, 0.092, 0.044), t);
-        } else {
-            base_col = mix(vec3<f32>(0.032, 0.062, 0.028), mix(vec3<f32>(0.092, 0.148, 0.058), vec3<f32>(0.24, 0.20, 0.088), smoothstep(0.75, 1.0, t)), t);
+        // === MODE 5: RIVERSIDE ARCHED REEDS & SCULPTED 3D VELVET BROWN CATTAILS ===
+        let H = (1.08 + 0.62 * rand2.y) * scale_fade * grass.style.y;
+        let has_cattail = hash21(seed + vec2<f32>(71.3, 19.7)) > 0.20;
+        if !has_cattail && part_id > 1.5 {
+            return cull_vert();
         }
-        root_ao = mix(0.18, 1.0, smoothstep(0.0, 0.58, t));
-        tuft_shadow = mix(0.62, 1.0, smoothstep(0.0, 0.55, t));
-        sheen = 0.25 * t;
-        translucency = 0.58;
+
+        if part_id < 0.5 {
+            // Sleek, multi-segment gracefully arched 3D companion reed blades fanning around stalk.
+            let reed_ang = base_yaw + strand_id * (TAU * 0.25) + (strand_hash.x - 0.5) * 0.80;
+            let reed_dir = vec2<f32>(cos(reed_ang), sin(reed_ang));
+            let crown_r = 0.032 + 0.052 * strand_hash.y;
+            let root_off = reed_dir * crown_r;
+            let root_xz = tuft_xz + root_off;
+            let root_slope_dy = -(hill_n.x * root_off.x + hill_n.z * root_off.y) * inv_ny;
+
+            let blade_h = H * (0.64 + 0.34 * strand_hash.x);
+            let root_w = (0.0072 + 0.0036 * strand_hash.y) * grass.style.x;
+            let depth = dot(vec3<f32>(rel.x, ground_y - view.world_position.y, rel.y), cam_fwd);
+            let metres_per_px = 2.0 * max(depth, 0.0) / (view.viewport.w * view.clip_from_view[1][1]);
+            let base_width = max(root_w, 1.05 * metres_per_px);
+            let width = base_width * (1.0 - pow(t, 1.32));
+
+            let droop_rad = 0.34 + 0.52 * strand_hash.y;
+            let root_tilt = reed_dir * (0.08 + 0.14 * strand_hash.x);
+            let local_gust = local_wind_gust(root_xz, time + 0.16 * (strand_r3 - 0.5), wind_vec, gust);
+            let arc = eval_blade_arc(
+                blade_h,
+                t,
+                root_tilt,
+                reed_dir * droop_rad,
+                local_gust * 0.62,
+                wake * 0.65,
+                1.48,
+            );
+            var spine = arc[0];
+            let tangent = arc[1];
+
+            let to_eye_xz = normalize(cam_xz - root_xz + vec2<f32>(1e-5, 0.0));
+            let facing_eye = dot(reed_dir, to_eye_xz);
+            let edge_on = 1.0 - abs(facing_eye);
+            let face = normalize(mix(
+                reed_dir,
+                to_eye_xz * select(-1.0, 1.0, facing_eye >= 0.0),
+                edge_on * edge_on * 0.38,
+            ));
+            let twist = 0.24 * (strand_r3 * 2.0 - 1.0);
+            let tc = cos(twist * t);
+            let ts = sin(twist * t);
+            let turned = vec2<f32>(face.x * tc + face.y * ts, face.y * tc - face.x * ts);
+            let side0 = vec3<f32>(turned.y, 0.0, -turned.x);
+            var side_perp = side0 - tangent * dot(side0, tangent);
+            if dot(side_perp, side_perp) < 1e-4 {
+                let alt = vec3<f32>(-turned.x, 0.0, -turned.y);
+                side_perp = alt - tangent * dot(alt, tangent);
+            }
+            let side3 = normalize(side_perp + vec3<f32>(1e-5, 0.0, 0.0));
+            let blade_n = normalize(cross(side3, tangent));
+
+            let flutter_amp = (0.005 + 0.013 * gust) * (1.0 - smoothstep(24.0, 62.0, dist)) * t * t;
+            let flutter_ph = time * 2.05 + dot(root_xz, vec2<f32>(0.8, 1.1)) + strand_hash.x * TAU;
+            spine += side3 * (sin(flutter_ph) * flutter_amp);
+
+            let cup_depth = (1.0 - across * across) * width * 0.26;
+            world_pos = vec3<f32>(root_xz.x, ground_y + root_slope_dy - 0.08, root_xz.y)
+                + spine + side3 * (across * width) - blade_n * cup_depth;
+            world_n = normalize(blade_n + side3 * (across * 0.46));
+
+            // Natural cool marsh-olive / glaucous Typha reed leaves (no loud yellow strips).
+            let shade = mix(0.84, 1.14, strand_hash.x) * mix(0.88, 1.12, rand2.x);
+            let root_col = vec3<f32>(0.022, 0.052, 0.024);
+            let mid_col = vec3<f32>(0.058, 0.118, 0.048);
+            var tip_col = vec3<f32>(0.098, 0.146, 0.056);
+            if strand_r3 > 0.76 {
+                tip_col = mix(tip_col, vec3<f32>(0.148, 0.128, 0.058), 0.55);
+            }
+            var col = mix(root_col, mix(mid_col, tip_col, smoothstep(0.35, 1.0, t)), pow(t, 0.78)) * shade;
+            col *= 0.90 + 0.16 * (1.0 - abs(across));
+            base_col = col;
+            root_ao = mix(0.16, 1.0, smoothstep(0.0, 0.56, t));
+            tuft_shadow = mix(0.58, 1.0, smoothstep(0.0, 0.52, t));
+            sheen = 0.24 * smoothstep(0.28, 0.88, t);
+            translucency = 0.56;
+        } else {
+            // Sculpted 3D cylindrical cattail stem (1.0), dry tip spike (2.0), and 6-sided velvet spike (3.0).
+            let stalk_lean = 0.10 + 0.16 * rand2.x;
+            let local_gust = local_wind_gust(tuft_xz, time + 0.14 * (rand3 - 0.5), wind_vec, gust);
+            let arc = eval_blade_arc(
+                H,
+                t,
+                blade_dir * 0.04,
+                blade_dir * stalk_lean,
+                local_gust * 0.42,
+                wake * 0.40,
+                1.15,
+            );
+            let tangent = arc[1];
+            let rot_c = cos(base_yaw);
+            let rot_s = sin(base_yaw);
+            // Right-handed orthonormal cylinder frame (f_x, tangent, f_z) tracking the curved stalk.
+            let ref_x = vec3<f32>(rot_c, 0.0, rot_s);
+            let f_z = normalize(cross(ref_x, tangent) + vec3<f32>(0.0, 0.0, 1e-5));
+            let f_x = normalize(cross(tangent, f_z));
+
+            let rad_scale = clamp(H, 0.98, 1.56) * mix(0.90, 1.14, rand2.x);
+            let radial_world = f_x * (v.position.x * rad_scale) + f_z * (v.position.z * rad_scale);
+            let flutter = blade_side * (sin(time * 1.85 + dot(tuft_xz, vec2<f32>(0.7, 1.0)) + rand2.x * TAU) * (0.005 + 0.011 * gust) * t * t);
+            let local_dy = (v.position.y - t) * H;
+            world_pos = vec3<f32>(
+                tuft_xz.x + arc[0].x + flutter.x,
+                ground_y - 0.08 + arc[0].y + local_dy,
+                tuft_xz.y + arc[0].z + flutter.y,
+            ) + radial_world;
+
+            // Smooth outward 3D radial + rounded cap normal encoded in local XZ and extra.x (ny).
+            let rad_xz = normalize(v.position.xz + vec2<f32>(1e-6, 0.0));
+            let ny = clamp(v.extra.x, -0.95, 0.95);
+            let nr = sqrt(max(1.0 - ny * ny, 0.02));
+            world_n = normalize(f_x * (rad_xz.x * nr) + f_z * (rad_xz.y * nr) + tangent * ny);
+
+            if part_id > 2.5 {
+                // Velvet brown cattail cylinder head: deep chocolate-espresso caps + rich russet velvet body.
+                let head_v = clamp(v.extra.z, 0.0, 1.0);
+                let cap_ao = smoothstep(0.0, 0.16, head_v) * (1.0 - smoothstep(0.84, 1.0, head_v) * 0.35);
+                let velvet_dark = vec3<f32>(0.048, 0.023, 0.010);
+                let velvet_rich = vec3<f32>(0.124, 0.058, 0.023);
+                base_col = mix(velvet_dark, velvet_rich, 0.32 + 0.68 * cap_ao) * mix(0.84, 1.16, rand2.x);
+                root_ao = mix(0.56, 1.0, cap_ao);
+                tuft_shadow = 1.0;
+                sheen = 0.85;
+                translucency = 0.0;
+            } else if part_id > 1.5 {
+                // Slender dry tawny tip spike protruding cleanly above the cattail head.
+                let spike_v = clamp(v.extra.z, 0.0, 1.0);
+                base_col = mix(vec3<f32>(0.105, 0.082, 0.042), vec3<f32>(0.165, 0.132, 0.068), spike_v);
+                root_ao = 0.90;
+                tuft_shadow = 1.0;
+                sheen = 0.16;
+                translucency = 0.02;
+            } else {
+                // Thin 3D cylindrical marsh-olive cattail stem.
+                base_col = mix(vec3<f32>(0.026, 0.060, 0.025), vec3<f32>(0.074, 0.118, 0.045), smoothstep(0.0, 0.75, t));
+                root_ao = mix(0.20, 1.0, smoothstep(0.0, 0.50, t));
+                tuft_shadow = mix(0.64, 1.0, smoothstep(0.0, 0.52, t));
+                sheen = 0.22;
+                translucency = 0.02;
+            }
+        }
     }
 
     var out: VertexOutput;
@@ -585,10 +709,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     let V = normalize(view.world_position - p);
     let raw_n = normalize(in.world_normal);
-    // True two-sided blade normal, then gently blend upward near roots so sky fill never inverts into the soil.
-    let face_n = raw_n * select(-1.0, 1.0, is_front);
-    let up_blend = mix(0.56, 0.20, smoothstep(0.0, 0.58, t));
-    let N = normalize(mix(face_n, vec3<f32>(face_n.x * 0.35, 1.0, face_n.z * 0.35), up_blend));
+    // Compute screen-space derivatives in uniform control flow before branching on solid 3D vs blade.
+    let fw_t = fwidth(t);
+    let dnx = dpdx(raw_n);
+    let dny = dpdy(raw_n);
+    let fw_edge = fwidth(in.edge);
+    let is_solid_3d = translucency < 0.05;
 
     let sun_dir = normalize(grass.lighting.xyz);
     let day = clamp(grass.lighting.w, 0.0, 1.0);
@@ -597,56 +723,100 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let cd = textureSampleLevel(clouds_tex, linear_sampler, cloud_plane(p, sun_dir) - grass.sky_state.xy, 0.0).r;
     let csh = 1.0 - 0.42 * day * smoothstep(0.84 - grass.sky_state.z, 1.12 - grass.sky_state.z, cd);
 
-    // Deep root shadow + crisp directional contrast + soft chlorophyll backlighting on thinner upper blade tips!
-    let raw_sun = dot(N, sun_dir);
-    let backlit = raw_sun < 0.0;
-    let lit_n = select(N, -N, backlit);
-    let ndl = clamp(dot(lit_n, sun_dir) * 0.84 + 0.16, 0.10, 1.0);
-    // Fade narrow highlights as the last section falls below a pixel.
-    let tip_coverage = 1.0 - 0.55 * smoothstep(0.045, 0.24, fwidth(t));
-    let tip_thin = smoothstep(0.24, 1.0, t) * tip_coverage;
-    let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.08, 1.09, 0.76) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
-    // Soft all-angle tip rim/backlighting + strong sun-facing forward scatter through thin sunlit tips
-    let back_align = clamp(dot(-V, normalize(sun_dir + lit_n * 0.18)), 0.0, 1.0);
-    let view_sss = pow(back_align, 2.8) * translucency * (0.20 + 1.05 * tip_thin);
-    let tip_glow = (0.14 + 0.34 * pow(back_align * 0.5 + 0.5, 2.0)) * tip_thin * tip_thin * translucency;
+    // Solid 3D cylindrical geometry (velvet cattail spike & stem) preserves true outward 3D radial normals
+    // instead of flattening toward +Y or flipping shadow-side normals toward the sun.
+    let face_n = raw_n * select(-1.0, 1.0, is_front);
+    let up_blend = mix(0.56, 0.20, smoothstep(0.0, 0.58, t));
+    let blade_N = normalize(mix(face_n, vec3<f32>(face_n.x * 0.35, 1.0, face_n.z * 0.35), up_blend));
+    let N = select(blade_N, raw_n, is_solid_3d);
 
-    // Tokuyoshi-Kaplanyan specular antialiasing (`normal_spread` from `bevy-grass/look.wesl`):
-    let dnx = dpdx(raw_n);
-    let dny = dpdy(raw_n);
-    let spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.22);
-    let rough_base = 0.74 - 0.26 * sheen;
-    let alpha_sq = min(rough_base * rough_base + spread, 1.0);
-    // The old exponent floor of four clamped away the entire roughness range.
-    let spec_pow = clamp(2.0 / max(alpha_sq, 0.03) - 2.0, 1.0, 28.0);
-    let H = normalize(sun_dir + V);
-    let spec = pow(max(dot(lit_n, H), 0.0), spec_pow) * (0.055 + 0.22 * sheen) * (1.0 - 3.0 * spread) * select(1.0, 0.25, backlit);
-
-    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.72, 1.54, 1.26), vec3<f32>(2.20, 1.00, 0.44), dusk), day);
-    let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
-        + vec3<f32>(0.067170, 0.088842, 0.120590) * lit_n.x
-        + vec3<f32>(0.211683, 0.262582, 0.372720) * lit_n.y
-        + vec3<f32>(-0.059156, -0.080388, -0.113399) * lit_n.z;
-    let dusk_ir = vec3<f32>(0.309567, 0.311636, 0.320766)
-        + vec3<f32>(0.064866, 0.052850, 0.036904) * lit_n.x
-        + vec3<f32>(0.255104, 0.272551, 0.301435) * lit_n.y
-        + vec3<f32>(-0.126480, -0.096465, -0.059008) * lit_n.z;
     let shade = canopy_shadow(woods, linear_sampler, p.xz, sun_dir, false);
-    let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
-                * grove_fill(shade);
+    let sun_col = mix(vec3<f32>(0.16, 0.22, 0.38), mix(vec3<f32>(1.72, 1.54, 1.26), vec3<f32>(2.20, 1.00, 0.44), dusk), day);
 
-    let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.14, 1.16, 0.68) * (view_sss * 0.88 + tip_glow * 0.84));
-    let spec_tint = vec3<f32>(0.84, 0.91, 0.75);
-    let amb_ao = mix(0.28, 1.0, smoothstep(0.0, 0.66, t)) * mix(0.72, 1.0, tuft_shadow);
-    let direct_ao = root_ao * tuft_shadow;
-    var color = in.base_col * ambient * amb_ao + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec) * direct_ao;
+    var color = vec3<f32>(0.0);
+    if is_solid_3d {
+        let raw_ndotl = dot(N, sun_dir);
+        let ndotv = clamp(dot(N, V), 0.0, 1.0);
+        let is_velvet = sheen > 0.5;
+        let wrap = select(0.16, 0.28, is_velvet);
+        let ndl_wrap = clamp((raw_ndotl + wrap) / (1.0 + wrap), 0.0, 1.0);
+        // Distinct 3D cylindrical roll-off from sunlit ridge into deep shadowed far side.
+        let ndl_cyl = ndl_wrap * (0.28 + 0.72 * ndl_wrap);
 
-    // Soft pixel-footprint edge feathering toward shaded neighbor foliage for silky anti-aliased grass.
-    let footprint = max(fwidth(in.edge), vec2<f32>(0.0001));
-    let coverage = smoothstep(vec2<f32>(0.0), footprint * 1.35, in.edge);
-    let turf = vec3<f32>(0.088, 0.148, 0.054)
-        * (ambient * amb_ao + sun_col * csh * shade.x * 0.56 * mix(0.45, 1.0, direct_ao));
-    color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.62);
+        // Sky hemisphere irradiance evaluated with true 3D radial normal so cylinder sides wrap smoothly.
+        let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
+            + vec3<f32>(0.067170, 0.088842, 0.120590) * N.x
+            + vec3<f32>(0.211683, 0.262582, 0.372720) * N.y
+            + vec3<f32>(-0.059156, -0.080388, -0.113399) * N.z;
+        let dusk_ir = vec3<f32>(0.309567, 0.311636, 0.320766)
+            + vec3<f32>(0.064866, 0.052850, 0.036904) * N.x
+            + vec3<f32>(0.255104, 0.272551, 0.301435) * N.y
+            + vec3<f32>(-0.126480, -0.096465, -0.059008) * N.z;
+        let ambient = mix(vec3<f32>(0.022, 0.032, 0.052), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
+            * grove_fill(shade);
+
+        // Velvet cattail micro-fuzz grazing rim + subtle cylindrical curvature modulation at night
+        // so the camera-aligned night torch wraps naturally around the rounded 3D cylinder.
+        let velvet_rim = select(0.0, pow(1.0 - ndotv, 2.4) * (0.24 + 0.76 * clamp(raw_ndotl * 0.5 + 0.5, 0.0, 1.0)), is_velvet);
+        let H = normalize(sun_dir + V);
+        let stem_spec = select(pow(max(dot(N, H), 0.0), 14.0) * 0.10, 0.0, is_velvet);
+        let direct_term = in.base_col * ndl_cyl
+            + vec3<f32>(0.19, 0.11, 0.055) * velvet_rim * 0.65
+            + vec3<f32>(0.80, 0.86, 0.72) * stem_spec;
+
+        let cyl_amb = mix(0.55, 1.05, 0.5 + 0.5 * N.y) * mix(0.68, 1.05, ndotv);
+        let night_cyl = mix(1.0, mix(0.32, 1.12, pow(ndotv, 0.90)), 0.82 * (1.0 - day));
+        let amb_ao = mix(0.35, 1.0, root_ao) * mix(0.76, 1.0, tuft_shadow);
+        color = (in.base_col * ambient * amb_ao * cyl_amb
+            + sun_col * csh * shade.x * direct_term * root_ao * tuft_shadow) * night_cyl;
+    } else {
+        // Deep root shadow + crisp directional contrast + soft chlorophyll backlighting on thinner upper blade tips!
+        let raw_sun = dot(N, sun_dir);
+        let backlit = raw_sun < 0.0;
+        let lit_n = select(N, -N, backlit);
+        let ndl = clamp(dot(lit_n, sun_dir) * 0.84 + 0.16, 0.10, 1.0);
+        // Fade narrow highlights as the last section falls below a pixel.
+        let tip_coverage = 1.0 - 0.55 * smoothstep(0.045, 0.24, fw_t);
+        let tip_thin = smoothstep(0.24, 1.0, t) * tip_coverage;
+        let transmitted = select(vec3<f32>(1.0), vec3<f32>(1.08, 1.09, 0.76) * (0.32 + 0.68 * translucency * (0.45 + 0.55 * tip_thin)), backlit);
+        // Soft all-angle tip rim/backlighting + strong sun-facing forward scatter through thin sunlit tips
+        let back_align = clamp(dot(-V, normalize(sun_dir + lit_n * 0.18)), 0.0, 1.0);
+        let view_sss = pow(back_align, 2.8) * translucency * (0.20 + 1.05 * tip_thin);
+        let tip_glow = (0.14 + 0.34 * pow(back_align * 0.5 + 0.5, 2.0)) * tip_thin * tip_thin * translucency;
+
+        // Tokuyoshi-Kaplanyan specular antialiasing (`normal_spread` from `bevy-grass/look.wesl`):
+        let spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.22);
+        let rough_base = 0.74 - 0.26 * sheen;
+        let alpha_sq = min(rough_base * rough_base + spread, 1.0);
+        // The old exponent floor of four clamped away the entire roughness range.
+        let spec_pow = clamp(2.0 / max(alpha_sq, 0.03) - 2.0, 1.0, 28.0);
+        let H = normalize(sun_dir + V);
+        let spec = pow(max(dot(lit_n, H), 0.0), spec_pow) * (0.055 + 0.22 * sheen) * (1.0 - 3.0 * spread) * select(1.0, 0.25, backlit);
+
+        let day_ir = vec3<f32>(0.209424, 0.260891, 0.367083)
+            + vec3<f32>(0.067170, 0.088842, 0.120590) * lit_n.x
+            + vec3<f32>(0.211683, 0.262582, 0.372720) * lit_n.y
+            + vec3<f32>(-0.059156, -0.080388, -0.113399) * lit_n.z;
+        let dusk_ir = vec3<f32>(0.309567, 0.311636, 0.320766)
+            + vec3<f32>(0.064866, 0.052850, 0.036904) * lit_n.x
+            + vec3<f32>(0.255104, 0.272551, 0.301435) * lit_n.y
+            + vec3<f32>(-0.126480, -0.096465, -0.059008) * lit_n.z;
+        let ambient = mix(vec3<f32>(0.02, 0.03, 0.05), max(mix(day_ir, dusk_ir, dusk), vec3<f32>(0.02)), day)
+            * grove_fill(shade);
+
+        let direct_diffuse = in.base_col * (ndl * transmitted + vec3<f32>(1.14, 1.16, 0.68) * (view_sss * 0.88 + tip_glow * 0.84));
+        let spec_tint = vec3<f32>(0.84, 0.91, 0.75);
+        let amb_ao = mix(0.28, 1.0, smoothstep(0.0, 0.66, t)) * mix(0.72, 1.0, tuft_shadow);
+        let direct_ao = root_ao * tuft_shadow;
+        color = in.base_col * ambient * amb_ao + sun_col * csh * shade.x * (direct_diffuse + spec_tint * spec) * direct_ao;
+
+        // Soft pixel-footprint edge feathering toward shaded neighbor foliage for silky anti-aliased grass.
+        let footprint = max(fw_edge, vec2<f32>(0.0001));
+        let coverage = smoothstep(vec2<f32>(0.0), footprint * 1.35, in.edge);
+        let turf = vec3<f32>(0.088, 0.148, 0.054)
+            * (ambient * amb_ao + sun_col * csh * shade.x * 0.56 * mix(0.45, 1.0, direct_ao));
+        color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.62);
+    }
     return vec4<f32>(valley_air(color, view.world_position, -V, distance(p, view.world_position),
         in.clip_position.xy, grass.lighting, grass.sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);
 }
