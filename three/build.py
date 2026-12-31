@@ -26,7 +26,7 @@ subprocess.run(['cargo','run','--release','--manifest-path','bake/Cargo.toml'],c
 for p in Path('node_modules/three/build').glob('three.*.js'):
  if p.name in ['three.nodes.js','three.module.js','three.core.js','three.webgpu.js','three.tsl.js']:shutil.copy(p,out)
 shutil.copy('node_modules/three/LICENSE',out/'THREE-LICENSE.txt')
-for name in ['copse.png','grass_ground.png','breeze.ogg','brook.ogg','surf.ogg']:
+for name in ['copse.png','mossy_rock.png','river_pebbles.png','grass_ground.png','breeze.ogg','brook.ogg','surf.ogg']:
  shutil.copy(Path('../assets')/name,out)
 for p in Path('../assets').glob('*.mesh'):shutil.copy(p,out)
 for p in [*Path('.').glob('*.js'),Path('index.html')]:
