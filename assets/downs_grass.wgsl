@@ -716,6 +716,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let dnx = dpdx(raw_n);
     let dny = dpdy(raw_n);
     let fw_edge = fwidth(in.edge);
+    let fw_across = fwidth(in.edge.x - in.edge.y);
     let is_solid_3d = translucency < 0.05;
 
     let sun_dir = normalize(grass.lighting.xyz);
@@ -817,7 +818,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         let coverage = smoothstep(vec2<f32>(0.0), footprint * 1.35, in.edge);
         let turf = vec3<f32>(0.088, 0.148, 0.054)
             * (ambient * amb_ao + sun_col * csh * shade.x * 0.56 * mix(0.45, 1.0, direct_ao));
-        color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.62);
+        // The edge coordinates taper together at the tip. Their sum is the local width;
+        // the derivative of their difference estimates the across-blade pixel footprint.
+        // Keep resolved near blades their real lit color; only soften subpixel ribbons.
+        let half_width_px = (in.edge.x + in.edge.y) / max(fw_across, 0.0001);
+        let unresolved = 1.0 - smoothstep(0.7, 1.8, half_width_px);
+        color = mix(color, turf, (1.0 - coverage.x * coverage.y) * 0.62 * unresolved);
     }
     return vec4<f32>(valley_air(color, view.world_position, -V, distance(p, view.world_position),
         in.clip_position.xy, grass.lighting, grass.sky_state.xyz, clouds_tex, linear_sampler, woods, true), 1.0);
