@@ -62,11 +62,64 @@ impl WindField {
     }
 }
 
+/// Tuned wind envelope for a weather activity level or manual preset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindProfile {
+    pub base_gain: f32,
+    pub gust_gain: f32,
+    pub eddy_gain: f32,
+    pub speed_mul: f32,
+}
+
+impl WindProfile {
+    /// Combined scalar wind intensity published in `WindField::strength` and `sky_state.w`.
+    pub fn strength(self) -> f32 {
+        self.base_gain + 0.55 * self.gust_gain
+    }
+}
+
+/// Maps normalized weather activity `[0, 1]` to a calm-by-default meadow breeze that surges
+/// nonlinearly into dramatic gusts when overcast/rain storms roll in.
+pub fn wind_profile_for_activity(activity: f32) -> WindProfile {
+    let a = activity.clamp(0.0, 1.0);
+    let storm = a * a;
+    WindProfile {
+        base_gain: 0.14 + 0.28 * a + 0.44 * storm,
+        gust_gain: 0.24 + 0.40 * a + 0.80 * storm,
+        eddy_gain: 0.12 + 0.18 * a + 0.30 * storm,
+        speed_mul: 0.50 + 0.36 * a + 0.58 * storm,
+    }
+}
+
+/// Manual/smoke presets: `0` = calm breezy swells (default), `1` = dramatic storm gusts, `2` = gentle drift.
+pub fn wind_profile_for_preset(preset: usize) -> WindProfile {
+    match preset % 3 {
+        1 => WindProfile {
+            base_gain: 0.80,
+            gust_gain: 1.36,
+            eddy_gain: 0.56,
+            speed_mul: 1.40,
+        },
+        2 => WindProfile {
+            base_gain: 0.14,
+            gust_gain: 0.26,
+            eddy_gain: 0.12,
+            speed_mul: 0.48,
+        },
+        _ => WindProfile {
+            base_gain: 0.24,
+            gust_gain: 0.46,
+            eddy_gain: 0.20,
+            speed_mul: 0.68,
+        },
+    }
+}
+
 /// Organic wind modulation blending slow meadow breath with incoming overcast/rain fronts.
 pub fn compute_organic_wind_activity(t: f32, overcast: f32, rain_intensity: f32) -> f32 {
-    let breath = 0.5 + 0.5 * (t * 0.052).sin() * (t * 0.029 + 0.7).cos();
-    let calm_swell = 0.22 + 0.34 * breath;
-    let storm_drive = 0.30 * overcast + 0.42 * rain_intensity;
+    let breath = 0.5 + 0.5 * (t * 0.042).sin() * (0.65 + 0.35 * (t * 0.023 + 0.7).cos());
+    let calm_swell = 0.10 + 0.26 * breath;
+    let storm_drive = 0.34 * overcast + 0.48 * rain_intensity;
     (calm_swell + storm_drive).clamp(0.0, 1.0)
 }
 
@@ -99,7 +152,7 @@ pub fn init(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         time: 0.0,
         preset: 0,
         main_dir: Vec2::new(0.84, 0.54).normalize(),
-        strength: 1.0,
+        strength: wind_profile_for_preset(0).strength(),
         manual_cooldown: 0.0,
         auto_activity: -1.0,
     });
@@ -172,25 +225,21 @@ pub fn simulate(
         wind.manual_cooldown = (wind.manual_cooldown - dt).max(0.0);
     }
 
-    let (base_gain, gust_gain, eddy_gain, speed_mul) = if !state.smoke && wind.manual_cooldown <= 0.0
-    {
+    let profile = if !state.smoke && wind.manual_cooldown <= 0.0 {
         let act = compute_organic_wind_activity(t, weather.overcast, weather.rain_intensity);
         wind.auto_activity = act;
-        (
-            0.28 + 0.58 * act,
-            0.54 + 0.90 * act,
-            0.26 + 0.36 * act,
-            0.72 + 0.72 * act,
-        )
+        wind_profile_for_activity(act)
     } else {
         wind.auto_activity = -1.0;
-        match wind.preset {
-            1 => (0.82, 1.38, 0.58, 1.45),
-            2 => (0.28, 0.52, 0.26, 0.68),
-            _ => (0.48, 0.98, 0.42, 1.0),
-        }
+        wind_profile_for_preset(wind.preset)
     };
-    wind.strength = base_gain + 0.55 * gust_gain;
+    let WindProfile {
+        base_gain,
+        gust_gain,
+        eddy_gain,
+        speed_mul,
+    } = profile;
+    wind.strength = profile.strength();
 
     // Snap simulation center to texel grid so texels stay world-locked without shimmer.
     let step = WIND_SPAN / WIND_GRID as f32;
@@ -228,10 +277,10 @@ pub fn simulate(
         return;
     };
 
-    let inv_wl1 = std::f32::consts::TAU / 62.0; // primary sweeping wave ~62 m wavelength
-    let inv_wl2 = std::f32::consts::TAU / 38.0; // intersecting cross-gust ~38 m wavelength
-    let phase_t1 = t * (0.95 * speed_mul);
-    let phase_t2 = t * (1.28 * speed_mul);
+    let inv_wl1 = std::f32::consts::TAU / 72.0; // primary rolling wave ~72 m wavelength
+    let inv_wl2 = std::f32::consts::TAU / 44.0; // intersecting cross-swell ~44 m wavelength
+    let phase_t1 = t * (0.62 * speed_mul);
+    let phase_t2 = t * (0.84 * speed_mul);
 
     for gz in 0..WIND_GRID {
         let wz = snapped.y - half + (gz as f32 + 0.5) * step;
@@ -240,15 +289,15 @@ pub fn simulate(
             let p = Vec2::new(wx, wz);
 
             // Domain-warp the gust front so waves bend naturally instead of straight ruler stripes.
-            let front_warp = smooth_noise(p * 0.022 - dir1 * (t * 0.09)) * 2.1;
+            let front_warp = smooth_noise(p * 0.020 - dir1 * (t * 0.06)) * 2.1;
             let phi1 = phase_t1 - p.dot(dir1) * inv_wl1 + front_warp;
             let phi2 = phase_t2 - p.dot(dir2) * inv_wl2 - front_warp * 0.65;
 
             let g1 = damped_gust(phi1.rem_euclid(std::f32::consts::TAU));
             let g2 = damped_gust(phi2.rem_euclid(std::f32::consts::TAU));
 
-            // 2D curl eddy field (8-28 m swirling pockets drifting downwind).
-            let ep = p * 0.048 - dir1 * (t * 0.24 * speed_mul);
+            // 2D curl eddy field (10-32 m swirling pockets drifting unhurriedly downwind).
+            let ep = p * 0.042 - dir1 * (t * 0.15 * speed_mul);
             let e_dx = smooth_noise(ep + Vec2::new(0.25, 0.0)) - smooth_noise(ep - Vec2::new(0.25, 0.0));
             let e_dz = smooth_noise(ep + Vec2::new(0.0, 0.25)) - smooth_noise(ep - Vec2::new(0.0, 0.25));
             let curl = Vec2::new(e_dz, -e_dx) * (2.2 * eddy_gain);
@@ -306,5 +355,49 @@ mod tests {
         assert!(overcast > calm_a + 0.15);
         assert!(storm > overcast + 0.25);
         assert!(storm > 0.90);
+    }
+
+    #[test]
+    fn calm_default_wind_is_gentler_than_storm_gusts() {
+        let gentle = wind_profile_for_preset(2);
+        let default_breezy = wind_profile_for_preset(0);
+        let storm_preset = wind_profile_for_preset(1);
+
+        // Default breeze stays ~45-55% calmer than the old ~1.02 amplitude while keeping waves slow.
+        assert!(
+            default_breezy.strength() >= 0.42 && default_breezy.strength() <= 0.58,
+            "default breezy strength should sit ~50% calmer (got {})",
+            default_breezy.strength()
+        );
+        assert!(
+            default_breezy.speed_mul <= 0.75,
+            "default wave speed should be unhurried (got {})",
+            default_breezy.speed_mul
+        );
+        assert!(gentle.strength() < default_breezy.strength());
+        assert!(
+            storm_preset.strength() > default_breezy.strength() * 2.6,
+            "storm gusts should stay dramatically stronger than default breeze ({} vs {})",
+            storm_preset.strength(),
+            default_breezy.strength()
+        );
+        assert!(storm_preset.speed_mul >= 1.35);
+
+        // Auto clear weather stays serene while rain storms surge sharply.
+        let clear_act = compute_organic_wind_activity(0.0, 0.0, 0.0);
+        let storm_act = compute_organic_wind_activity(0.0, 1.0, 1.0);
+        let clear_prof = wind_profile_for_activity(clear_act);
+        let storm_prof = wind_profile_for_activity(storm_act);
+        assert!(
+            clear_prof.strength() <= 0.55,
+            "clear auto-wind should stay calm (got {})",
+            clear_prof.strength()
+        );
+        assert!(
+            storm_prof.strength() >= clear_prof.strength() * 3.0,
+            "storm auto-wind should surge dramatically ({} vs {})",
+            storm_prof.strength(),
+            clear_prof.strength()
+        );
     }
 }
