@@ -4,6 +4,7 @@
 //! 6-species GPU-instanced opaque meadow flora, and live 2D spatial wind simulation.
 
 pub mod audio;
+pub mod coast;
 pub mod fauna;
 pub mod field;
 pub mod fireflies;
@@ -188,14 +189,80 @@ pub fn mountain_height(world_xz: Vec2) -> f32 {
     4.0_f32.lerp(base, downs_fade) + relief
 }
 
-/// Unified world-locked heightfield matching `downs_terrain.wgsl` and `downs_mountains.wgsl` bit-for-bit.
-/// Identical to the rolling downs valley within 560 m of origin, then rises seamlessly into the highlands.
+/// Curved southern island coastline Z-coordinate for a given world X.
+/// Sheltered crescent sandy cove around x ≈ 15 m (shoreline at z ≈ 360..374 m),
+/// sweeping seaward into rocky granite headlands on the west (x < -75 m) and east (x > 115 m).
+#[inline]
+pub fn coastal_shore_z(x: f32) -> f32 {
+    let bay_dx = (x - 15.0) / 145.0;
+    let cove_arc = 358.0 + 36.0 * smoothstep(0.0, 1.35, bay_dx * bay_dx);
+    let wobble = 9.0 * (x * 0.017 + 0.6).sin() + 4.5 * (x * 0.041 - 1.3).sin();
+    cove_arc + wobble
+}
+
+/// Apply southern island coastline shelf for `z > 290 m`.
+/// Strictly identity (`base_h`) everywhere for `z <= 290 m` so inland overlook,
+/// river, grove, wildlife, trees, and existing tests (`z <= 280 m`) are 100.0% untouched.
+#[inline]
+pub fn apply_coastal_shelf(p: Vec2, base_h: f32) -> f32 {
+    if p.y <= 290.0 {
+        return base_h;
+    }
+    let shore_z = coastal_shore_z(p.x);
+    let dz = p.y - shore_z;
+
+    let blend_in = smoothstep(290.0, shore_z - 34.0, p.y);
+
+    let back_d = (-dz).max(0.0);
+    let sea_d = dz.max(0.0);
+    let beach_up = back_d * 0.052 + 0.00045 * back_d * back_d;
+    let near_bed = (-sea_d * 0.048 - 0.00018 * sea_d * sea_d).max(-12.0);
+    let seabed = near_bed.lerp(-12.0, smoothstep(75.0, 280.0, sea_d));
+    let mut coast_y = if dz < 0.0 { beach_up } else { seabed };
+
+    let bar_n = snoise(p * 0.028 + Vec2::new(6.3, -4.1));
+    let bar_mask = smoothstep(-32.0, -4.0, dz) * (1.0 - smoothstep(45.0, 140.0, dz));
+    coast_y += bar_n * 0.22 * bar_mask;
+
+    // Widening river mouth / estuary channel connecting the meandering river smoothly into the bay.
+    let rx = river_center(p.y);
+    let mouth_t = smoothstep(292.0, shore_z - 6.0, p.y);
+    let estuary_w = river_half_width(p.y) + 46.0 * mouth_t * mouth_t;
+    let mouth_dx = (p.x - rx).abs();
+    let mouth_channel = (1.0 - smoothstep(estuary_w * 0.45, estuary_w * 1.15, mouth_dx))
+        * (1.0 - smoothstep(-2.0, 26.0, dz));
+    let mouth_bed = (-1.65 - 0.45 * (1.0 - smoothstep(0.0, estuary_w * 0.5, mouth_dx)))
+        .lerp(-0.45, smoothstep(-18.0, 6.0, dz));
+    coast_y = coast_y.lerp(coast_y.min(mouth_bed), mouth_channel * 0.85);
+
+    // Western rocky headland shelf & shallow recessed tide-pool basins (x ≈ -145..-36 m).
+    let west_rock = smoothstep(-32.0, -82.0, p.x) * (1.0 - smoothstep(-165.0, -230.0, p.x));
+    let shelf_band = smoothstep(-24.0, -6.0, dz) * (1.0 - smoothstep(10.0, 28.0, dz));
+    if west_rock > 0.001 && shelf_band > 0.001 {
+        let pool_n = snoise(p * 0.13 + Vec2::new(11.4, -7.8));
+        let pool_dip = smoothstep(0.18, 0.72, pool_n);
+        let rock_shelf =
+            (0.38 - 0.56 * pool_dip) + 0.18 * snoise(p * 0.055 + Vec2::new(-3.2, 5.1));
+        coast_y = coast_y.lerp(rock_shelf, west_rock * shelf_band * 0.72);
+    }
+    let west_bluff = west_rock * smoothstep(-8.0, -48.0, dz);
+    coast_y += west_bluff * 4.2;
+
+    base_h.lerp(coast_y, blend_in)
+}
+
+/// Unified world-locked heightfield matching `downs_terrain.wgsl` bit-for-bit.
+/// Identical to the rolling downs valley everywhere for `z <= 280 m`, rises into the
+/// highlands outside 560 m, and transitions smoothly to the southern island beach & seabed for `z > 290 m`.
 pub fn terrain_height(p: Vec2) -> f32 {
-    mountain_height(p)
+    apply_coastal_shelf(p, mountain_height(p))
 }
 
 /// Signed puddle water depth (>0 inside standing rainwater, <0 dry).
 pub fn puddle_depth(p: Vec2, y: f32) -> f32 {
+    if p.y > 285.0 {
+        return -1.0;
+    }
     let rx = river_center(p.y);
     let rw = river_half_width(p.y);
     let dx = (p.x - rx).abs();
@@ -523,6 +590,7 @@ pub struct HudStatusPill;
 #[derive(Resource)]
 pub struct SceneState {
     pub _clouds: Handle<Image>,
+    pub sky_radiance: Handle<Image>,
     pub drift: Vec2,
     pub day_phase: f32,
     pub time_locked: bool,
@@ -660,7 +728,7 @@ fn make_cloud_map(images: &mut Assets<Image>) -> Handle<Image> {
     images.add(img)
 }
 
-fn load_repeating(assets: &AssetServer, path: &'static str) -> Handle<Image> {
+pub(crate) fn load_repeating(assets: &AssetServer, path: &'static str) -> Handle<Image> {
     assets.load_with_settings(path, |s: &mut ImageLoaderSettings| {
         s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
@@ -777,7 +845,11 @@ pub fn setup(
     grading.midtones.contrast = 1.07;
     grading.highlights.gain = 1.00;
 
-    let initial_cam = if std::env::args().any(|a| a == "--fauna") {
+    let initial_cam = if std::env::args().any(|a| a == "--coast-aerial") {
+        coast::coast_aerial_view()
+    } else if std::env::args().any(|a| a == "--coast") {
+        coast::coast_view()
+    } else if std::env::args().any(|a| a == "--fauna") {
         fauna::view()
     } else if std::env::args().any(|a| a == "--floor") {
         woodland_floor()
@@ -943,6 +1015,7 @@ pub fn setup(
 
     commands.insert_resource(SceneState {
         _clouds: clouds,
+        sky_radiance,
         drift: Vec2::ZERO,
         day_phase: initial_phase,
         time_locked,
@@ -1008,7 +1081,9 @@ pub fn control(
         if keys.just_pressed(KeyCode::F1) {
             state.hud_expanded = !state.hud_expanded;
         }
-        if keys.just_pressed(KeyCode::Digit5) {
+        if keys.just_pressed(KeyCode::Digit6) {
+            **cam = coast::coast_view();
+        } else if keys.just_pressed(KeyCode::Digit5) {
             **cam = woodland_floor();
         } else if keys.just_pressed(KeyCode::Digit4) {
             **cam = grove_view();
@@ -1242,6 +1317,7 @@ mod tests {
         let tod = eval_time_of_day(day_phase);
         SceneState {
             _clouds: Handle::default(),
+            sky_radiance: Handle::default(),
             drift: Vec2::ZERO,
             day_phase,
             time_locked,
@@ -1351,13 +1427,13 @@ mod tests {
 
     #[test]
     fn terrain_and_mountain_heights_are_unified_finite_and_continuous_past_2000m() {
-        // Inside 560 m valley, terrain_height == downs_base_height identically.
+        // Inside 560 m valley (z <= 280 m), terrain_height == downs_base_height identically.
         for &(x, z) in &[
             (0.0, 0.0),
             (-58.0, 42.0),
             (-94.0, 68.0),
             (240.0, -310.0),
-            (-380.0, 390.0),
+            (-380.0, 260.0),
         ] {
             let p = Vec2::new(x, z);
             assert!(p.length() <= 560.0);
@@ -1377,9 +1453,11 @@ mod tests {
                 let h = terrain_height(p);
                 let mh = mountain_height(p);
                 assert!(h.is_finite(), "non-finite terrain height at {p:?}");
-                assert_eq!(h, mh, "terrain_height and mountain_height must stay unified");
+                if p.y <= 280.0 {
+                    assert_eq!(h, mh, "inland terrain_height and mountain_height must stay unified");
+                }
                 assert!(
-                    (-10.0..=1400.0).contains(&h),
+                    (-14.0..=1400.0).contains(&h),
                     "unexpected height {h} at {p:?}"
                 );
                 let jump = (h - prev_h).abs();

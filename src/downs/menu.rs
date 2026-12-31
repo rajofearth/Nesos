@@ -16,7 +16,7 @@ use bevy::{
 use super::{
     DownsCamera, HudStatusPill, PHASE_DUSK, PHASE_MORNING, PHASE_NIGHT, PHASE_SUNSET, SceneState,
     audio::SoundscapeState,
-    fauna, grove_view,
+    coast, fauna, grove_view,
     menu_art::UiArt,
     overlook_view,
     player::{TorchMode, View as PlayerView},
@@ -251,6 +251,7 @@ pub enum RowId {
     MouseSpeed,
     Hud,
     // World
+    Location,
     Camera,
     FreeFly,
     ScenicWalk,
@@ -276,6 +277,7 @@ impl RowId {
                 Self::Hud,
             ],
             MenuTab::World => &[
+                Self::Location,
                 Self::Camera,
                 Self::FreeFly,
                 Self::ScenicWalk,
@@ -301,6 +303,7 @@ impl RowId {
             Self::Sound => "Master volume for brook, wind, canopy, and rain.",
             Self::MouseSpeed => "Look turn speed while exploring.",
             Self::Hud => "Minimal shows a quiet FPS pill; Off hides everything.",
+            Self::Location => "Jump straight to Meadow, River, or southern Coast (or press 6).",
             Self::Camera => "Switch between first-person and over-the-shoulder view (V).",
             Self::FreeFly => "Fly anywhere across the island and mountains (F3 / N, Space up, Ctrl down).",
             Self::ScenicWalk => "Gentle hands-free valley loop; move or look to take over.",
@@ -323,6 +326,7 @@ pub struct MenuState {
     pub time_idx: usize,
     pub weather_idx: usize,
     pub wind_idx: usize,
+    pub location_idx: usize,
     pub viewpoint_idx: usize,
     pub torch_idx: usize,
     pub tour_on: bool,
@@ -380,6 +384,14 @@ impl MenuState {
             0
         };
 
+        let location_idx = if std::env::args().any(|a| a == "--coast" || a == "--coast-aerial") {
+            2
+        } else if std::env::args().any(|a| a == "--river") {
+            1
+        } else {
+            0
+        };
+
         Self {
             open: false,
             tab: MenuTab::Video,
@@ -389,7 +401,8 @@ impl MenuState {
             time_idx,
             weather_idx,
             wind_idx: 0,
-            viewpoint_idx: 0,
+            location_idx,
+            viewpoint_idx: if location_idx == 2 { 6 } else if location_idx == 1 { 1 } else { 0 },
             torch_idx: 0,
             tour_on: launch.tour,
             fly_on: false,
@@ -449,6 +462,7 @@ impl MenuState {
             RowId::Sound => self.settings.volume_idx,
             RowId::MouseSpeed => self.settings.sens_idx,
             RowId::Hud => self.settings.hud_idx,
+            RowId::Location => self.location_idx,
             RowId::Camera => self.settings.third_person as usize,
             RowId::FreeFly => self.fly_on as usize,
             RowId::ScenicWalk => self.tour_on as usize,
@@ -488,7 +502,9 @@ impl MenuState {
                 "Grove",
                 "Woodland",
                 "Wildlife",
-            ][self.viewpoint_idx.min(5)]
+                "Coast",
+                "Coast overlook",
+            ][self.viewpoint_idx.min(7)]
                 .into(),
             _ => String::new(),
         }
@@ -497,10 +513,10 @@ impl MenuState {
     fn row_choice_count(row: RowId) -> usize {
         match row {
             RowId::Fullscreen | RowId::VSync | RowId::Camera | RowId::FreeFly | RowId::ScenicWalk => 2,
-            RowId::Quality | RowId::MouseSpeed | RowId::Hud | RowId::Torch => 3,
+            RowId::Quality | RowId::MouseSpeed | RowId::Hud | RowId::Torch | RowId::Location => 3,
             RowId::Resolution | RowId::AntiAliasing | RowId::Weather | RowId::Wind => 4,
             RowId::TimeOfDay | RowId::Sound => 5,
-            RowId::JumpTo => 6,
+            RowId::JumpTo => 8,
             RowId::FieldOfView => FOV_STEPS.len(),
         }
     }
@@ -554,6 +570,16 @@ impl MenuState {
                 self.settings.hud_idx = val.min(2);
                 self.dirty_save = true;
             }
+            RowId::Location => {
+                self.location_idx = val.min(2);
+                let vp = match self.location_idx {
+                    1 => 1, // River
+                    2 => 6, // Coast
+                    _ => 0, // Meadow (overlook)
+                };
+                self.viewpoint_idx = vp;
+                self.pending_teleport = Some(vp);
+            }
             RowId::Camera => {
                 let third = val == 1;
                 self.settings.third_person = third;
@@ -589,7 +615,12 @@ impl MenuState {
                 self.pending_wind_apply = true;
             }
             RowId::JumpTo => {
-                self.viewpoint_idx = val.min(5);
+                self.viewpoint_idx = val.min(7);
+                self.location_idx = match self.viewpoint_idx {
+                    1 => 1,
+                    6 | 7 => 2,
+                    _ => 0,
+                };
                 self.pending_teleport = Some(self.viewpoint_idx);
             }
         }
@@ -1295,16 +1326,25 @@ fn setup_ui(
                             &art,
                             MenuTab::World,
                             0,
+                            RowId::Location,
+                            "Location",
+                            &["Meadow", "River", "Coast"],
+                        );
+                        spawn_segmented_row(
+                            w,
+                            &art,
+                            MenuTab::World,
+                            1,
                             RowId::Camera,
                             "Camera",
                             &["1st person", "3rd person"],
                         );
-                        spawn_toggle_row(w, &art, MenuTab::World, 1, RowId::FreeFly, "Free-fly");
+                        spawn_toggle_row(w, &art, MenuTab::World, 2, RowId::FreeFly, "Free-fly");
                         spawn_toggle_row(
                             w,
                             &art,
                             MenuTab::World,
-                            2,
+                            3,
                             RowId::ScenicWalk,
                             "Scenic walk",
                         );
@@ -1312,7 +1352,7 @@ fn setup_ui(
                             w,
                             &art,
                             MenuTab::World,
-                            3,
+                            4,
                             RowId::Torch,
                             "Torch",
                             &["Auto", "On", "Off"],
@@ -1321,13 +1361,13 @@ fn setup_ui(
                             w,
                             &art,
                             MenuTab::World,
-                            4,
+                            5,
                             RowId::TimeOfDay,
                             "Time of day",
                         );
-                        spawn_stepper_row(w, &art, MenuTab::World, 5, RowId::Weather, "Weather");
-                        spawn_stepper_row(w, &art, MenuTab::World, 6, RowId::Wind, "Wind");
-                        spawn_stepper_row(w, &art, MenuTab::World, 7, RowId::JumpTo, "Jump to");
+                        spawn_stepper_row(w, &art, MenuTab::World, 6, RowId::Weather, "Weather");
+                        spawn_stepper_row(w, &art, MenuTab::World, 7, RowId::Wind, "Wind");
+                        spawn_stepper_row(w, &art, MenuTab::World, 8, RowId::JumpTo, "Jump to");
                     });
 
                 // CONTROLS TAB
@@ -1795,6 +1835,8 @@ fn apply_menu_changes(
             3 => grove_view(),
             4 => woodland_floor(),
             5 => fauna::view(),
+            6 => coast::coast_view(),
+            7 => coast::coast_aerial_view(),
             _ => overlook_view(),
         };
         player_view.reset_after_teleport(&cam.1);
