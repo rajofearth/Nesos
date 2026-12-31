@@ -1,7 +1,9 @@
 //! Rocketbox athletic locomotion, SmoothCam 3P camera, traveler aura styling,
 //! grounded contact shadow, and post-animation secondary motion.
 use super::{
-    DownsCamera, SceneState, terrain_height,
+    DownsCamera, SceneState,
+    river_life::RiverStone,
+    terrain_height,
     weather::WeatherState,
     wind::{WIND_GRID, WIND_SPAN, WindField},
     woods::Woods,
@@ -36,6 +38,143 @@ pub const JUMP_BUFFER_TIME: f32 = 0.12;
 pub const WATER_Y: f32 = 0.0;
 pub const STAND_EYE_HEIGHT: f32 = 1.75;
 pub const CROUCH_DROP: f32 = 0.50;
+pub const PLAYER_RADIUS: f32 = 0.34;
+pub const BOULDER_STEP_UP: f32 = 0.42;
+pub const FREE_FLY_MIN_CLEARANCE: f32 = 0.55;
+pub const CAMERA_BOOM_MIN_CLEARANCE: f32 = 0.35;
+
+/// World-space collider derived from a spawned `RiverStone` boulder entity.
+#[derive(Clone, Copy, Debug)]
+pub struct BoulderCollider {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub base_y: f32,
+    pub top_y: f32,
+}
+
+impl BoulderCollider {
+    pub fn from_stone(tr: &Transform, stone: &RiverStone) -> Self {
+        Self {
+            pos: tr.translation.xz(),
+            radius: stone.radius,
+            base_y: tr.translation.y,
+            top_y: tr.translation.y + 0.86 * tr.scale.y,
+        }
+    }
+
+    /// Rounded dome surface height at `xz` when standing within the boulder's footprint.
+    pub fn surface_y(&self, xz: Vec2) -> Option<f32> {
+        let r = self.radius.max(0.05);
+        let d = xz.distance(self.pos);
+        if d > r * 0.96 {
+            return None;
+        }
+        let u = (d / r).clamp(0.0, 1.0);
+        let dome = (1.0 - u * u * 0.82).max(0.0).sqrt();
+        Some(self.base_y + (self.top_y - self.base_y) * (0.28 + 0.72 * dome))
+    }
+}
+
+/// Substepped horizontal slide + step/jump-on support against `RiverStone` boulders.
+/// Tall boulders push the player cleanly around `radius + PLAYER_RADIUS`; low stones or
+/// boulders cleared by jumping return `Some(surface_y)` so the player can stand on top.
+pub fn resolve_boulder_collision(
+    prev_xz: Vec2,
+    next_xz: Vec2,
+    foot_y: f32,
+    boulders: &[BoulderCollider],
+) -> (Vec2, Option<f32>) {
+    if boulders.is_empty() {
+        return (next_xz, None);
+    }
+    let motion = next_xz - prev_xz;
+    let steps = (motion.length() / 0.12).ceil().max(1.0) as usize;
+    let mut p = prev_xz;
+    for s in 0..steps {
+        let mut q = if s + 1 == steps {
+            next_xz
+        } else {
+            p + motion / steps as f32
+        };
+        for b in boulders {
+            if b.top_y < -0.52 {
+                continue;
+            }
+            if foot_y + BOULDER_STEP_UP >= b.top_y {
+                continue;
+            }
+            let min_r = b.radius + PLAYER_RADIUS;
+            let delta = q - b.pos;
+            if delta.length_squared() < min_r * min_r {
+                let normal = delta
+                    .try_normalize()
+                    .or_else(|| (p - b.pos).try_normalize())
+                    .unwrap_or(Vec2::X);
+                q = b.pos + normal * min_r;
+            }
+        }
+        p = q;
+    }
+
+    let mut support_y: Option<f32> = None;
+    for b in boulders {
+        if b.top_y < -0.52 {
+            continue;
+        }
+        if let Some(sy) = b.surface_y(p)
+            && (foot_y + BOULDER_STEP_UP >= b.top_y || foot_y + BOULDER_STEP_UP >= sy)
+        {
+            support_y = Some(support_y.map_or(sy, |cur| cur.max(sy)));
+        }
+    }
+    (p, support_y)
+}
+
+/// Minimum allowed Free-Fly altitude at `xz` — strictly `>= terrain_height(xz) + 0.55`
+/// with 4-point slope neighborhood protection so the near plane never clips into hills.
+pub fn free_fly_floor(xz: Vec2) -> f32 {
+    let h_c = terrain_height(xz);
+    let h_nb = h_c
+        .max(terrain_height(xz + Vec2::new(0.65, 0.0)))
+        .max(terrain_height(xz + Vec2::new(-0.65, 0.0)))
+        .max(terrain_height(xz + Vec2::new(0.0, 0.65)))
+        .max(terrain_height(xz + Vec2::new(0.0, -0.65)));
+    (h_c + FREE_FLY_MIN_CLEARANCE).max(h_nb + CAMERA_BOOM_MIN_CLEARANCE)
+}
+
+/// Minimum allowed 3P camera boom altitude at `xz` — strictly `>= terrain_height(xz) + 0.35`.
+pub fn camera_terrain_floor(xz: Vec2) -> f32 {
+    let h_c = terrain_height(xz);
+    let h_nb = h_c
+        .max(terrain_height(xz + Vec2::new(0.45, 0.0)))
+        .max(terrain_height(xz + Vec2::new(-0.45, 0.0)))
+        .max(terrain_height(xz + Vec2::new(0.0, 0.45)))
+        .max(terrain_height(xz + Vec2::new(0.0, -0.45)));
+    (h_c + CAMERA_BOOM_MIN_CLEARANCE).max(h_nb + 0.25)
+}
+
+/// Smoothly fades foot contact shadow to 0.0 whenever wading in water (`base_y < 0.08`).
+pub fn water_shadow_fade(base_y: f32) -> f32 {
+    super::smoothstep(0.08, 0.28, base_y)
+}
+
+/// Final contact-shadow disc opacity (strictly 0.0 while wading or flying).
+pub fn contact_shadow_alpha(base_y: f32, air_h: f32, day: f32, flying: bool) -> f32 {
+    if flying || base_y < 0.08 {
+        return 0.0;
+    }
+    (1.0 - air_h * 0.22).clamp(0.0, 1.0) * (0.58 + 0.42 * day) * water_shadow_fade(base_y)
+}
+
+fn sync_boulder_colliders(
+    mut view: ResMut<View>,
+    stones: Query<(&Transform, &RiverStone)>,
+) {
+    view.boulders.clear();
+    for (tr, stone) in &stones {
+        view.boulders.push(BoulderCollider::from_stone(tr, stone));
+    }
+}
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
@@ -55,6 +194,7 @@ impl Plugin for PlayerPlugin {
                 ..default()
             })
             .add_systems(PostStartup, spawn)
+            .add_systems(Update, sync_boulder_colliders.before(super::control))
             .add_systems(
                 Update,
                 (locomotion, lighting, camera_fov, style_traveler).after(super::control),
@@ -255,6 +395,7 @@ pub struct View {
     cam_fov: Spring1D,
     boom_clear: f32,
     last_cam_xz: Vec2,
+    boulders: Vec<BoulderCollider>,
 }
 
 impl View {
@@ -272,10 +413,26 @@ impl View {
         }
     }
 
+    pub fn support_ground_y(&self, xz: Vec2) -> f32 {
+        let mut ground = terrain_height(xz).max(-0.55);
+        for b in &self.boulders {
+            if b.top_y < -0.52 {
+                continue;
+            }
+            if let Some(sy) = b.surface_y(xz)
+                && (self.foot_y + BOULDER_STEP_UP >= b.top_y
+                    || self.foot_y + BOULDER_STEP_UP >= sy)
+            {
+                ground = ground.max(sy);
+            }
+        }
+        ground
+    }
+
     fn toggle_free_fly(&mut self, cam: &mut Transform) {
         if self.flying {
             self.flying = false;
-            let ground = terrain_height(self.fly_pos.xz()).max(-0.55);
+            let ground = self.support_ground_y(self.fly_pos.xz());
             self.foot_y = (self.fly_pos.y - STAND_EYE_HEIGHT).max(ground);
             self.vel_y = 0.0;
             self.grounded = (self.foot_y - ground) <= 0.15;
@@ -294,6 +451,7 @@ impl View {
             self.grounded = false;
             self.jump_buffer = 0.0;
             self.fly_pos = cam.translation;
+            self.fly_pos.y = self.fly_pos.y.max(free_fly_floor(self.fly_pos.xz()));
             self.fly_vel = self.velocity;
         }
     }
@@ -439,6 +597,7 @@ impl View {
         if self.flying {
             if teleported {
                 self.fly_pos = cam.translation;
+                self.fly_pos.y = self.fly_pos.y.max(free_fly_floor(self.fly_pos.xz()));
                 self.fly_vel = Vec3::ZERO;
                 self.facing = Quat::from_rotation_y(yaw + PI);
                 self.prev_yaw = yaw + PI;
@@ -465,13 +624,19 @@ impl View {
                 }
                 let target_vel = wish * fly_speed;
                 self.fly_vel = self.fly_vel.lerp(target_vel, 1.0 - (-7.5 * dt).exp());
-                self.fly_pos += self.fly_vel * dt;
-                let floor_y = terrain_height(self.fly_pos.xz()).max(-0.55) + 0.65;
-                if self.fly_pos.y < floor_y {
-                    self.fly_pos.y = floor_y;
-                    self.fly_vel.y = self.fly_vel.y.max(0.0);
+                let delta = self.fly_vel * dt;
+                let substeps = (delta.length() / 0.75).ceil().max(1.0) as usize;
+                let step = delta / substeps as f32;
+                for _ in 0..substeps {
+                    self.fly_pos += step;
+                    let floor_y = free_fly_floor(self.fly_pos.xz());
+                    if self.fly_pos.y < floor_y {
+                        self.fly_pos.y = floor_y;
+                        self.fly_vel.y = self.fly_vel.y.max(0.0);
+                    }
                 }
             }
+            self.fly_pos.y = self.fly_pos.y.max(free_fly_floor(self.fly_pos.xz()));
             cam.translation = self.fly_pos;
             self.foot_y = self.fly_pos.y - STAND_EYE_HEIGHT;
             self.base = Vec3::new(self.fly_pos.x, self.foot_y, self.fly_pos.z);
@@ -479,8 +644,20 @@ impl View {
             self.grounded = false;
             self.crouch = 0.0;
         } else {
-            let p = cam.translation.xz();
-            let ground = terrain_height(p).max(-0.55);
+            let raw_p = cam.translation.xz();
+            let prev_p = if teleported { raw_p } else { self.base.xz() };
+            let prev_foot = if teleported {
+                terrain_height(raw_p).max(-0.55)
+            } else {
+                self.foot_y
+            };
+            let (p, boulder_support) =
+                resolve_boulder_collision(prev_p, raw_p, prev_foot, &self.boulders);
+            cam.translation.x = p.x;
+            cam.translation.z = p.y;
+            let ground = terrain_height(p)
+                .max(-0.55)
+                .max(boulder_support.unwrap_or(f32::NEG_INFINITY));
             if teleported {
                 self.foot_y = ground;
                 self.vel_y = 0.0;
@@ -647,7 +824,7 @@ impl View {
         self.arm = target_arm + (err + b * dt) * decay;
         self.spring = (self.spring - b * 11.0 * dt) * decay;
 
-        let ground_y = terrain_height(self.base.xz()).max(-0.55);
+        let ground_y = self.support_ground_y(self.base.xz());
         let air_y = (self.base.y - ground_y).max(0.0);
         if teleported {
             self.cam_xz.reset(self.base.xz());
@@ -740,7 +917,7 @@ impl View {
         cam.translation.y = cam
             .translation
             .y
-            .max(terrain_height(cam.translation.xz()) + 0.30);
+            .max(camera_terrain_floor(cam.translation.xz()));
     }
 
     pub fn contact(&self, p: Vec2) -> Vec4 {
@@ -781,6 +958,9 @@ impl View {
             ground
         };
         self.fly_pos = cam.translation;
+        if self.flying {
+            self.fly_pos.y = self.fly_pos.y.max(free_fly_floor(self.fly_pos.xz()));
+        }
         self.fly_vel = Vec3::ZERO;
         self.base = Vec3::new(p.x, self.foot_y, p.y);
         self.facing = Quat::from_rotation_y(cam.rotation.to_euler(EulerRot::YXZ).0 + PI);
@@ -807,7 +987,7 @@ fn clear_boom_frac(origin: Vec3, end: Vec3) -> f32 {
     for i in 1..=16 {
         let frac = i as f32 / 16.0;
         let at = origin.lerp(end, frac);
-        if at.y < terrain_height(at.xz()) + 0.30 {
+        if at.y < camera_terrain_floor(at.xz()) {
             break;
         }
         last = frac;
@@ -1307,7 +1487,7 @@ fn locomotion(
     let horiz_speed = view.velocity.xz().length();
     let forward = view.facing * Vec3::Z;
     let p = view.base.xz();
-    let ground_y = terrain_height(p).max(-0.55);
+    let ground_y = view.support_ground_y(p);
     let air_h = (view.base.y - ground_y).max(0.0);
 
     let slope = if view.grounded && !view.flying {
@@ -1331,9 +1511,12 @@ fn locomotion(
     tr.translation.z -= forward.z * lean.sin() * 0.85;
     tr.translation.x -= forward.x * lean.sin() * 0.85;
 
-    // Grounded contact-shadow disc positioned directly on terrain under the traveler's feet
+    // Grounded contact-shadow disc positioned directly on terrain under the traveler's feet.
+    // Fades cleanly to 0.0 whenever wading in water (view.base.y < 0.08) -> zero floating black dot!
     if let Ok((mut s_tf, mut s_vis, s_mat_handle)) = shadow.single_mut() {
-        let show_shadow = show && air_h < 4.8;
+        let day = state.time_of_day().day;
+        let fade = contact_shadow_alpha(view.base.y, air_h, day, view.flying);
+        let show_shadow = show && air_h < 4.8 && fade > 0.001;
         *s_vis = if show_shadow {
             Visibility::Inherited
         } else {
@@ -1350,8 +1533,6 @@ fn locomotion(
             let scale = 1.0 + air_h * 0.24 + view.crouch * 0.14 + view.landing_squash * 0.10;
             s_tf.scale = Vec3::splat(scale);
             if let Some(mat) = materials.get_mut(&s_mat_handle.0) {
-                let day = state.time_of_day().day;
-                let fade = (1.0 - air_h * 0.22).clamp(0.0, 1.0) * (0.58 + 0.42 * day);
                 mat.base_color = Color::srgba(1.0, 1.0, 1.0, fade);
             }
         }
@@ -1693,7 +1874,7 @@ fn pose(
                 let chain = side.map(|name| bones[name]);
                 let foot = world(chain[2], &parents, &transforms).translation;
                 let restored_y = foot.y + pelvis_drop;
-                let ground = terrain_height(foot.xz()).max(-0.55);
+                let ground = view.support_ground_y(foot.xz());
                 let rise = ground - view.base.y;
                 let mut target = Vec3::new(foot.x, restored_y + rise, foot.z);
                 target.y = target.y.max(ground + 0.104);
@@ -1859,10 +2040,10 @@ fn pose(
     }
 
     let tod = state.time_of_day();
-    let ground_y = terrain_height(view.base.xz()).max(-0.55);
+    let ground_y = view.support_ground_y(view.base.xz());
     let air_h = (view.base.y - ground_y).max(0.0);
     let shadow_w = if visible && !view.flying {
-        (1.0 - air_h * 0.25).clamp(0.0, 1.0)
+        (1.0 - air_h * 0.25).clamp(0.0, 1.0) * water_shadow_fade(view.base.y)
     } else {
         0.0
     };
@@ -2387,5 +2568,139 @@ mod tests {
         // Warm cheek skin pixel -> untouched!
         let cheek = redye_head_pixel(0.35, 0.36, [206, 133, 104]);
         assert_eq!(cheek, [206, 133, 104]);
+    }
+
+    #[test]
+    fn player_collides_with_river_stone_boulders_and_can_jump_onto_them() {
+        let dt = 1.0 / 60.0;
+        let z = -22.0;
+        let boulder_pos = Vec2::new(super::super::river_center(z), z);
+        let stone = RiverStone { radius: 1.25 };
+        let stone_tf = Transform::from_xyz(boulder_pos.x, -0.85, boulder_pos.y)
+            .with_scale(Vec3::new(1.9, 1.65, 1.9));
+        let collider = BoulderCollider::from_stone(&stone_tf, &stone);
+        assert!(collider.top_y > 0.50);
+
+        let mut view = test_view(true);
+        view.boulders.push(collider);
+
+        // Start wading in the river 2.2 m away from the boulder and walk straight toward it
+        let start = boulder_pos - Vec2::new(2.2, 0.0);
+        let mut cam = Transform::from_xyz(start.x, terrain_height(start).max(-0.55) + STAND_EYE_HEIGHT, start.y)
+            .looking_at(Vec3::new(boulder_pos.x, 0.2, boulder_pos.y), Vec3::Y);
+        let keys = ButtonInput::<KeyCode>::default();
+
+        // Settle initial position
+        view.begin(&keys, &mut cam, false);
+        view.follow_with_trunks(&mut cam, std::iter::empty(), dt, false);
+
+        // Walk straight into the boulder for 40 frames: player must never penetrate inside radius
+        for _ in 0..40 {
+            view.begin(&keys, &mut cam, false);
+            cam.translation.x += 5.0 * dt;
+            view.follow_with_trunks(&mut cam, std::iter::empty(), dt, false);
+            let dist = view.base.xz().distance(boulder_pos);
+            assert!(
+                dist >= collider.radius + PLAYER_RADIUS - 1e-3,
+                "player penetrated RiverStone boulder: dist={dist:.3}, min={:.3}",
+                collider.radius + PLAYER_RADIUS
+            );
+        }
+
+        // Glancing step slides smoothly around the rock
+        let (slid, _) = resolve_boulder_collision(
+            boulder_pos + Vec2::new(-1.8, 0.5),
+            boulder_pos + Vec2::new(-0.2, 0.5),
+            -0.55,
+            &[collider],
+        );
+        assert!(slid.distance(boulder_pos) >= collider.radius + PLAYER_RADIUS - 1e-4);
+        assert!(slid.y > 0.55, "glancing contact should slide tangentially around boulder");
+
+        // Jumping high enough allows standing on top of the boulder
+        let (on_top, support) = resolve_boulder_collision(
+            boulder_pos + Vec2::new(-0.9, 0.0),
+            boulder_pos,
+            collider.top_y + 0.15,
+            &[collider],
+        );
+        assert!((on_top - boulder_pos).length() < 1e-4);
+        let sy = support.expect("player jumping onto boulder should receive top surface support");
+        assert!(sy > 0.45, "boulder top support height={sy}");
+    }
+
+    #[test]
+    fn free_fly_clamps_strictly_above_terrain_plus_055() {
+        let dt = 1.0 / 60.0;
+        let mut view = test_view(true);
+        // Steep hillside around the exact playtest coordinates from BUG-03
+        let start_xz = Vec2::new(-148.0, -110.0);
+        let start_h = terrain_height(start_xz);
+        let mut cam = Transform::from_xyz(start_xz.x, start_h + 2.0, start_xz.y)
+            .looking_at(Vec3::new(start_xz.x + 15.0, start_h - 8.0, start_xz.y - 15.0), Vec3::Y);
+        let mut keys = ButtonInput::<KeyCode>::default();
+
+        // Settle grounded then enter Free-Fly
+        view.begin(&keys, &mut cam, false);
+        view.follow_with_trunks(&mut cam, std::iter::empty(), dt, false);
+        keys.press(KeyCode::F3);
+        view.begin(&keys, &mut cam, false);
+        assert!(view.flying);
+        keys.clear();
+
+        // Dive downward + turbo-fly forward directly into the hillside for 90 frames
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyW);
+        keys.press(KeyCode::ShiftLeft);
+        for _ in 0..90 {
+            view.begin(&keys, &mut cam, false);
+            view.motion(Vec3::ZERO, 16.0, dt);
+            view.follow_with_trunks(&mut cam, std::iter::empty(), dt, false);
+
+            let fly_min = terrain_height(view.fly_pos.xz()) + FREE_FLY_MIN_CLEARANCE;
+            assert!(
+                view.fly_pos.y >= fly_min - 1e-4,
+                "free-fly body clipped underground: y={:.3} < terrain+0.55 ({:.3}) at {:?}",
+                view.fly_pos.y,
+                fly_min,
+                view.fly_pos.xz()
+            );
+            let cam_min = terrain_height(cam.translation.xz()) + CAMERA_BOOM_MIN_CLEARANCE;
+            assert!(
+                cam.translation.y >= cam_min - 1e-4,
+                "3P free-fly camera boom clipped underground: y={:.3} < terrain+0.35 ({:.3}) at {:?}",
+                cam.translation.y,
+                cam_min,
+                cam.translation.xz()
+            );
+        }
+    }
+
+    #[test]
+    fn contact_shadow_fades_to_zero_when_wading_in_water() {
+        // Wading underwater or right at the waterline (base.y < 0.08) -> strictly 0.0
+        for y in [-0.55, -0.25, -0.01, 0.0, 0.05, 0.079] {
+            assert_eq!(
+                water_shadow_fade(y),
+                0.0,
+                "water_shadow_fade should be 0.0 when wading at y={y}"
+            );
+            assert_eq!(
+                contact_shadow_alpha(y, 0.0, 1.0, false),
+                0.0,
+                "contact_shadow_alpha should be 0.0 when wading at y={y}"
+            );
+        }
+
+        // Smooth transition emerging onto the dry bank
+        let bank_mid = water_shadow_fade(0.18);
+        assert!(bank_mid > 0.2 && bank_mid < 0.8, "mid bank fade={bank_mid}");
+
+        // Fully visible on dry land (base.y >= 0.28)
+        assert!((water_shadow_fade(0.35) - 1.0).abs() < 1e-6);
+        assert!(contact_shadow_alpha(0.35, 0.0, 1.0, false) > 0.9);
+
+        // Hidden while flying
+        assert_eq!(contact_shadow_alpha(2.0, 0.0, 1.0, true), 0.0);
     }
 }

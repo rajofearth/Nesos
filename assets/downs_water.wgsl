@@ -181,22 +181,38 @@ fn eval_caustics(xz: vec2<f32>, t: f32, depth: f32) -> f32 {
     return shimmer * depth_env;
 }
 
+// Jerlov water-type diffusion extinction (clear -> turbid river water).
+fn jerlov_mu(turbidity: f32) -> vec3<f32> {
+    return mix(vec3<f32>(0.4289, 0.1538, 0.2130), vec3<f32>(0.4704, 0.2000, 0.3519), clamp(turbidity, 0.0, 1.0));
+}
+
+// Exact dielectric Fresnel F(max(c, 1e-4), eta) with eta = n_i / n_t.
+// Branchless Snell's window + Total Internal Reflection (F = 1.0 past 48.27 deg for eta = 1.34).
+fn dielectric_fresnel(cos_i_in: f32, eta: f32) -> f32 {
+    let c = max(cos_i_in, 1e-4);
+    let sin2_t = eta * eta * max(1.0 - c * c, 0.0);
+    if sin2_t >= 1.0 {
+        return 1.0;
+    }
+    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+    let rs = (eta * c - cos_t) / max(eta * c + cos_t, 1e-5);
+    let rp = (eta * cos_t - c) / max(eta * cos_t + c, 1e-5);
+    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+}
+
 // Apparent depth d' = d * tan(theta_water) / tan(theta_air).
 // Iterate twice with the apparent position for close, oblique sightlines.
-// When viewing from underwater (eye.y <= 0.0), pull submerged vertices gently
-// along the view ray so the bed + submerged props stay strictly in front of
-// the coarser terrain mesh (zero Z-fighting stripes) with zero screen distortion.
+// When viewing from underwater (eye.y <= 0.0), apply a uniform 0.78x sightline
+// pull toward the eye so the bed & submerged props stay strictly in front of
+// coarser terrain triangles (zero bed Z-fighting at any angle) with zero distortion.
 fn apparent_position(p: vec3<f32>, eye: vec3<f32>, t: f32) -> vec3<f32> {
     if eye.y <= 0.0 {
         let sub_w = smoothstep(0.16, -0.04, p.y);
         if sub_w <= 0.001 { return p; }
-        let to_eye = eye - p;
-        let dist = length(to_eye);
-        let pull = min(dist * 0.18, 0.045 + 0.0065 * dist) * sub_w;
-        return p + to_eye * (pull / max(dist, 0.001));
+        return mix(p, eye + (p - eye) * 0.78, sub_w);
     }
     if p.y >= 0.0 { return p; }
-    let eta = 1.0 / 1.333;
+    let eta = 1.0 / 1.34;
     let lateral = eye.xz - p.xz;
     let r2 = dot(lateral, lateral);
     var h = eye.y - p.y * eta;
@@ -214,30 +230,38 @@ fn apparent_position(p: vec3<f32>, eye: vec3<f32>, t: f32) -> vec3<f32> {
 fn underwater(rgb: vec3<f32>, p: vec3<f32>, eye_pos: vec3<f32>, V: vec3<f32>, t: f32, day: f32, sun: f32) -> vec3<f32> {
     let depth = max(-p.y, 0.0);
     let caustic = eval_caustics(p.xz, t, depth);
-    let caustic_col = vec3<f32>(0.82, 1.04, 0.96);
+    let caustic_col = vec3<f32>(0.84, 1.05, 0.96);
+    let turbidity = clamp(0.18 + (1.0 - smoothstep(0.22, 1.65, depth)) * 0.36, 0.0, 1.0);
+    let mu = jerlov_mu(turbidity);
 
-    if eye_pos.y <= 0.0 {
-        // True underwater view: Beer-Lambert exponential absorption along full sightline
-        // + vertical sun attenuation + rich teal-green aquatic volume scatter + caustics.
-        let eye_dist = length(eye_pos - p);
-        let dist_fade = exp(-eye_dist * 0.075);
-        let sun_pen = exp(-vec3<f32>(0.34, 0.12, 0.09) * depth);
-        let lit = rgb * (sun_pen + caustic_col * (caustic * 0.85 * sun * day * dist_fade));
-        let transmit = exp(-vec3<f32>(0.42, 0.14, 0.10) * eye_dist);
-        let scatter = mix(
-            vec3<f32>(0.007, 0.020, 0.030),
-            vec3<f32>(0.030, 0.135, 0.145) * (0.68 + 0.32 * sun),
-            day,
-        );
-        return mix(scatter, lit, transmit);
-    }
+    // Smooth ~0.33 m waterline transition around y = 0 so straddling the surface never snaps.
+    let eye_sub = saturate(3.0 * (-eye_pos.y) + 0.5);
 
     // Above-water view looking down through the interface.
-    let path = depth * inverseSqrt(1.0 - (1.0 - V.y * V.y) / (1.333 * 1.333));
-    let transmit = exp(-vec3<f32>(0.58, 0.34, 0.38) * path);
-    let haze = mix(vec3<f32>(0.008, 0.018, 0.030), vec3<f32>(0.032, 0.092, 0.090), day);
-    let light = vec3<f32>(1.0) + caustic_col * (caustic * 0.68 * sun * day);
-    return mix(haze, rgb * light, transmit);
+    let path = depth * inverseSqrt(max(1.0 - (1.0 - V.y * V.y) / (1.34 * 1.34), 0.05));
+    let transmit_above = exp(-mu * path);
+    let haze_above = mix(vec3<f32>(0.008, 0.018, 0.026), vec3<f32>(0.026, 0.096, 0.092), day);
+    let light_above = vec3<f32>(1.0) + caustic_col * (caustic * 0.72 * sun * day);
+    let col_above = mix(haze_above, rgb * light_above, transmit_above);
+
+    if eye_sub <= 0.001 {
+        return col_above;
+    }
+
+    // Underwater view: Jerlov Beer-Lambert exponential absorption along full sightline
+    // + vertical sun attenuation + deep river scatter + crisp caustics.
+    let eye_dist = length(eye_pos - p);
+    let dist_fade = exp(-eye_dist * 0.068);
+    let sun_pen = exp(-mu * depth * 0.85);
+    let lit_uw = rgb * (sun_pen + caustic_col * (caustic * 0.94 * sun * day * dist_fade));
+    let transmit_uw = exp(-mu * eye_dist);
+    let scatter_uw = mix(
+        vec3<f32>(0.006, 0.018, 0.026),
+        vec3<f32>(0.024, 0.124, 0.120) * (0.68 + 0.32 * sun),
+        day,
+    );
+    let col_uw = mix(scatter_uw, lit_uw, transmit_uw);
+    return mix(col_above, col_uw, eye_sub);
 }
 
 #ifndef RIVER_SURFACE
@@ -328,14 +352,29 @@ fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let raw = v.position.xz; // [-1, 1]
     let r = length(raw);
-    let world_xz = focus.xz + raw * (28.0 + 720.0 * r * r);
+    let cam_alt = max(view.world_position.y, 0.0);
+    let high_alt = smoothstep(25.0, 120.0, cam_alt);
+    // Smoothly expand radial span at high altitude (up to +650 m) so the valley river
+    // remains a continuous reflective ribbon even when viewing from y = 130 m.
+    let lin_span = mix(28.0, 96.0, high_alt);
+    let quad_span = mix(720.0, 1370.0, high_alt);
+    let world_xz = focus.xz + raw * (lin_span + quad_span * r * r);
     let t = focus.y;
     let bed_y = terrain_height(world_xz);
-    let near = (1.0 - smoothstep(18.0, 75.0, length(world_xz - view.world_position.xz)))
+    let dist_xz = length(world_xz - view.world_position.xz);
+    let near = (1.0 - smoothstep(18.0, 75.0, dist_xz))
              * smoothstep(0.04, 0.24, -bed_y);
     let w = sin(world_xz.x * 0.55 + world_xz.y * 0.42 - t * 2.2) * 0.025 * near;
     let head = sample_current(world_xz).z;
-    let world_pos = vec3<f32>(world_xz.x, w + head * 0.042, world_xz.y);
+    // Tiny altitude-proportional y lift strictly along the distant river corridor so coarse
+    // bank-bridging terrain triangles never slice the river into disconnected diamonds.
+    let rx = river_center(world_xz.y);
+    let rw = river_half_width(world_xz.y);
+    let dx_river = abs(world_xz.x - rx);
+    let corridor = 1.0 - smoothstep(rw + 6.0, rw + 42.0, dx_river);
+    let far_d = smoothstep(85.0, 360.0, dist_xz);
+    let alt_lift = high_alt * far_d * corridor * clamp((cam_alt - 25.0) * 0.014, 0.0, 1.55);
+    let world_pos = vec3<f32>(world_xz.x, w + head * 0.042 + alt_lift, world_xz.y);
     out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
     // Pass bed_y via world_normal.x so fragment skips 7 snoise/px terrain_height() evaluation!
@@ -344,7 +383,7 @@ fn vertex(v: Vertex) -> VertexOutput {
 }
 
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xz;
     let bed_y = in.world_normal.x;
     let clean_depth = max(-bed_y, 0.002);
@@ -354,6 +393,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let V = eye / max(dist, 0.001);
     let t = focus.y;
     let footprint = length(fwidth(p));
+
+    // At high altitude, clip distant altitude-lifted corridor fragments cleanly to the exact
+    // meandering river banks so the ribbon stays crisp without spilling onto the floodplain.
+    let high_alt = smoothstep(25.0, 120.0, max(view.world_position.y, 0.0));
+    var bank_mask = 1.0;
+    if high_alt > 0.01 && dist > 95.0 {
+        let exact_dx = abs(p.x - river_center(p.y));
+        let exact_rw = river_half_width(p.y);
+        let far_blend = high_alt * smoothstep(95.0, 220.0, dist);
+        let inside = 1.0 - smoothstep(exact_rw * 0.88, exact_rw * 0.99, exact_dx);
+        bank_mask = mix(1.0, inside, far_blend);
+        if bank_mask < 0.004 {
+            discard;
+        }
+    }
 
     // Two-phase downstream advection following the meandering river channel
     let slope_x = 44.0 * 0.0068 * cos(p.y * 0.0068 + 0.35) + 19.0 * 0.0155 * cos(p.y * 0.0155 - 0.8);
@@ -413,15 +467,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         let clusters = swell(turn * a * 9.5).x * wa + swell(transpose(turn) * b * 9.5).x * wb;
         let grain = swell(a * 34.0).x * wa + swell(b * 34.0).x * wb;
         let detail = 1.0 - smoothstep(0.006, 0.033, footprint);
-        let bubbles = mix(clusters, grain, 0.46 * detail);
-        let froth = smoothstep(0.42, 0.75, bubbles + 0.20 * (rip_h - 0.5));
-        // Feather the flow-map margins separately from the small bubble detail.
-        let rim = smoothstep(0.015, 0.91, collar);
-        let wake = smoothstep(0.02, 0.94, lee) * smoothstep(0.24, 0.81, eddy.x);
-        boulder_foam = (rim * (0.025 + 0.76 * froth) + wake * froth * 0.32) * rip_fade;
+        let bubbles = mix(clusters, grain, 0.48 * detail);
+        // Tight, delicate broken white-water lace around rocks (zero flat matte-gray apron!)
+        let froth = smoothstep(0.50, 0.80, bubbles + 0.16 * (rip_h - 0.5));
+        let rim = smoothstep(0.08, 0.92, collar);
+        let wake = smoothstep(0.08, 0.94, lee) * smoothstep(0.32, 0.82, eddy.x);
+        boulder_foam = (rim * froth * 0.58 + wake * froth * 0.22) * rip_fade;
     }
 
-    // 32x32 moving shallow-water PDE wake/ripple patch (wading, boulder current hits, fish rings)
+    // 32x32 moving shallow-water PDE wake/ripple patch (normal perturbation + crisp glints;
+    // never a blurry 4m milky sheet or solid rock apron).
     var patch_h = 0.0;
     var patch_foam = 0.0;
     if ripple_info.w > 0.001 && dist < 66.0 {
@@ -441,8 +496,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         }
     }
 
-    // Crisp analytic wading body-collar foam ring + trailing Kelvin V-wake around the wading traveler
+    // Physically believable wading wakes: crisp concentric ankle/shin ripple rings + directional
+    // V-wake normal ripples & specular glints + delicate cellular translucent froth strictly
+    // within 0.15..0.55 m around legs/ankles (zero opaque white cloud!).
     var wade_foam = 0.0;
+    var wade_glint = 0.0;
     let wade_amt = wade_data[1].x;
     if wade_amt > 0.01 && dist < 48.0 {
         let wader_xz = wade_data[0].xy;
@@ -451,35 +509,52 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         let w_energy = wade_data[1].w;
         let rel = p - wader_xz;
         let r_body = length(rel);
-        if r_body < 9.5 {
+        if r_body < 7.5 {
             let radial = rel / max(r_body, 0.001);
-            let foam_n = swell(p * 6.8 - vec2<f32>(0.4, 0.9) * t).x;
-            // Subtle body-collar foam ring & concentric ripples hugging the legs/hips
-            let collar_band = exp(-pow((r_body - 0.38) / 0.19, 2.0));
-            let ring_wave = sin(r_body * 14.5 - t * 6.2);
-            let ring_env = exp(-r_body * 0.72) * smoothstep(0.14, 0.34, r_body);
-            slope += radial * (ring_wave * ring_env * (0.12 + 0.14 * w_energy) * wade_amt);
-            wade_foam = max(wade_foam, collar_band * smoothstep(0.24, 0.72, foam_n + 0.36 * w_energy) * (0.34 + 0.44 * w_energy) * wade_amt);
+            // Crisp outward-traveling concentric ankle/shin ripple rings perturbing the water normal
+            let ring_env = exp(-r_body * 1.05) * smoothstep(0.14, 0.28, r_body);
+            let ring1 = sin(r_body * 19.0 - t * 7.4);
+            let ring2 = sin(r_body * 32.0 - t * 10.6 + 1.2) * 0.42;
+            let ring_slope = (ring1 + ring2) * ring_env * (0.14 + 0.14 * w_energy) * wade_amt;
+            slope += radial * ring_slope;
+            wade_glint = max(wade_glint, abs(ring1) * ring_env * (0.45 + 0.55 * w_energy) * wade_amt);
 
-            // Trailing Kelvin V-wake behind moving traveler
+            // Delicate cellular translucent froth strictly within 0.15..0.55 m around legs/ankles
+            if r_body >= 0.14 && r_body <= 0.56 {
+                let ankle_band = smoothstep(0.15, 0.24, r_body) * (1.0 - smoothstep(0.36, 0.55, r_body));
+                let cell_a = swell(p * 15.0 - vec2<f32>(0.45, 1.1) * t).x;
+                let cell_b = swell(turn * p * 34.0 + vec2<f32>(0.75, -0.65) * t).x;
+                let lace = smoothstep(0.56, 0.84, cell_a * 0.56 + cell_b * 0.44);
+                let energy_w = clamp(0.28 + 0.46 * w_energy, 0.0, 0.85);
+                wade_foam = max(wade_foam, ankle_band * lace * 0.36 * energy_w * wade_amt);
+            }
+
+            // Crisp directional Kelvin V-wake wavelets + wispy specular ridges behind moving traveler
             if w_speed > 0.12 || w_energy > 0.08 {
                 let fwd = normalize(wader_vel + vec2<f32>(0.0001, 0.0));
                 let side = vec2<f32>(-fwd.y, fwd.x);
                 let behind = -dot(rel, fwd);
                 let across = abs(dot(rel, side));
-                if behind > -0.25 && behind < 8.5 {
+                if behind > -0.15 && behind < 6.5 {
                     let kelvin_tan = 0.354 + 0.06 * clamp(w_speed / 4.5, 0.0, 1.0);
-                    let arm_x = 0.24 + max(behind, 0.0) * kelvin_tan;
+                    let arm_x = 0.20 + max(behind, 0.0) * kelvin_tan;
                     let arm_dist = abs(across - arm_x);
-                    let arm_w = 0.16 + max(behind, 0.0) * 0.075;
-                    let behind_env = smoothstep(-0.25, 0.28, behind) * exp(-max(behind, 0.0) * 0.34);
+                    let arm_w = 0.12 + max(behind, 0.0) * 0.06;
+                    let behind_env = smoothstep(-0.15, 0.26, behind) * exp(-max(behind, 0.0) * 0.48);
                     let arm_env = exp(-pow(arm_dist / arm_w, 2.0)) * behind_env;
-                    let arm_phase = (across - arm_x) * 11.5 - behind * 3.8 - t * 4.5;
+                    let arm_phase = (across - arm_x) * 14.5 - behind * 4.4 - t * 5.2;
                     let arm_dir = normalize(side * sign(dot(rel, side) + 0.0001) - fwd * kelvin_tan);
-                    let move_strength = clamp(w_speed * 0.38 + w_energy * 0.55, 0.0, 1.25) * wade_amt;
-                    slope += arm_dir * (cos(arm_phase) * arm_env * 0.28 * move_strength);
-                    let v_froth = smoothstep(0.30, 0.76, foam_n + 0.24 * sin(arm_phase));
-                    wade_foam = max(wade_foam, arm_env * v_froth * 0.52 * move_strength);
+                    let move_strength = clamp(w_speed * 0.34 + w_energy * 0.45, 0.0, 1.10) * wade_amt;
+                    slope += arm_dir * (cos(arm_phase) * arm_env * 0.26 * move_strength);
+                    wade_glint = max(wade_glint, abs(sin(arm_phase)) * arm_env * 0.75 * move_strength);
+                    // Only delicate broken cellular flecks right along the inner V-wake crest
+                    if behind < 2.2 {
+                        let v_cell = swell(p * 18.0 - vec2<f32>(0.4, 0.9) * t).x;
+                        let v_fine = swell(turn * p * 36.0 + vec2<f32>(0.6, -0.5) * t).x;
+                        let v_lace = smoothstep(0.60, 0.86, v_cell * 0.55 + v_fine * 0.45 + 0.12 * sin(arm_phase));
+                        let v_near = 1.0 - smoothstep(0.7, 2.2, behind);
+                        wade_foam = max(wade_foam, arm_env * v_lace * v_near * 0.18 * move_strength);
+                    }
                 }
             }
         }
@@ -517,57 +592,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let csh = 1.0 - 0.36 * day * smoothstep(0.84 - sky_state.z, 1.12 - sky_state.z, cd);
     let sun_col = mix(vec3<f32>(0.32, 0.44, 0.68), mix(vec3<f32>(1.65, 1.48, 1.24), vec3<f32>(2.10, 0.96, 0.42), dusk), day);
 
-    // === UNDERWATER UNDERSIDE: Snell's Window + Wavy Total Internal Reflection (TIR) ===
-    if !is_front {
-        let N_down = -N;
-        let cos_i = clamp(dot(V, N_down), 0.0, 1.0);
-        // Critical angle for water (n=1.333) -> air (n=1.0): cos(48.6 deg) ~= 0.66122
-        let cos_crit = 0.66122;
-        let sin2_i = max(0.0, 1.0 - cos_i * cos_i);
-        let sin2_t = (1.333 * 1.333) * sin2_i;
+    // === BlueprintBin Jerlov Optics: Smooth ~0.33 m waterline transition around wave height W ===
+    // Eliminates harsh binary front_facing cut-planes & opaque teal slabs when straddling y = 0.
+    let W = in.world_position.y;
+    let camera_y = view.world_position.y;
+    let submerged = saturate(3.0 * (W - camera_y) + 0.5);
+    let under = saturate(-8.0 * dot(N, V)) * submerged;
 
-        // Inside Snell's window: refracted sky & sun overhead
-        let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
-        let T = normalize(1.333 * (-V) + (1.333 * cos_i - cos_t) * N_down);
-        let refr_sky = eval_sky(vec3<f32>(T.x, max(T.y, 0.01), T.z), sun_dir, day, dusk, overcast);
-        let sun_align = max(dot(T, sun_dir), 0.0);
-        let sun_disc = sun_col * (pow(sun_align, 180.0) * 1.4 + pow(sun_align, 18.0) * 0.22) * csh * (1.0 - 0.65 * overcast);
-        let window_col = (refr_sky * 1.12 + sun_disc) * vec3<f32>(0.84, 0.98, 0.97);
-
-        // Outside Snell's window: wavy dark-teal Total Internal Reflection of underwater depth
-        let R_uw = reflect(-V, N_down);
-        let tir_depth = smoothstep(-0.75, 0.0, R_uw.y);
-        let caustic_tir = eval_caustics(p + slope * 1.8, t, 0.55);
-        let tir_deep = mix(vec3<f32>(0.006, 0.018, 0.026), vec3<f32>(0.018, 0.095, 0.105), day);
-        let tir_shallow = mix(vec3<f32>(0.012, 0.032, 0.044), vec3<f32>(0.055, 0.185, 0.180), day);
-        let tir_col = mix(tir_deep, tir_shallow, tir_depth)
-            + vec3<f32>(0.10, 0.26, 0.25) * (caustic_tir * 0.45 * day * csh)
-            + vec3<f32>(0.12, 0.24, 0.26) * (clamp(length(slope) * 1.4, 0.0, 0.45) * day);
-
-        // Smooth liquid transition across Snell's critical-angle ring + silvery rim sheen
-        let in_window = smoothstep(cos_crit - 0.035, cos_crit + 0.045, cos_i);
-        let f_uw = select(1.0, 0.04 + 0.96 * pow(1.0 - cos_t, 4.0), sin2_t < 1.0);
-        let tir_weight = mix(1.0, f_uw, in_window);
-        let crit_rim = exp(-pow((cos_i - cos_crit) / 0.055, 2.0)) * (0.28 + 0.52 * day);
-
-        var uw_surf = mix(window_col, tir_col, tir_weight) + vec3<f32>(0.24, 0.42, 0.44) * crit_rim;
-
-        // Beer-Lambert underwater absorption along sightline from eye to water ceiling
-        let transmit = exp(-vec3<f32>(0.42, 0.14, 0.10) * dist);
-        let uw_scatter = mix(vec3<f32>(0.007, 0.020, 0.030), vec3<f32>(0.030, 0.135, 0.145), day);
-        uw_surf = mix(uw_scatter, uw_surf, transmit);
-
-        // Transparent inside Snell's window center so real sky/trees/ducks show overhead;
-        // nearly opaque wavy TIR ceiling outside critical angle and at distance.
-        let dist_fog_a = 1.0 - exp(-dist * 0.11);
-        let base_a = mix(0.24, 0.96, tir_weight);
-        let uw_alpha = clamp(mix(base_a, 1.0, dist_fog_a), 0.24, 1.0);
-        return vec4<f32>(uw_surf, uw_alpha);
-    }
-
+    // --- Above-water reflection, deep river body tint & cellular foam ---
     let R = reflect(-V, N);
-    let ndv = clamp(dot(V, N), 0.0, 1.0);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    let ndv = max(dot(V, N), 1e-4);
+    let fresnel = dielectric_fresnel(ndv, 1.0 / 1.34);
 
     let bank_occ = 0.52 + 0.48 * smoothstep(0.15, 1.35, clean_depth);
     var land = vec4<f32>(0.0);
@@ -583,21 +618,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     let alignment = max(dot(R, sun_dir), 0.0);
     let glint_sharp = mix(mix(280.0, 520.0, day), 140.0, clamp(footprint * 4.0, 0.0, 1.0));
-    let wake_glint = 1.0 + clamp(abs(patch_h) * 11.0 + boulder_wake * 0.35 + wade_foam * 1.1 + rain_ring_crest * 1.4, 0.0, 1.8);
+    let wake_glint = 1.0 + clamp(abs(patch_h) * 10.0 + boulder_wake * 0.35 + wade_glint * 1.65 + rain_ring_crest * 1.4, 0.0, 1.9);
     let glint_vis = mix(0.85, 1.0, day) * (1.0 - 0.65 * overcast) * (1.0 - land.a);
     let glint = sun_col * (pow(alignment, glint_sharp) * 1.15 + pow(alignment, 52.0) * 0.055) * wake_glint * csh * glint_vis;
 
-    // Compose in premultiplied radiance. The hardware Blend pass takes
-    // straight alpha, leaving the actual underwater depth buffer intact.
+    // Compose in premultiplied radiance. Beyond 35..95 m, blend deep river body color by
+    // (1 - fresnel) so high-altitude downward views read as a reflective teal-blue ribbon
+    // rather than flat white sky polygons.
     let far_water = smoothstep(35.0, 95.0, dist);
-    let reflection = mix(fresnel, 1.0, far_water);
-    var opacity = reflection;
-    var color = refl_col * reflection + glint;
+    let deep_river_col = mix(
+        vec3<f32>(0.010, 0.022, 0.034),
+        vec3<f32>(0.040, 0.112, 0.118) * (0.64 + 0.36 * csh),
+        day,
+    );
+    let body_weight = far_water * (1.0 - fresnel);
+    var opacity = clamp(fresnel + body_weight, 0.0, 1.0);
+    var color = refl_col * fresnel + deep_river_col * body_weight + glint;
     let splash = (rain_ring_crest * 0.095 + rain_crown * 0.29) * (0.28 + day * 0.72);
-    let shore = (1.0 - smoothstep(0.0, 0.14, clean_depth)) * smoothstep(0.58, 0.83, rip_h);
-    let patch_f = smoothstep(0.28, 0.82, patch_foam) * 0.44;
-    let foam = clamp(max(max(max(shore * 0.18, boulder_foam), patch_f), wade_foam) + splash, 0.0, 0.92);
-    let foam_col = mix(vec3<f32>(0.16, 0.23, 0.38), vec3<f32>(0.80, 0.86, 0.84), day) * csh;
+    let shore = (1.0 - smoothstep(0.0, 0.12, clean_depth)) * smoothstep(0.62, 0.86, rip_h);
+    // Keep PDE foam strictly high-frequency cellular flecks (never a smooth milky sheet)
+    let pde_cell = swell(p * 22.0 - vec2<f32>(0.3, 0.8) * t).x;
+    let patch_f = smoothstep(0.45, 0.90, patch_foam) * smoothstep(0.58, 0.86, pde_cell) * 0.14;
+    let foam = clamp(max(max(max(shore * 0.16, boulder_foam), patch_f), wade_foam) + splash, 0.0, 0.86);
+    let foam_col = mix(vec3<f32>(0.18, 0.25, 0.40), vec3<f32>(0.88, 0.92, 0.91), day) * csh;
     color = mix(color, foam_col, foam);
     opacity = mix(opacity, 1.0, foam);
 
@@ -610,10 +653,65 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk) * day * (1.0 - 0.72 * overcast);
 
     let fog_d = max(dist - 78.0, 0.0);
-    let fog_t = 1.0 - exp(-fog_d * mix(0.00125 + 0.00055 * overcast, 0.0024, 1.0 - day) * 1.12);
-    color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
+    let fog_t = clamp(1.0 - exp(-fog_d * mix(0.00125 + 0.00055 * overcast, 0.0024, 1.0 - day) * 1.12), 0.0, 0.94);
+    let above_alpha = mix(opacity, 1.0, fog_t) * bank_mask;
+    let above_rgb = mix(color / max(opacity, 0.001), fog_col, fog_t);
 
-    opacity = mix(opacity, 1.0, clamp(fog_t, 0.0, 0.94));
-    return vec4<f32>(color / max(opacity, 0.001), opacity);
+    // --- Underwater underside: exact dielectric Fresnel F(max(c, 1e-4), 1.34) for branchless
+    // Snell's window + TIR past 48.27 deg + Jerlov extinction ---
+    var final_rgb = above_rgb;
+    var final_alpha = above_alpha;
+    if under > 0.001 {
+        let Nb = -N;
+        let c = max(dot(V, Nb), 1e-4);
+        let F_under = dielectric_fresnel(c, 1.34);
+        let T = normalize(refract(-V, Nb, 1.34) + vec3<f32>(0.0, 1e-5, 0.0));
+
+        // Inside Snell's window: refracted sky & sun overhead
+        let refr_sky = eval_sky(vec3<f32>(T.x, max(T.y, 0.01), T.z), sun_dir, day, dusk, overcast);
+        let sun_align = max(dot(T, sun_dir), 0.0);
+        let sun_disc = sun_col * (pow(sun_align, 180.0) * 1.4 + pow(sun_align, 18.0) * 0.22) * csh * (1.0 - 0.65 * overcast);
+        let window_col = (refr_sky * 1.08 + sun_disc) * vec3<f32>(0.84, 0.98, 0.97);
+
+        // Outside Snell's window: dark Jerlov-tinted wavy TIR of underwater volume & caustics
+        let R_uw = reflect(-V, Nb);
+        let tir_depth = smoothstep(-0.75, 0.0, R_uw.y);
+        let caustic_tir = eval_caustics(p + slope * 1.8, t, 0.55);
+        let tir_deep = mix(vec3<f32>(0.005, 0.016, 0.024), vec3<f32>(0.016, 0.088, 0.094), day);
+        let tir_shallow = mix(vec3<f32>(0.010, 0.028, 0.038), vec3<f32>(0.044, 0.158, 0.154), day);
+        let tir_col = mix(tir_deep, tir_shallow, tir_depth)
+            + vec3<f32>(0.09, 0.24, 0.23) * (caustic_tir * 0.44 * day * csh)
+            + vec3<f32>(0.10, 0.20, 0.22) * (clamp(length(slope) * 1.35, 0.0, 0.42) * day);
+
+        // Subtle silvery sheen right along the 48.27 deg critical angle ring (cos(48.27 deg) ~= 0.6656)
+        let crit_rim = exp(-pow((c - 0.6656) / 0.050, 2.0)) * (0.20 + 0.42 * day);
+        var uw_surf = mix(window_col, tir_col, F_under) + vec3<f32>(0.22, 0.38, 0.40) * crit_rim;
+
+        // Jerlov extinction along sightline from eye to underside of water surface
+        let surf_turb = clamp(0.20 + weather_info.x * 0.40 + weather_info.y * 0.35, 0.0, 1.0);
+        let mu = jerlov_mu(surf_turb);
+        let transmit = exp(-mu * dist);
+        let uw_scatter = mix(vec3<f32>(0.006, 0.018, 0.026), vec3<f32>(0.024, 0.124, 0.120), day);
+        uw_surf = mix(uw_scatter, uw_surf, transmit);
+
+        // Transparent inside Snell's window center so real sky/trees/character show overhead;
+        // smoothly opaque wavy TIR ceiling outside critical angle and with distance.
+        let dist_fog_a = 1.0 - exp(-dist * 0.11);
+        let base_a = mix(0.18, 0.94, F_under);
+        let below_alpha = clamp(mix(base_a, 1.0, dist_fog_a), 0.18, 1.0);
+
+        final_rgb = mix(above_rgb, uw_surf, under);
+        final_alpha = mix(above_alpha, below_alpha, under);
+    }
+
+    // Feather grazing edge-on meniscus when the camera straddles the ~0.33 m waterline band
+    // so there is zero hard opaque teal slab slicing horizontally across the screen.
+    let straddle = 4.0 * submerged * (1.0 - submerged);
+    if straddle > 0.001 {
+        let meniscus_feather = mix(1.0, smoothstep(0.015, 0.14, abs(V.y)) * 0.70 + 0.30, straddle);
+        final_alpha *= meniscus_feather;
+    }
+
+    return vec4<f32>(final_rgb, final_alpha);
 }
 #endif

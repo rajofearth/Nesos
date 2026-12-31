@@ -41,6 +41,12 @@ fn vertex(v: Vertex) -> WeatherOut {
     let t = wind_time.z;
     let mist_d = wind_time.w;
 
+    // Never render rain streaks or surface mist while camera is underwater.
+    if view.world_position.y < -0.05 {
+        return cull_out();
+    }
+    let cam_above = smoothstep(-0.05, 0.08, view.world_position.y);
+
     if mode < 0.5 {
         // === MODE 0: CAMERA-WRAPPED SLANTED RAIN STREAKS ===
         if rain_i < 0.005 {
@@ -71,9 +77,9 @@ fn vertex(v: Vertex) -> WeatherOut {
         let to_cam = view.world_position - center;
         let cam_d = length(to_cam);
         let near_fade = smoothstep(1.8, 4.2, cam_d);
-        let ground_fade = smoothstep(-1.2, 0.4, center.y);
+        let ground_fade = smoothstep(0.02, 0.48, center.y);
 
-        let alpha_mul = ramp * edge_xz * edge_y * near_fade * ground_fade * rain_i * select(0.42, 0.22, is_far);
+        let alpha_mul = ramp * edge_xz * edge_y * near_fade * ground_fade * cam_above * rain_i * select(0.42, 0.22, is_far);
         if alpha_mul < 0.003 {
             return cull_out();
         }
@@ -122,7 +128,7 @@ fn vertex(v: Vertex) -> WeatherOut {
             let dist = length(world_pos - view.world_position);
             let near_fade = smoothstep(14.0, 44.0, dist);
             let far_fade = 1.0 - smoothstep(260.0, 460.0, dist);
-            alpha_mul = base_op * mist_d * near_fade * far_fade * (0.75 + 0.35 * overcast);
+            alpha_mul = base_op * mist_d * near_fade * far_fade * cam_above * (0.75 + 0.35 * overcast);
             sub_kind = 2.0;
         } else {
             // Soft drifting mist wisp billboard floating along the river hollow.
@@ -139,7 +145,7 @@ fn vertex(v: Vertex) -> WeatherOut {
             let dist = length(to_cam);
             let near_fade = smoothstep(12.0, 36.0, dist);
             let far_fade = 1.0 - smoothstep(240.0, 440.0, dist);
-            alpha_mul = base_op * mist_d * near_fade * far_fade;
+            alpha_mul = base_op * mist_d * near_fade * far_fade * cam_above;
 
             let flat_dir = normalize(vec3<f32>(to_cam.x, 0.0, to_cam.z) + vec3<f32>(0.0001, 0.0, 0.0));
             let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), flat_dir));
@@ -165,6 +171,10 @@ fn vertex(v: Vertex) -> WeatherOut {
 
 @fragment
 fn fragment(in: WeatherOut) -> @location(0) vec4<f32> {
+    // Hard clip rain streaks and mist at the water surface y = 0.0 and suppress underwater.
+    if view.world_position.y < -0.05 || in.world_pos.y <= 0.0 {
+        discard;
+    }
     let alpha_mul = in.info.x;
     if alpha_mul < 0.002 {
         discard;
@@ -184,7 +194,8 @@ fn fragment(in: WeatherOut) -> @location(0) vec4<f32> {
         let taper = pow(max(sin(v * PI), 0.0), 0.72);
         // Subtle brighter leading droplet head toward bottom of streak
         let head = 0.82 + 0.30 * smoothstep(0.55, 0.92, 1.0 - v);
-        let a = core * taper * alpha_mul;
+        let surface_fade = smoothstep(0.0, 0.14, in.world_pos.y);
+        let a = core * taper * alpha_mul * surface_fade;
         if a < 0.004 {
             discard;
         }

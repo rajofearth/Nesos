@@ -25,7 +25,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let world = pool.world_from_clip * clip;
     let p = world.xyz / world.w;
     var rgb = src.rgb;
-    if pool.walker.w > 0.0 {
+    if pool.walker.w > 0.001 {
         let delta = p.xz - pool.walker.xz;
         let projection = -pool.sun.xz / max(pool.sun.y, 0.32) * 1.48;
         let t = clamp(dot(delta, projection) / max(dot(projection, projection), 0.01), 0.0, 1.0);
@@ -33,7 +33,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let receiver = 1.0 - smoothstep(0.27, 0.73, p.y - pool.walker.y);
         let contact = 0.54 * exp(-7.0 * dot(delta, delta));
         let shadow = 0.42 * pool.sun.w * (1.0 - smoothstep(0.12, 0.33 + t*0.19, side));
-        rgb *= 1.0 - receiver * (shadow + contact);
+        let above_water = smoothstep(0.02, 0.14, p.y);
+        rgb *= 1.0 - receiver * (shadow + contact) * pool.walker.w * above_water;
     }
     if pool.lamp.w > 0.005 {
         let ray = p - pool.lamp.xyz;

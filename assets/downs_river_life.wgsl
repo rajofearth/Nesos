@@ -191,18 +191,19 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let moss_col = vec3<f32>(0.155, 0.230, 0.072) * (0.56 + 0.95 * tex.g);
         albedo = mix(tex * stone_tint, moss_col, dry_moss * 0.82);
 
-        // Darkened glossy wet lower waterline band (+0.28 m with organic wave margin)
-        let wet_line = 0.28 + 0.06 * sin(p.x * 3.1 + p.z * 2.7 + seed * 6.28);
-        let wetness = 1.0 - smoothstep(wet_line - 0.18, wet_line + 0.09, p.y);
-        albedo *= mix(1.0, 0.54, wetness);
-        let algae = smoothstep(-0.38, -0.02, p.y) * (1.0 - smoothstep(0.02, 0.20, p.y));
-        albedo = mix(albedo, albedo * vec3<f32>(0.72, 0.88, 0.52), algae * 0.48);
+        // Crisp wet darkening right at y ~= 0 (+0.22 m organic splash margin)
+        let wet_line = 0.22 + 0.045 * sin(p.x * 3.1 + p.z * 2.7 + seed * 6.28);
+        let wetness = 1.0 - smoothstep(wet_line - 0.14, wet_line + 0.07, p.y);
+        let waterline_band = 1.0 - smoothstep(-0.04, 0.14, abs(p.y));
+        albedo *= mix(1.0, 0.46, wetness) * mix(1.0, 0.84, waterline_band);
+        let algae = smoothstep(-0.34, -0.02, p.y) * (1.0 - smoothstep(0.02, 0.16, p.y));
+        albedo = mix(albedo, albedo * vec3<f32>(0.72, 0.88, 0.52), algae * 0.45);
 
         // Smooth wet-stone sheen (broad, non-faceted specular highlight + soft Fresnel sky gloss)
-        let above_water = smoothstep(-0.06, 0.05, p.y);
-        spec_boost = 0.34 * wetness * above_water * (1.0 - dry_moss * 0.65);
-        spec_pow = 42.0;
-        wet_refl = 0.22 * wetness * above_water * (1.0 - dry_moss * 0.55);
+        let above_water = smoothstep(-0.04, 0.04, p.y);
+        spec_boost = 0.32 * wetness * above_water * (1.0 - dry_moss * 0.65);
+        spec_pow = 46.0;
+        wet_refl = 0.16 * wetness * above_water * (1.0 - dry_moss * 0.55);
     } else if kind < 1.5 {
         // Kind 1: Emergent bank reeds & velvety brown cattails
         if in.uv.x < 0.0 {
@@ -287,16 +288,18 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         color = underwater(color, p, view.world_position, V, t, daylight, csh);
     }
 
-    // Above-water Downs distance fog (skip when viewing submerged objects from underwater
-    // so Beer-Lambert underwater depth absorption controls visibility cleanly).
-    if !(view.world_position.y <= 0.0 && is_submerged) {
+    // Above-water Downs distance fog (smoothly fades out underwater across the ~0.33 m
+    // waterline band so Jerlov absorption controls submerged visibility cleanly).
+    let eye_sub = saturate(3.0 * (-view.world_position.y) + 0.5);
+    let fog_weight = select(1.0, 1.0 - eye_sub, is_submerged);
+    if fog_weight > 0.001 {
         let fog_day = vec3<f32>(0.54, 0.61, 0.70);
         var fog_col = mix(fog_day, vec3<f32>(0.84, 0.59, 0.42), dusk * 0.88);
         let sun_dot = max(dot(-V, sun_dir), 0.0);
         fog_col += vec3<f32>(1.0, 0.82, 0.56) * pow(sun_dot, 8.0) * (0.06 + 0.32 * dusk);
         let fog_d = max(eye_dist - 78.0, 0.0);
         let fog_t = 1.0 - exp(-fog_d * 0.00125 * 1.12);
-        color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94));
+        color = mix(color, fog_col, clamp(fog_t, 0.0, 0.94) * fog_weight);
     }
 
     return vec4<f32>(color, 1.0);
