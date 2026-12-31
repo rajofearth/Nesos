@@ -1,5 +1,7 @@
 # Mira head study
 
+For an optional replay, run `python stories/sea-remembers/experiments/restore.py` from the workspace root first. It restores the mesh and two generator inputs as ignored local files. In a shallow clone, first run `git fetch origin tag experiments/mira-2026-12-30`.
+
 > Archived character experiment. The face and body were rejected. Keep these files for comparison only.
 
 The [expression study](../../../assets/artlab/mira/mira-character-study-v1.png) explores Mira at the start of a laugh. Look for the uneven pull at the mouth, the cheek lifting into the near eye, and the soft edge under the jaw. Keep the freckles denser across the bridge and upper cheeks, with warmer color near the ears and cooler halftones around the jaw.
@@ -10,7 +12,7 @@ These are 2D concept PNGs generated with built-in ImageGen from the project’s 
 
 ## Rebuild the static bust
 
-Run `python tools/artlab/mira/build.py` from the `stories/sea-remembers` folder with NumPy, SciPy, Pillow and trimesh installed. The generator writes a temporary sibling file and replaces [mira.glb](../../../assets/artlab/mira/mira.glb) only after export.
+Run `python tools/artlab/mira/build.py` from the `stories/sea-remembers` folder with NumPy, SciPy, Pillow and trimesh installed. The generator writes a temporary sibling file and replaces [mira.glb](https://github.com/rajofearth/Nesos/blob/606fff148353b90a9bb6d15f564233309898d94d/assets/artlab/mira/mira.glb) only after export.
 
 The generator uses cross sections and local relief to shape the skull, cheeks, nose, lids and lips. It adds separate curved eye surfaces, lashes, ear folds, swept hair locks, flyaways, an elastic, neck and shirt. The embedded 1536 × 1536 atlas samples the neutral turnaround for skin, eyes, ears and cloth. Some painted shadows and catchlights remain fixed under changing light.
 

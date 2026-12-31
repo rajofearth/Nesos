@@ -1,5 +1,7 @@
 # Mira in the courtyard
 
+For an optional replay, run `python stories/sea-remembers/experiments/restore.py` from the workspace root first. It restores the mesh and two generator inputs as ignored local files. In a shallow clone, first run `git fetch origin tag experiments/mira-2026-12-30`.
+
 > Archived character experiment. The face and body were rejected. Keep these files for comparison only.
 
 [Smile](study3-smile.png) · [Neutral](study3-portrait.png) · [Front](study3-front.png) · [Dusk](study3-sunset.png) · [Courtyard](study3-lane.png)

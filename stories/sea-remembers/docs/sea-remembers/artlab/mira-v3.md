@@ -1,5 +1,7 @@
 # Mira, third study
 
+For an optional replay, run `python stories/sea-remembers/experiments/restore.py` from the workspace root first. It restores the mesh and two generator inputs as ignored local files. In a shallow clone, first run `git fetch origin tag experiments/mira-2026-12-30`.
+
 > Archived character experiment. The face and body were rejected. Keep these files for comparison only.
 
 The [ferry sketch](../early-study.png) shows Mira turning back mid-laugh. Use the [expression sheet](../../../assets/artlab/mira/mira-character-study-v1.png) for cheek lift and the [turnaround](../../../assets/artlab/mira/mira-neutral-turnaround-v1.png) for the bob, chin, nose and clip. [V2](mira-v2.png) shortened the lower face and widened the cheeks. The result looked stiff even with a smile. Check the neutral silhouette first, then test the same head in motion.

@@ -15,3 +15,8 @@
 /stories/*/capture.png
 /stories/*/settings-v1.txt
 __pycache__/
+
+# Optional character experiment restored from the tagged checkpoint
+/stories/sea-remembers/assets/artlab/mira/mira.glb
+/stories/sea-remembers/tools/artlab/mira/mpfb/base.obj
+/stories/sea-remembers/tools/artlab/mira/mpfb/weights.game_engine.json
