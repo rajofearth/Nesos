@@ -120,6 +120,17 @@ fn blade_curve(height: f32, offset_fraction: vec2<f32>, droop_wanted: f32) -> ar
     return array<vec3<f32>, 3>(p0, p1, p2);
 }
 
+// Test a whole wind-bent plant against the four side planes. CPU cell
+// culling is deliberately wider, especially when looking up or down.
+fn outside_meadow_view(xz: vec2<f32>, y: f32, radius: f32) -> bool {
+    let centre = vec3<f32>(xz.x, y, xz.y) - view.world_position;
+    let axis = vec2<f32>(dot(centre, view.world_from_view[0].xyz),
+                         dot(centre, view.world_from_view[1].xyz));
+    let depth = -dot(centre, view.world_from_view[2].xyz);
+    let scale = vec2<f32>(view.clip_from_view[0][0], view.clip_from_view[1][1]);
+    return any(abs(axis * scale) > depth + radius * sqrt(1.0 + scale * scale));
+}
+
 fn cull_vert() -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
@@ -181,6 +192,10 @@ fn vertex(v: Vertex) -> VertexOutput {
     }
     let tf = textureSampleLevel(terrain_tex, linear_sampler, t_uv, 0.0);
     let ground_y = tf.r;
+    // Fescue is length-constrained. Leave unrestricted reeds and oats alone.
+    if mode < 1.5 && outside_meadow_view(tuft_xz, ground_y, 3.2) {
+        return cull_vert();
+    }
     let hill_n = normalize(vec3<f32>(tf.g, sqrt(max(1.0 - tf.g * tf.g - tf.b * tf.b, 0.04)), tf.b));
     let puddle_d = tf.a;
 

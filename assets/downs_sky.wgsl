@@ -54,8 +54,10 @@ fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
               pixel: vec2<f32>, light: vec4<f32>, weather: vec3<f32>,
               deck: texture_2d<f32>, smp: sampler, crowns: texture_2d<f32>,
               has_crowns: bool) -> vec3<f32> {
-    if distance_m <= 12.0 { return rgb; }
     let day = saturate(light.w);
+    // A gentle blue toe keeps unlit bark and grass legible under the moon.
+    let surface = rgb + vec3<f32>(0.0024, 0.0036, 0.0064) * (1.0 - day);
+    if distance_m <= 12.0 { return surface; }
     let dusk = (1.0 - smoothstep(0.08, 0.36, light.y)) * day;
     let overcast = smoothstep(0.56, 0.92, weather.z);
     let slope = shadow_slope(light.xyz);
@@ -64,23 +66,32 @@ fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
     let jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
     let deck_start = cloud_plane(eye, light.xyz) - weather.xy;
     let deck_ray = cloud_plane(ray, light.xyz);
+    let first = 0.34 + 0.32 * jitter;
+    let step_y = ray.y * step_m;
+    let cloud_step = deck_ray * step_m;
+    let cloud_origin = deck_start + cloud_step * first;
+    let canopy_origin = (eye.xz + slope * 6.6) / 1024.0;
+    let canopy_step = (ray.xz - slope * ray.y) * (step_m / 1024.0);
     let valley = 0.00090 + 0.00032 * dusk + 0.0034 * overcast + 0.00055 * (1.0 - day);
     let air = 0.00036 + 0.00045 * overcast;
     var optical = 0.0;
     var lit_depth = 0.0;
     for (var j = 0; j < 6; j++) {
-        let t = (f32(j) + 0.36 + 0.28 * jitter) * step_m;
-        let y = eye.y + ray.y * t;
-        let density = air + valley * exp(-max(y - 3.0, 0.0) * 0.088);
-        let cloud = textureSampleLevel(deck, smp, fract(deck_start + deck_ray * t), 0.0).r;
-        var sunlit = 1.0 - smoothstep(0.895 - weather.z, 0.991 - weather.z, cloud);
-        if has_crowns && t < 140.0 && y < eye.y + 11.0 {
-            // Ground near the camera is roughly eye.y - 1.8 m. Fade the
-            // approximation above the treetops and beyond the local grove.
-            let point = eye.xz + ray.xz * t + slope * max(6.6 - ray.y * t, 0.0);
-            let crown = textureSampleLevel(crowns, smp, fract(point / 1024.0), 0.0).gb;
-            let shade = smoothstep(ray.y * t + 0.8, ray.y * t + 3.8, crown.x * 20.0);
-            sunlit *= 1.0 - crown.y * shade * (1.0 - smoothstep(100.0, 140.0, t));
+        let sample_index = f32(j) + first;
+        let delta_y = sample_index * step_y;
+        let density = air + valley * exp(-max(eye.y + delta_y - 3.0, 0.0) * 0.088);
+        var sunlit = 0.0;
+        if overcast < 1.0 {
+            let uv = cloud_origin + f32(j) * cloud_step;
+            let cloud = textureSampleLevel(deck, smp, fract(uv), 0.0).r;
+            sunlit = 1.0 - smoothstep(0.888 - weather.z, 0.960 - weather.z, cloud);
+            let t = sample_index * step_m;
+            if has_crowns && t < 140.0 && delta_y < 6.6 {
+                let point = canopy_origin + canopy_step * sample_index;
+                let crown = textureSampleLevel(crowns, smp, fract(point), 0.0).gb;
+                let shade = smoothstep(delta_y + 0.8, delta_y + 3.8, crown.x * 20.0);
+                sunlit *= 1.0 - crown.y * shade * (1.0 - smoothstep(100.0, 140.0, t));
+            }
         }
         optical += density;
         lit_depth += density * sunlit;
@@ -102,8 +113,10 @@ fn valley_air(rgb: vec3<f32>, eye: vec3<f32>, ray: vec3<f32>, distance_m: f32,
     let phase = 0.045955 * inverseSqrt(q) / q;
     let beam = mix(vec3<f32>(0.033, 0.051, 0.095),
                    mix(vec3<f32>(1.0, 0.87, 0.66), vec3<f32>(1.42, 0.73, 0.26), dusk), day);
-    let scattering = (1.0 - exp(-lit_depth * step_m * fade)) * (1.0 - overcast);
-    return mix(rgb, ambient, extinction) + beam * scattering * (0.068 + 2.05 * phase);
+    // Weight by the illuminated fraction of the total optical depth.
+    let scatter = 1.0 - exp(-optical * step_m * fade);
+    let scattering = scatter * (lit_depth / optical) * (1.0 - overcast);
+    return mix(surface, ambient, extinction) + beam * scattering * (0.085 + (2.1 + 2.9 * dusk) * phase);
 }
 
 #ifdef MATERIAL_BIND_GROUP

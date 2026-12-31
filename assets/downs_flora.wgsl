@@ -1,7 +1,7 @@
 // Short grass, rosettes, flower colonies and damp-ground sedges.
 // CPU compaction supplies the same stable world-space roots for both passes.
 
-#import "downs_grass.wgsl"::local_wind_gust
+#import "downs_grass.wgsl"::{local_wind_gust, outside_meadow_view}
 #import "downs_sky.wgsl"::{cloud_plane, valley_air, canopy_shadow, grove_fill}
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::view_transformations::position_world_to_clip
@@ -149,6 +149,9 @@ fn vs_undergrass(v: Vertex) -> VertexOutput {
     }
     let tf = textureSampleLevel(terrain_tex, linear_sampler, t_uv, 0.0);
     let ground_y = tf.r;
+    if outside_meadow_view(tuft_xz, ground_y, 1.8) {
+        return cull_vert();
+    }
     let puddle_d = tf.a;
     if ground_y < 0.16 || puddle_d > 0.012 {
         return cull_vert();

@@ -40,6 +40,11 @@ fn vertex(v:Vertex)->Out {
     let root=select(v.position,m[3].xyz,close);
     let to_eye=view.world_position.xz-root.xz;
     let dist=length(to_eye);
+    // Reject inactive LODs before evaluating wind or card azimuths.
+    if (!close && (dist<16. || dist>435.)) || (close && dist>21.) {
+        o.clip=vec4(0.,0.,-1.,1.);
+        return o;
+    }
     var p=mesh_functions::mesh_position_local_to_world(m,vec4(v.position,1.)).xyz;
     var local=v.position;
     o.next_view=vec4(0.,0.,0.,kind);
@@ -104,7 +109,6 @@ fn vertex(v:Vertex)->Out {
     o.local_y=local.y;
     o.p=p;
     o.clip=position_world_to_clip(p);
-    if (!close && (dist<16. || dist>435.)) || (close && dist>21.) {o.clip=vec4(0.,0.,-1.,1.);}
     return o;
 }
 
